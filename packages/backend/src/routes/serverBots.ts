@@ -22,10 +22,10 @@ import { writeAudit } from '../audit.js';
 import { requireAuth } from '../auth.js';
 import { botById, readBotSettings } from '../bots/botStore.js';
 import { db } from '../db/index.js';
-import { bans, bots, memberRoles, roles, serverBots, serverMembers, servers, users } from '../db/schema.js';
+import { bans, bots, memberRoles, roles, serverBots, serverMembers, users } from '../db/schema.js';
 import { requireLocalUser } from '../guestGuard.js';
 import { memberChanged } from '../memberEvents.js';
-import { getMemberContext, highestPosition } from '../permissions.js';
+import { getMemberContext, highestPosition, lockServerRoleChanges } from '../permissions.js';
 import { publishToServer } from '../realtime.js';
 import { BOT_ADMIN_FORBIDDEN, botAdminRequested, botGrant } from '../roleRules.js';
 import { kickMember } from '../serverMembership.js';
@@ -34,8 +34,8 @@ import { id as newId } from '../util.js';
 const permString = z.string().regex(/^\d{1,40}$/);
 type AddBotBlock = { code: number; error: string };
 
-async function manager(serverId: string, me: string) {
-  const ctx = await getMemberContext(serverId, me);
+async function manager(serverId: string, me: string, query: Pick<typeof db, 'select'> = db) {
+  const ctx = await getMemberContext(serverId, me, query);
   if (!ctx) return null;
   return { ctx, canManage: ctx.isOwner || has(ctx.serverPermissions, Permission.MANAGE_SERVER) };
 }
@@ -57,11 +57,6 @@ async function addBlock(
   const [n] = await q.select({ n: count() }).from(serverBots).where(eq(serverBots.serverId, serverId));
   if (Number(n?.n ?? 0) >= SERVER_BOTS_MAX) return { code: 409, error: `На сервере уже ${SERVER_BOTS_MAX} ботов — больше нельзя` };
   return null;
-}
-
-async function lockServerForBotChange(tx: Pick<typeof db, 'select'>, serverId: string) {
-  const [server] = await tx.select({ id: servers.id }).from(servers).where(eq(servers.id, serverId)).for('no key update');
-  return server;
 }
 
 export async function serverBotRoutes(app: FastifyInstance) {
@@ -148,12 +143,15 @@ export async function serverBotRoutes(app: FastifyInstance) {
       if (!(await readBotSettings()).enabled) return reply.code(403).send({ error: 'Боты выключены на этом сервере' });
       const requested = permsFromString(body.permissions);
       if (botAdminRequested(requested)) return reply.code(400).send({ error: BOT_ADMIN_FORBIDDEN });
-      const granted = botGrant(requested, m.ctx.serverPermissions, m.ctx.isOwner);
-      const high = highestPosition(m.ctx);
       const roleId = newId();
-      const result = await db.transaction<AddBotBlock | { username: string }>(async (tx) => {
+      const result = await db.transaction<AddBotBlock | { username: string; granted: bigint }>(async (tx) => {
         // Замок принадлежит серверу: разные боты, добавляемые параллельно, делят одну квоту.
-        if (!(await lockServerForBotChange(tx, serverId))) return { code: 404, error: 'not a member' };
+        if (!(await lockServerRoleChanges(tx, serverId))) return { code: 404, error: 'not a member' };
+        const actor = await manager(serverId, me, tx);
+        if (!actor) return { code: 404, error: 'not a member' };
+        if (!actor.canManage) return { code: 403, error: 'forbidden' };
+        const granted = botGrant(requested, actor.ctx.serverPermissions, actor.ctx.isOwner);
+        const high = highestPosition(actor.ctx);
         const found = await botById(body.botId, tx);
         if (!found) return { code: 404, error: 'Бот не найден' };
         const block = await addBlock(serverId, body.botId, me, found, tx);
@@ -185,13 +183,13 @@ export async function serverBotRoutes(app: FastifyInstance) {
         });
         await tx.insert(memberRoles).values({ serverId, userId: body.botId, roleId });
         await tx.insert(serverBots).values({ serverId, botId: body.botId, readAll: body.readAll, addedBy: me });
-        return { username: found.user.username };
+        return { username: found.user.username, granted };
       }, { isolationLevel: 'read committed' });
       if ('error' in result) return reply.code(result.code).send({ error: result.error });
       await writeAudit(serverId, me, 'bot.add', {
         targetType: 'member',
         targetId: body.botId,
-        data: { username: result.username, permissions: permsToString(granted), readAll: body.readAll },
+        data: { username: result.username, permissions: permsToString(result.granted), readAll: body.readAll },
       });
       await publishToServer(serverId, { t: 'server.invalidate', serverId });
       memberChanged({ serverId, userId: body.botId, actorId: me, from: 'left', to: 'member' });
@@ -252,7 +250,7 @@ export async function serverBotRoutes(app: FastifyInstance) {
  */
 export async function removeBotFromServer(serverId: string, botId: string, actorId: string): Promise<boolean> {
   const removed = await db.transaction(async (tx) => {
-    if (!(await lockServerForBotChange(tx, serverId))) return false;
+    if (!(await lockServerRoleChanges(tx, serverId))) return false;
     const [gone] = await tx.delete(serverMembers)
       .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.userId, botId)))
       .returning({ userId: serverMembers.userId });

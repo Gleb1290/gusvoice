@@ -50,6 +50,14 @@ export function inviteCodeFromPath(pathname: string): string | null {
   return INVITE_CODE_RE.test(code) ? code : null;
 }
 
+/** /join — осознанный переход с лендинга в клиент; его и ссылки соседей оставляем приложению. */
+export function publicInviteLandingPath(pathname: string, search: string): string | null {
+  const code = pathname === '/' ? parseInviteParam(search) : inviteCodeFromPath(pathname);
+  if (!code) return null;
+  const language = new URLSearchParams(search).get('lang') === 'en' ? '?lang=en' : '';
+  return `/download/${language}#invite=${encodeURIComponent(code)}`;
+}
+
 /**
  * Адрес — страница перехода `/i/…`, но кода в нём не разобрать (#200): обрывок, лишние знаки, битый `%`.
  *

@@ -108,6 +108,50 @@ test('административная роль доступна человек�
     assert.equal(change.statusCode, 400);
   } finally { await f.clean(); }
 });
+test('владелец отзывает управление монетами у админа, а админ без права не возвращает его через роли', async () => {
+  const f = await fixture();
+  try {
+    const { ADMINISTRATOR, MANAGE_ECONOMY, SEND_MESSAGES } = P;
+    await db.db.insert(s.roles).values([
+      { id: 'admin', serverId: 'server', name: 'Админ', position: 5,
+        permissions: String(ADMINISTRATOR | MANAGE_ECONOMY), economyForHumansOnly: true },
+      { id: 'lower', serverId: 'server', name: 'Ниже', position: 2, permissions: String(SEND_MESSAGES) },
+      { id: 'treasury', serverId: 'server', name: 'Монеты', position: 3, permissions: String(MANAGE_ECONOMY) },
+    ]);
+    await db.db.insert(s.memberRoles).values({ serverId: 'server', userId: 'manager', roleId: 'admin' });
+    const patch = (id: string, permissions: bigint, actor = 'owner') =>
+      f.request({ method: 'PATCH', url: `/roles/${id}`, payload: { permissions: String(permissions) } }, actor);
+    const assign = (role: string, target: string, actor = 'manager') =>
+      f.request({ method: 'PUT', url: `/servers/server/members/${target}/roles/${role}` }, actor);
+    const context = (userId: string) => f.load('permissions').getMemberContext('server', userId);
+
+    assert.equal((await context('manager')).serverPermissions & MANAGE_ECONOMY, MANAGE_ECONOMY);
+    const revoked = await patch('admin', ADMINISTRATOR);
+    assert.equal(revoked.statusCode, 200, revoked.body);
+    assert.equal(revoked.json().permissions, String(ADMINISTRATOR));
+    assert.equal((await context('manager')).serverPermissions & MANAGE_ECONOMY, 0n);
+    assert.equal((await context('owner')).serverPermissions & MANAGE_ECONOMY, MANAGE_ECONOMY);
+    assert.equal((await patch('admin', ADMINISTRATOR | MANAGE_ECONOMY, 'manager')).json().permissions, String(ADMINISTRATOR));
+    const created = await f.request({ method: 'POST', url: '/servers/server/roles',
+      payload: { name: 'Временная', permissions: String(MANAGE_ECONOMY) } }, 'manager');
+    assert.equal(created.statusCode, 201, created.body);
+    assert.equal(created.json().permissions, '0');
+    assert.equal((await patch('lower', SEND_MESSAGES | MANAGE_ECONOMY, 'manager')).json().permissions, String(SEND_MESSAGES));
+    assert.equal((await patch('treasury', SEND_MESSAGES, 'manager')).json().permissions, String(SEND_MESSAGES | MANAGE_ECONOMY));
+    assert.equal((await assign('lower', 'manager')).statusCode, 204);
+    assert.equal((await assign('treasury', 'manager')).statusCode, 403);
+    assert.equal((await assign('treasury', 'person')).statusCode, 403);
+    const selfAssign = await f.request({ method: 'PATCH', url: '/roles/treasury', payload: { membersCanAssign: true } });
+    assert.equal(selfAssign.statusCode, 400, selfAssign.body);
+
+    assert.equal((await patch('admin', ADMINISTRATOR | MANAGE_ECONOMY)).statusCode, 200);
+    assert.equal((await assign('treasury', 'person')).statusCode, 204);
+    assert.equal((await context('person')).serverPermissions & MANAGE_ECONOMY, MANAGE_ECONOMY);
+    const [admin] = await db.db.select().from(s.roles).where(eq(s.roles.id, 'admin'));
+    assert.equal(admin.economyForHumansOnly, false);
+  } finally { await f.clean(); }
+});
+
 test('R303 управляемая роль не выдаётся и не снимается вручную, обычная роль проходит оба маршрута', async () => {
   const f = await fixture();
   try {

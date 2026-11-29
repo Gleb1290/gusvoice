@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ALL_PERMISSIONS, Permission } from '@gusvoice/shared';
+import { ALL_PERMISSIONS, canAssignRoleWithEconomy, Permission } from '@gusvoice/shared';
 import { memberBasePermissions } from './audienceRules.js';
 import {
   assignRoleBlock,
@@ -21,12 +21,12 @@ describe('ограничение выдаваемых прав', () => {
     assert.equal(clampGrant(actor | Permission.BAN_MEMBERS, actor), actor);
   });
 
-  it('администратор может выдать все известные, но не будущие неизвестные биты', () => {
+  it('владелец может выдать все известные, но не будущие неизвестные биты', () => {
     // Ловит сохранение произвольного bigint за пределами объявленной permission-маски.
     // ⚠️ Правил Claude (не Codex): защищённые биты администратору теперь не отдаются — см. блок ниже.
     const unknown = 1n << 62n;
     assert.equal(
-      clampGrant(ALL_PERMISSIONS | unknown, Permission.ADMINISTRATOR, true),
+      clampGrant(ALL_PERMISSIONS | unknown, ALL_PERMISSIONS, true),
       ALL_PERMISSIONS,
     );
   });
@@ -247,6 +247,33 @@ describe('выдача роли участнику', () => {
   });
 });
 
+describe('делегирование управления монетами', () => {
+  const money = Permission.MANAGE_ECONOMY;
+  it('админ и менеджер без доступа не меняют бит даже в подчинённой роли и сохраняют его при соседней правке', () => {
+    for (const actor of [Permission.ADMINISTRATOR, Permission.MANAGE_ROLES | Permission.VIEW_CHANNEL]) {
+      assert.equal(clampGrant(Permission.VIEW_CHANNEL | money, actor), Permission.VIEW_CHANNEL);
+      assert.equal(clampGrant(Permission.VIEW_CHANNEL, actor, false, money), Permission.VIEW_CHANNEL | money);
+      assert.equal(clampGrant(money, actor | money), money);
+      assert.equal(clampGrant(0n, actor | money, false, money), 0n);
+    }
+  });
+
+  it('флаг владельца не возвращает удалённый из эффективной маски бит', () => {
+    const restricted = ALL_PERMISSIONS & ~money;
+    assert.equal(clampGrant(money, restricted, true), 0n);
+    assert.equal(clampGrant(0n, restricted, true, money), money);
+    assert.equal(canAssignRoleWithEconomy(restricted, money), false);
+    assert.equal(clampGrant(money, ALL_PERMISSIONS, true), money);
+    assert.equal(canAssignRoleWithEconomy(ALL_PERMISSIONS, money), true);
+  });
+
+  it('самовыдача несовместима с управлением монетами, но доступна ведущему ставок', () => {
+    assert.equal(selfAssignBlocked(true, money), true);
+    assert.equal(selfAssignBlocked(false, money), false);
+    assert.equal(selfAssignBlocked(true, Permission.MANAGE_PREDICTIONS), false);
+  });
+});
+
 describe('административные роли и боты', () => {
   it('административную роль можно выдать только от человека человеку', () => {
     const admin = Permission.ADMINISTRATOR | Permission.VIEW_CHANNEL;
@@ -266,6 +293,14 @@ describe('административные роли и боты', () => {
       { permissions: String(Permission.ADMINISTRATOR | Permission.SEND_MESSAGES) },
     ];
     assert.equal(memberBasePermissions(roles, true), Permission.VIEW_CHANNEL | Permission.SEND_MESSAGES);
-    assert.equal(memberBasePermissions(roles, false), ALL_PERMISSIONS);
+    assert.equal(memberBasePermissions(roles, false), ALL_PERMISSIONS & ~Permission.MANAGE_ECONOMY);
+  });
+
+  it('перенесённое админское право получает человек, а бот сохраняет только явную выдачу', () => {
+    const permissions = String(Permission.ADMINISTRATOR | Permission.MANAGE_ECONOMY | Permission.VIEW_CHANNEL);
+    const migrated = { permissions, economyForHumansOnly: true };
+    assert.equal(memberBasePermissions([migrated]), ALL_PERMISSIONS);
+    assert.equal(memberBasePermissions([migrated], true), Permission.VIEW_CHANNEL);
+    assert.equal(memberBasePermissions([{ permissions }], true), Permission.MANAGE_ECONOMY | Permission.VIEW_CHANNEL);
   });
 });

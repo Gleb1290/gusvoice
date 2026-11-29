@@ -3,10 +3,22 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { describe, it } from 'node:test';
 import ts from 'typescript';
-import { inviteCodeFromPath, inviteLink, isBrokenInvitePath, parseInviteParam, stripInviteParam } from './inviteLinkRules.js';
+import { inviteCodeFromPath, inviteLink, isBrokenInvitePath, parseInviteParam, publicInviteLandingPath, stripInviteParam } from './inviteLinkRules.js';
 import { counterfact } from '../../../packages/shared/test/counterfacts.js';
 
 describe('ссылки приглашения веб-клиента', () => {
+  it('гость попадает на один лендинг из обычного приглашения и ссылки мастера установки', () => {
+    assert.equal(publicInviteLandingPath('/i/Ab12', ''), '/download/#invite=Ab12');
+    assert.equal(publicInviteLandingPath('/', '?invite=Ab12&lang=en'), '/download/?lang=en#invite=Ab12');
+  });
+
+  it('выбор браузера и приглашение с другого инстанса оставляют человеку вход без повторного лендинга', () => {
+    assert.equal(publicInviteLandingPath('/join', '?invite=Ab12'), null);
+    assert.equal(publicInviteLandingPath('/join', '?invite=https://other.example/i/Ab12'), null);
+    assert.equal(publicInviteLandingPath('/i/%', ''), null);
+    assert.equal(publicInviteLandingPath('/download/', ''), null);
+  });
+
   it('код длиной ровно 4 и 64 символа принимается, соседние границы отвергаются', () => {
     // Ловит ошибку на границах формата кода, которым обмениваются мастер и регистрация.
     assert.equal(parseInviteParam('?invite=Ab12'), 'Ab12');

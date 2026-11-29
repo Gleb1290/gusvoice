@@ -322,6 +322,7 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
                   <th>Каналы</th>
                   <th>Голосовых</th>
                   <th>Участников</th>
+                  <th>Управление монетами</th>
                   {fedOn && (
                     <th title="Видят ли сервер связанные инстансы и можно ли приглашать на него людей оттуда">
                       Федеративный доступ
@@ -339,6 +340,14 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
                     <td data-label="Каналы">{s.channels}</td>
                     <td data-label="Голосовых">{s.voiceChannels}</td>
                     <td data-label="Участников">{s.members}</td>
+                    <td>
+                      <ServerEconomyControl
+                        server={s}
+                        onChanged={(economyInstanceOnly) =>
+                          setServers((list) => list.map((x) => (x.id === s.id ? { ...x, economyInstanceOnly } : x)))
+                        }
+                      />
+                    </td>
                     {fedOn && (
                       <td data-label="Федеративный доступ">
                         <ServerFederationCell
@@ -356,7 +365,7 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
                 ))}
                 {servers.length === 0 && (
                   <tr>
-                    <td colSpan={fedOn ? 6 : 5} className="muted">
+                    <td colSpan={fedOn ? 7 : 6} className="muted">
                       Пока нет серверов
                     </td>
                   </tr>
@@ -369,6 +378,60 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
           </div>
         )}
     </SettingsWindow>
+  );
+}
+
+function ServerEconomyControl({
+  server,
+  onChanged,
+}: {
+  server: AdminServer;
+  onChanged: (economyInstanceOnly: boolean) => void;
+}) {
+  const [status, setStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [error, setError] = useState<string | null>(null);
+  const saving = status === 'saving';
+  const supported = typeof server.economyInstanceOnly === 'boolean';
+  const hintId = `admin-economy-hint-${server.id}`;
+
+  async function save(economyInstanceOnly: boolean) {
+    setStatus('saving');
+    setError(null);
+    try {
+      const updated = await adminApi().adminSetServerEconomyControl(server.id, economyInstanceOnly);
+      onChanged(updated.economyInstanceOnly);
+      setStatus('saved');
+    } catch (e) {
+      const failure = e as Error & { reason?: string; status?: number };
+      if (failure.reason === 'economy-control-not-notified' || failure.status === 404) {
+        setError(failure.message);
+      } else {
+        setError('Не удалось подтвердить изменение. Повторите попытку.');
+      }
+      setStatus('idle');
+    }
+  }
+
+  return (
+    <div className="admin-economy-control">
+      <div className="admin-economy-control-text">
+        <strong>Только держатель инстанса</strong>
+        <div id={hintId} className="muted">
+          {supported
+            ? 'При включении монетами управляет только держатель. При выключении доступ есть и у владельца сервера. Игры и кошельки работают как обычно.'
+            : 'Для управления доступом обновите инстанс.'}
+        </div>
+        <div role="status">{saving ? 'Сохраняем…' : status === 'saved' ? 'Сохранено' : null}</div>
+        {error && <div className="error" role="alert">{error}</div>}
+      </div>
+      <Toggle
+        checked={server.economyInstanceOnly === true}
+        disabled={saving || !supported}
+        onChange={(next) => void save(next)}
+        label={`Только держатель инстанса — управление монетами на сервере ${server.name}`}
+        describedBy={hintId}
+      />
+    </div>
   );
 }
 

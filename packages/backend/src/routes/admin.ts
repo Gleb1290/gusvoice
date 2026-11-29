@@ -31,7 +31,7 @@ import { listLinks } from '../federation/links.js';
 import { linkDisplayNames } from '../federation/linkRules.js';
 import { readInstanceMeta } from '../federation/instanceMeta.js';
 import { sendTestEmail } from '../mailer.js';
-import { publishToUser } from '../realtime.js';
+import { publishToServer, publishToUser } from '../realtime.js';
 import { serializeUser } from '../serialize.js';
 import { getSmtpConfig, isSmtpConfigured, setSmtpConfig, smtpSource, type SmtpConfig } from '../settings.js';
 import { DM_POLICIES } from '../dmRules.js';
@@ -226,10 +226,36 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       voiceChannels: chans.filter((c) => c.serverId === s.id && c.type === 'voice').length,
       members: mems.filter((m) => m.serverId === s.id).length,
       createdAt: s.createdAt.toISOString(),
+      economyInstanceOnly: s.economyInstanceOnly,
       federatedAccess: s.federatedAccess,
       federationExclusions: exclusions.filter((e) => e.serverId === s.id).map((e) => e.instanceId),
     }));
     return result.sort((a, b) => a.name.localeCompare(b.name));
+  });
+
+  app.patch('/admin/servers/:id/economy-control', async (req, reply) => {
+    const { id } = z.object({ id: z.string() }).parse(req.params);
+    const body = z.object({ economyInstanceOnly: z.boolean() }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'Укажите, включено ли ограничение' });
+
+    const [row] = await db
+      .update(servers)
+      .set({ economyInstanceOnly: body.data.economyInstanceOnly })
+      .where(eq(servers.id, id))
+      .returning({ economyInstanceOnly: servers.economyInstanceOnly });
+    if (!row) return reply.code(404).send({ error: 'Сервер не найден' });
+
+    // Повтор PATCH с тем же значением заново оповещает участников, если первая рассылка не удалась.
+    try {
+      await publishToServer(id, { t: 'server.invalidate', serverId: id });
+    } catch (err) {
+      req.log.error({ err, serverId: id }, 'Не удалось оповестить об изменении доступа к управлению монетами');
+      return reply.code(503).send({
+        reason: 'economy-control-not-notified',
+        error: 'Настройка сохранена, но обновить права у подключённых участников не удалось. Повторите попытку.',
+      });
+    }
+    return row;
   });
 
   /**

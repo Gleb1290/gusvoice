@@ -16,7 +16,7 @@ import { useStore } from '../store';
 import { AddInstanceModal } from './AddInstanceModal';
 import { Goose } from './Goose';
 import { Icon } from './Icon';
-import { isMobile } from '../hotkeys';
+import { isMobile, isTauri } from '../hotkeys';
 import { startPushRegistration } from '../nativeUnifiedPush';
 import { pendingInvite } from '../pendingInvite';
 
@@ -653,6 +653,9 @@ export function Login({
             </>
           )}
         </form>
+        {!isTauri() && (isLogin || isRegister) && (
+          <div className="auth-switch"><a className="auth-link" href="/download/">О приложении и загрузки ↗</a></div>
+        )}
       </div>
     </div>
   );

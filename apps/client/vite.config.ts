@@ -7,7 +7,20 @@ import { offlineShell } from './offlineShell';
 // Alias the shared workspace package to its TypeScript source so Vite transpiles it
 // as part of the app (rather than serving raw .ts from node_modules).
 export default defineConfig({
-  plugins: [react(), offlineShell()],
+  plugins: [
+    react(),
+    offlineShell(),
+    {
+      name: 'download-landing-dev',
+      configureServer({ middlewares }) {
+        // В веб-образе nginx раздаёт эту папку по /download/. Нативные сборки её не вшивают.
+        middlewares.use((req, _res, next) => {
+          if (req.url?.startsWith('/download/')) req.url = req.url.replace('/download/', '/landing/');
+          next();
+        });
+      },
+    },
+  ],
   // `:hover` только у мыши: на телефоне касание оставляло подсветку висеть (#212) — подробности в `hoverOnly.ts`.
   css: { postcss: { plugins: [hoverOnly()] } },
   resolve: {

@@ -1775,6 +1775,13 @@ function makeApi(t: Transport) {
   adminSetBotSettings: (patch: Partial<BotSettings>) => req<BotSettings>('PUT', '/admin/bots/settings', patch),
   adminUsers: () => req<AdminUser[]>('GET', '/admin/users'),
   adminServers: () => req<AdminServer[]>('GET', '/admin/servers'),
+  adminSetServerEconomyControl: (serverId: string, economyInstanceOnly: boolean) =>
+    t.req<{ economyInstanceOnly: boolean }>(
+      'PATCH',
+      `/admin/servers/${encodeURIComponent(serverId)}/economy-control`,
+      { economyInstanceOnly },
+      { timeoutMs: 10_000 },
+    ),
   adminSetCreateServers: (userId: string, canCreateServers: boolean) =>
     req<AdminUser>('PATCH', `/admin/users/${userId}`, { canCreateServers }),
   adminVerifyUser: (userId: string) => req<AdminUser>('POST', `/admin/users/${userId}/verify`),

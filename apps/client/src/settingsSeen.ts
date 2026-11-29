@@ -15,7 +15,22 @@
  * не обращать внимания на отметку. С этого момента новым считается только то, что появилось позже.
  */
 
+import { visibleSections, withoutInAppGroups } from './settingsNav';
+
 const KEY = 'gv_settings_seen';
+const seenListeners = new Set<() => void>();
+
+export function subscribeSeenGroups(refresh: () => void): () => void {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === KEY || event.key === null) refresh();
+  };
+  seenListeners.add(refresh);
+  window.addEventListener('storage', onStorage);
+  return () => {
+    seenListeners.delete(refresh);
+    window.removeEventListener('storage', onStorage);
+  };
+}
 
 /** Что лежит в хранилище: просмотренные группы и отметка, что засев уже был. */
 interface SeenState {
@@ -38,7 +53,9 @@ function write(state: SeenState): void {
     localStorage.setItem(KEY, JSON.stringify(state));
   } catch {
     /* приватный режим — отметка просто не переживёт перезагрузку, интерфейс от этого не ломается */
+    return;
   }
+  for (const refresh of seenListeners) refresh();
 }
 
 /**
@@ -108,4 +125,13 @@ export function unseenOf(allIds: string[], seen: ReadonlySet<string>): string[] 
 export function hasUnseen(allIds: string[]): boolean {
   const seen = seenGroups();
   return allIds.some((id) => !seen.has(id));
+}
+
+/** Общая точка учитывает только группы, которые человек может открыть в этой оболочке. */
+export function hasUnseenSettings(options: Parameters<typeof visibleSections>[0], androidApp: boolean): boolean {
+  const { seeded, ids } = read();
+  if (!seeded) return false;
+  const seen = new Set(ids);
+  return withoutInAppGroups(visibleSections(options), androidApp)
+    .some((section) => section.groups.some((group) => !seen.has(group.id)));
 }

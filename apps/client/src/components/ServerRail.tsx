@@ -4,7 +4,7 @@ import { toastError } from '../toast';
 import { takeInviteLink, usePendingInviteLink } from '../deepLinkInvite';
 import { useStore } from '../store';
 import { unreadOutsideArchive } from '../dmArchiveRules';
-import { activeInstanceId, instances } from '../config';
+import { activeInstanceId, instances, multiInstanceEnabled } from '../config';
 import { adminTarget } from '../configRules';
 import { openOwnAdmin } from '../instanceSwitch';
 import { Avatar } from './Avatar';
@@ -13,8 +13,12 @@ import { Icon } from './Icon';
 import { ProfileModal } from './ProfileModal';
 import { RailGroups } from './RailGroups';
 import { railEdges, railScrollClass, RAIL_SCROLLBAR_LINGER_MS, type RailEdges } from '../railScroll';
-import { hasUnseen } from '../settingsSeen';
+import { hasUnseenSettings, seedSeenOnce, subscribeSeenGroups } from '../settingsSeen';
 import { SECTIONS } from '../settingsNav';
+import { useFederationEnabled } from '../federationClient';
+import { isAndroid, isDesktop } from '../hotkeys';
+import { usePhoneUi } from '../phoneLayout';
+import { useFoldersOn } from './DmFolderBar';
 import { CreateServerModal, JoinServerModal } from './ServerActionModals';
 import { GuestGroupMenu, selectServer, ServerMenu, type GuestGroupMenuState, type ServerMenuState } from './ServerMenu';
 
@@ -64,15 +68,20 @@ export function ServerRail() {
     if (hideTimer.current) clearTimeout(hideTimer.current);
   }, []);
 
-  /**
-   * Есть ли в настройках непросмотренное — пересчитываем при открытии и закрытии окна настроек:
-   * именно там отметка и меняется, а на каждой отрисовке рейла читать хранилище незачем.
-   */
-  const settingsOpen = useStore((s) => s.settingsOpen);
+  const federation = useFederationEnabled();
+  const desktop = isDesktop();
+  const mobile = usePhoneUi();
+  const multi = multiInstanceEnabled();
+  const superAdmin = !!user?.superAdmin;
+  const folders = useFoldersOn();
+  const androidApp = isAndroid();
   const [unseenSettings, setUnseenSettings] = useState(false);
   useEffect(() => {
-    setUnseenSettings(hasUnseen(SECTIONS.flatMap((sec) => sec.groups.map((g) => g.id))));
-  }, [settingsOpen]);
+    seedSeenOnce(SECTIONS.flatMap((section) => section.groups.map((group) => group.id)));
+    const refresh = () => setUnseenSettings(hasUnseenSettings({ federation, desktop, mobile, multi, superAdmin, folders }, androidApp));
+    refresh();
+    return subscribeSeenGroups(refresh);
+  }, [federation, desktop, mobile, multi, superAdmin, folders, androidApp]);
 
   const [showProfile, setShowProfile] = useState(false);
   const [showCreate, setShowCreate] = useState(false);

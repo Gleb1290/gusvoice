@@ -31,7 +31,21 @@ async function fixture(raw = adminSource) {
   await truncateAll(t.raw);
   const unexpected: string[] = [];
   const unused = (id: string) => () => { unexpected.push(id); throw new Error(`непредметная граница ${id}`); };
+  const invalidations: { serverId: string; event: shared.GatewayServerMessage; stored: boolean | undefined }[] = [];
+  let failPublish = false;
   const modules: Record<string, unknown> = {
+    'realtime.js': {
+      publishToUser: unused('publishToUser'),
+      async publishToServer(serverId: string, event: shared.GatewayServerMessage) {
+        if (failPublish) {
+          failPublish = false;
+          throw new Error('fixture notification failure');
+        }
+        const [row] = await t.db.select({ value: schema.servers.economyInstanceOnly }).from(schema.servers)
+          .where(orm.eq(schema.servers.id, serverId));
+        invalidations.push({ serverId, event: JSON.parse(JSON.stringify(event)), stored: row?.value });
+      },
+    },
     'db/index.js': { db: t.db }, 'db/schema.js': schema,
     'env.js': { env: { jwtSecret: 'not-a-secret-used-only-by-route-tests', federation: { dmEnabled: false } } },
     'authRules.js': authRules, 'superAdminRules.js': superAdminRules, 'setupRules.js': setupRules, 'dmRules.js': dmRules,
@@ -40,7 +54,7 @@ async function fixture(raw = adminSource) {
   };
   const boundaryNames = new Set(['accountDelete.js', 'economyStats.js', 'instanceSettings.js', 'federation/guestAccess.js',
     'federation/directoryEvents.js', 'federation/links.js', 'federation/instanceMeta.js', 'mailer.js', 'serialize.js',
-    'instanceUpdate.js', 'dmReports.js', 'storage.js', 'realtime.js']);
+    'instanceUpdate.js', 'dmReports.js', 'storage.js']);
   const external: Record<string, unknown> = { 'drizzle-orm': orm, '@gusvoice/shared': shared, zod: { z },
     bcryptjs: { __esModule: true, default: bcrypt }, jsonwebtoken: { __esModule: true, default: jwt } };
   function load<T>(path: string, source = read(path)): T {
@@ -72,8 +86,135 @@ async function fixture(raw = adminSource) {
   ]);
   await setup.setInstanceMeta({ name: initialName, iconUrl: null });
   const app = Fastify(); await app.register(admin.adminRoutes); await app.ready();
-  return { app, auth, setup, unexpected, headers: (sub: 'owner' | 'ordinary') => ({ authorization: `Bearer ${auth.signToken({ sub, username: sub === 'ordinary' ? 'owner' : 'owner-account', gen: 0 })}` }) };
+  return {
+    app, auth, setup, unexpected, invalidations,
+    failNextPublish: () => { failPublish = true; },
+    headers(sub: 'owner' | 'ordinary' | 'server-admin') {
+      const username = { owner: 'owner-account', ordinary: 'owner', 'server-admin': 'server-admin' }[sub];
+      return { authorization: `Bearer ${auth.signToken({ sub, username, gen: 0 })}` };
+    },
+  };
 }
+async function withEconomyServers(run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>) {
+  const f = await fixture();
+  try {
+    await t.db.insert(schema.users).values({
+      id: 'server-admin', username: 'server-admin', displayName: 'Админ сервера', passwordHash: 'fixture', verified: true,
+    });
+    await t.db.insert(schema.servers).values([
+      { id: 'server-a', name: 'А', ownerId: 'ordinary' },
+      { id: 'server-b', name: 'Б', ownerId: 'ordinary' },
+    ]);
+    await t.db.insert(schema.serverMembers).values([
+      { serverId: 'server-a', userId: 'ordinary' },
+      { serverId: 'server-a', userId: 'server-admin' },
+    ]);
+    await t.db.insert(schema.roles).values({
+      serverId: 'server-a', id: 'admin-role', name: 'Администратор',
+      permissions: shared.Permission.ADMINISTRATOR.toString(),
+    });
+    await t.db.insert(schema.memberRoles).values({ serverId: 'server-a', userId: 'server-admin', roleId: 'admin-role' });
+    await run(f);
+  } finally {
+    await f.app.close();
+    assert.deepEqual(f.unexpected, []);
+  }
+}
+
+const economyControlUrl = (id: string) => `/admin/servers/${id}/economy-control`;
+
+async function economyFlags() {
+  const rows = await t.db.select({ id: schema.servers.id, value: schema.servers.economyInstanceOnly })
+    .from(schema.servers);
+  return Object.fromEntries(rows.map(row => [row.id, row.value]));
+}
+
+test('создатель и администратор сервера не могут менять или читать флаг через админку инстанса', async () => {
+  await withEconomyServers(async (f) => {
+    for (const user of ['ordinary', 'server-admin'] as const) {
+      const headers = f.headers(user);
+      const patch = await f.app.inject({
+        method: 'PATCH', url: economyControlUrl('server-a'), headers, payload: { economyInstanceOnly: true },
+      });
+      assert.equal(patch.statusCode, 403, user);
+      assert.equal((await f.app.inject({ method: 'GET', url: '/admin/servers', headers })).statusCode, 403, user);
+    }
+    const anonymous = await f.app.inject({
+      method: 'PATCH', url: economyControlUrl('server-a'), payload: { economyInstanceOnly: true },
+    });
+    assert.equal(anonymous.statusCode, 401);
+    assert.deepEqual(await economyFlags(), { 'server-a': false, 'server-b': false });
+    assert.deepEqual(f.invalidations, []);
+  });
+});
+
+test('держатель включает и выключает ограничение на одном сервере с оповещением после записи', async () => {
+  await withEconomyServers(async (f) => {
+    const headers = f.headers('owner');
+    async function listFlags() {
+      const listed = await f.app.inject({ method: 'GET', url: '/admin/servers', headers });
+      assert.equal(listed.statusCode, 200);
+      return Object.fromEntries(listed.json<shared.AdminServer[]>().map(row => [row.id, row.economyInstanceOnly]));
+    }
+
+    assert.deepEqual(await listFlags(), { 'server-a': false, 'server-b': false });
+    for (const value of [true, false]) {
+      const patched = await f.app.inject({
+        method: 'PATCH', url: economyControlUrl('server-a'), headers, payload: { economyInstanceOnly: value },
+      });
+      assert.equal(patched.statusCode, 200);
+      assert.deepEqual(patched.json(), { economyInstanceOnly: value });
+      assert.deepEqual(await economyFlags(), { 'server-a': value, 'server-b': false });
+      assert.deepEqual(await listFlags(), { 'server-a': value, 'server-b': false });
+    }
+
+    const event = { t: 'server.invalidate', serverId: 'server-a' };
+    assert.deepEqual(f.invalidations, [
+      { serverId: 'server-a', event, stored: true },
+      { serverId: 'server-a', event, stored: false },
+    ]);
+  });
+});
+
+test('для отсутствующего сервера или невалидного флага запись и оповещение не выполняются', async () => {
+  await withEconomyServers(async (f) => {
+    const headers = f.headers('owner');
+    const wrongId = await f.app.inject({
+      method: 'PATCH', url: economyControlUrl('missing'), headers, payload: { economyInstanceOnly: true },
+    });
+    assert.equal(wrongId.statusCode, 404);
+    const wrongType = await f.app.inject({
+      method: 'PATCH', url: economyControlUrl('server-a'), headers, payload: { economyInstanceOnly: 'true' },
+    });
+    assert.equal(wrongType.statusCode, 400);
+    assert.deepEqual(await economyFlags(), { 'server-a': false, 'server-b': false });
+    assert.deepEqual(f.invalidations, []);
+  });
+});
+
+test('после ошибки рассылки повтор того же значения снова оповещает участников', async () => {
+  await withEconomyServers(async (f) => {
+    const request = {
+      method: 'PATCH' as const, url: economyControlUrl('server-a'), headers: f.headers('owner'),
+      payload: { economyInstanceOnly: true },
+    };
+    f.failNextPublish();
+    const failed = await f.app.inject(request);
+    assert.equal(failed.statusCode, 503);
+    assert.equal(failed.json().reason, 'economy-control-not-notified');
+    assert.doesNotMatch(failed.body, /fixture notification failure/);
+    assert.deepEqual(await economyFlags(), { 'server-a': true, 'server-b': false });
+    assert.deepEqual(f.invalidations, []);
+
+    const retried = await f.app.inject(request);
+    assert.equal(retried.statusCode, 200);
+    assert.deepEqual(retried.json(), { economyInstanceOnly: true });
+    assert.deepEqual(f.invalidations, [{
+      serverId: 'server-a', event: { t: 'server.invalidate', serverId: 'server-a' }, stored: true,
+    }]);
+  });
+});
+
 async function denied(method: 'GET' | 'PUT', raw = adminSource) {
   const f = await fixture(raw);
   try {

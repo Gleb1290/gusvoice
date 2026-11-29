@@ -88,7 +88,7 @@ it('R363 Игры видит только супер-админ: все прав
   const check = (raw: string) => {
     for (const superAdmin of [false, true]) {
       // Реальные serverSettingsTabs получают флаги из настоящей модалки; подменены только дочерние панели и store.
-      const html = render(shared.Permission.ADMINISTRATOR, raw, tabs, { superAdmin, economyShown: true });
+      const html = render(shared.Permission.ADMINISTRATOR | shared.Permission.MANAGE_ECONOMY, raw, tabs, { superAdmin, economyShown: true });
       assert.equal(html.includes('<span>Монеты</span>'), true, 'R363/modal/check/экономика-видима');
       assert.equal(html.includes('<span>Игры</span>'), superAdmin, address);
       assert.equal(html.includes('data-panel="bots"'), true, 'R363/modal/check/интеграции-не-потеряны');

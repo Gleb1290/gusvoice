@@ -1,4 +1,4 @@
-import { isAdmin, permsFromString, type Role, type ServerMemberInfo } from '@gusvoice/shared';
+import { canAssignRoleWithEconomy, isAdmin, permsFromString, type Role, type ServerMemberInfo } from '@gusvoice/shared';
 import { useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { confirmAction } from '../confirm';
@@ -39,25 +39,27 @@ function highest(roles: Role[], bot: boolean) {
   return roles.reduce((position, role) => Math.max(position, role.position), 0);
 }
 
-function roleAccess(props: PeopleProps, actor?: ActorSnapshot) {
+function useRoleAccess(props: PeopleProps, actor?: ActorSnapshot) {
+  const permissions = permsFromString(useStore((s) => s.bootstrap?.server?.id === props.serverId ? s.bootstrap.permissions : undefined));
   const self = props.members.find((member) => member.user.id === props.selfId);
   const ids = actor?.roleIds ?? self?.roleIds ?? [];
   const actorBot = actor?.bot ?? !!self?.user.bot;
   const actorRoles = effectiveRoles(props.roles, ids, actor?.guest ?? !!self?.user.homeInstance);
-  const top = !actorBot && (props.selfId === props.ownerId || actor?.admin)
-    ? Infinity
-    : actor || self ? highest(actorRoles, actorBot) : 0;
-  return { ids, actorBot, top, manager: props.canManageRoles };
+  const privileged = !actorBot && (props.selfId === props.ownerId || actor?.admin);
+  const top = privileged ? Infinity : actor || self ? highest(actorRoles, actorBot) : 0;
+  return { ids, actorBot, top, permissions, manager: props.canManageRoles };
 }
 
 type ActorSnapshot = { roleIds: string[]; guest: boolean; bot: boolean; admin: boolean };
 
-function blockedChange({ member, role, add }: Change, access: ReturnType<typeof roleAccess>) {
+function blockedChange({ member, role, add }: Change, access: ReturnType<typeof useRoleAccess>) {
   if (role.isEveryone || role.isGuests) return 'Системная роль применяется автоматически';
   if (role.managedBotId) return 'Роль управляется сервером для бота';
-  if (add && (access.actorBot || member.user.bot) && isAdmin(permsFromString(role.permissions))) {
+  const rolePermissions = permsFromString(role.permissions);
+  if (add && (access.actorBot || member.user.bot) && isAdmin(rolePermissions)) {
     return 'Боту нельзя назначить роль администратора';
   }
+  if (add && !canAssignRoleWithEconomy(access.permissions, rolePermissions)) return 'Нужно право «Управление монетами»';
   const delegated = role.membersCanAssign && access.ids.includes(role.id);
   if (add && delegated) return;
   if (!access.manager) return !add && delegated ? 'Снять роль может только модератор' : 'Нет права управлять ролями';
@@ -196,7 +198,7 @@ function useActor(props: PeopleProps): ActorSnapshot | undefined {
 
 function RoleComposition(props: PeopleProps & { role: Role }) {
   const { role, members } = props;
-  const access = roleAccess(props, useActor(props));
+  const access = useRoleAccess(props, useActor(props));
   const changes = useRoleChanges(props);
   const [query, setQuery] = useState('');
   const [adding, setAdding] = useState(false);
@@ -295,7 +297,7 @@ function MemberRoleChoices({ member, actor, onClose, changes, ...props }: Member
   changes: ReturnType<typeof useRoleChanges>;
 }) {
   const [draft, setDraft] = useState<Map<string, boolean>>(new Map());
-  const access = roleAccess(props, actor);
+  const access = useRoleAccess(props, actor);
   const effective = effectiveRoles(props.roles, member.roleIds, !!member.user.homeInstance);
   const choices = props.roles.slice().sort((a, b) => b.position - a.position).flatMap((role): Choice[] => {
     const automatic = role.isEveryone || role.isGuests || !!role.managedBotId;
@@ -358,7 +360,7 @@ export function ServerPeopleDirectory(props: PeopleProps & { canKick: boolean })
 function PeopleDirectory(props: PeopleProps & { canKick: boolean }) {
   const { members, roles, selfId, ownerId, serverId, canKick, onChanged } = props;
   const actor = useActor(props);
-  const access = roleAccess(props, actor);
+  const access = useRoleAccess(props, actor);
   const changes = useRoleChanges(props);
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<string>();

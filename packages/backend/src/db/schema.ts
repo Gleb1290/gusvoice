@@ -190,6 +190,7 @@ export const servers = pgTable('servers', {
    * пригласить на него человека с другого инстанса нельзя.
    */
   federatedAccess: boolean('federated_access').notNull().default(false),
+  economyInstanceOnly: boolean('economy_instance_only').notNull().default(false),
   /** Когда менялось то, что видит сосед: галочка, имя, иконка (миграция 0066). */
   directoryUpdatedAt: timestamp('directory_updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -403,6 +404,8 @@ export const roles = pgTable('roles', {
   color: integer('color').notNull().default(0),
   // permission bitfield as a decimal string
   permissions: text('permissions').notNull().default('0'),
+  // Legacy administrator grant backfilled by 0172 was effective for humans only.
+  economyForHumansOnly: boolean('economy_for_humans_only').notNull().default(false),
   position: integer('position').notNull().default(0),
   hoist: boolean('hoist').notNull().default(false),
   isEveryone: boolean('is_everyone').notNull().default(false),

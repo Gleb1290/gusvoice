@@ -42,7 +42,7 @@ function saveButton(host: ParentNode) {
   return found[0];
 }
 
-async function fixture(raw: string, superAdmin: boolean, initial: bigint, check: (f: Fixture) => Promise<void>) {
+async function fixture(raw: string, superAdmin: boolean, initial: bigint, check: (f: Fixture) => Promise<void>, actorPerms: bigint = shared.Permission.ADMINISTRATOR, ownerId = 'owner-one') {
   await environment(async (host, render) => {
     const counts = new Map<string, number>();
     const step = (kind: string) => {
@@ -53,7 +53,7 @@ async function fixture(raw: string, superAdmin: boolean, initial: bigint, check:
       permissions: initial.toString(), position: 1, hoist: false, isEveryone: false,
       mentionable: false, membersCanAssign: false };
     const saved: Saved[] = [], refreshes: string[] = [];
-    const state = { bootstrap: { permissions: shared.Permission.ADMINISTRATOR.toString() }, user: { id: 'member-one', superAdmin } };
+    const state = { bootstrap: { permissions: actorPerms.toString() }, user: { id: 'member-one', superAdmin } };
     const useStore = Object.assign((select: (value: typeof state) => unknown) => {
       step('store'); return select(state);
     }, { getState: () => ({ openServer: async (id: string) => { step('IO'); refreshes.push(id); } }) });
@@ -105,7 +105,7 @@ async function fixture(raw: string, superAdmin: boolean, initial: bigint, check:
     const panel = module.exports as { ServerRolesPanel: (props: Record<string, unknown>) => React.ReactNode };
     function Panel() {
       step('render');
-      return panel.ServerRolesPanel({ serverId: 'server-one', ownerId: 'owner-one', selfId: 'member-one',
+      return panel.ServerRolesPanel({ serverId: 'server-one', ownerId, selfId: 'member-one',
         canManageRoles: true, canKick: false, view: 'roles', initialRoleId: 'role-one' });
     }
     step('update'); await render(React.createElement(Panel));
@@ -162,6 +162,42 @@ it('R364 супер-админ видит checked из маски и перек�
       assert.equal(f.saved.map(value => value.id).join(','), 'role-one,role-one', P + 'оба-PATCH-на-выбранную-роль');
     });
   }
+});
+
+it('редактор даёт управляющему отключить и вернуть монеты у роли администратора', async () => {
+  const { ADMINISTRATOR, MANAGE_ECONOMY } = shared.Permission;
+  const initial = ADMINISTRATOR | MANAGE_ECONOMY;
+  await fixture(source, false, initial, async f => {
+    const toggle = () => oneSwitch(f.host, 'Управление монетами');
+    assert.equal(toggle().getAttribute('aria-checked'), 'true');
+    await f.click(toggle());
+    await f.click(saveButton(f.host));
+    assert.equal(BigInt(f.saved[0].permissions), ADMINISTRATOR);
+    assert.equal(toggle().getAttribute('aria-checked'), 'false');
+    await f.click(toggle());
+    await f.click(saveButton(f.host));
+    assert.equal(BigInt(f.saved[1].permissions), initial);
+  }, initial);
+});
+
+it('редактор показывает доступ к монетам, но блокирует его изменение администратором без этого права', async () => {
+  await fixture(source, false, shared.Permission.MANAGE_ECONOMY, async f => {
+    const toggle = oneSwitch(f.host, 'Управление монетами');
+    assert.equal(toggle.getAttribute('aria-checked'), 'true');
+    assert.equal(toggle.disabled, true);
+    await f.click(oneSwitch(f.host, 'Писать сообщения'));
+    await f.click(saveButton(f.host));
+    assert.equal(BigInt(f.saved[0].permissions), shared.Permission.MANAGE_ECONOMY | shared.Permission.SEND_MESSAGES);
+  });
+});
+
+it('владелец без эффективного права видит выключенный переключатель без возможности его включить', async () => {
+  const restricted = shared.ALL_PERMISSIONS & ~shared.Permission.MANAGE_ECONOMY;
+  await fixture(source, false, shared.Permission.ADMINISTRATOR, async f => {
+    const toggle = oneSwitch(f.host, 'Управление монетами');
+    assert.equal(toggle.getAttribute('aria-checked'), 'false');
+    assert.equal(toggle.disabled, true);
+  }, restricted, 'member-one');
 });
 
 for (const [title, anchor, replacement] of [

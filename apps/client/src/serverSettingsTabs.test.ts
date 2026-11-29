@@ -78,12 +78,19 @@ describe('вкладки настроек сервера', () => {
     assert.deepEqual(keys(Permission.VIEW_AUDIT_LOG | Permission.MANAGE_SERVER), ['general', 'soundboard', 'integrations', 'audit']);
   });
 
-  it('администратор видит все вкладки', () => {
-    // has() пропускает ADMINISTRATOR мимо любых битов — значит и здесь обязан.
-    // ⚠️ Число обновляется при КАЖДОЙ новой вкладке (последняя — «Интеграции», R279: вебхуки).
-    // Так и задумано: тест обязан падать, чтобы про
-    // вход в новую вкладку нельзя было забыть — ровно ради этого список вкладок и свели в один модуль.
-    assert.equal(keys(Permission.ADMINISTRATOR).length, 11);
+  it('настройки монет и игр доступны администратору только с явным управлением монетами', () => {
+    const features = { economy: true, games: true };
+    const admin = Permission.ADMINISTRATOR;
+    assert.equal(serverSettingsHas(admin, 'roles', features), true);
+    for (const tab of ['economy', 'games'] as const) {
+      assert.equal(serverSettingsHas(admin, tab, features), false);
+      assert.equal(serverSettingsHas(admin | Permission.MANAGE_ECONOMY, tab, features), true);
+    }
+    assert.equal(keys(admin | Permission.MANAGE_ECONOMY).length, 11);
+    const restricted = shared.ALL_PERMISSIONS & ~Permission.MANAGE_ECONOMY;
+    assert.equal(serverSettingsHas(restricted, 'roles', features), true);
+    assert.equal(serverSettingsHas(restricted, 'economy', features), false);
+    assert.equal(serverSettingsHas(restricted, 'games', features), false);
   });
 
   it('первая вкладка — стартовая, и у неё есть подпись', () => {

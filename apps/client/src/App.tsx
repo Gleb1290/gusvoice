@@ -18,7 +18,7 @@ import { takePendingOpen } from './pendingOpen';
 import { isMobile, isTauri } from './hotkeys';
 import { onDeepLink } from './desktopWindow';
 import { captureInviteFromUrl, clearPendingInvite, pendingInvite, rememberInvite } from './pendingInvite';
-import { BROKEN_INVITE_HINT, BROKEN_INVITE_TITLE, inviteCodeFromPath, isBrokenInvitePath } from './inviteLinkRules';
+import { BROKEN_INVITE_HINT, BROKEN_INVITE_TITLE, inviteCodeFromPath, isBrokenInvitePath, publicInviteLandingPath } from './inviteLinkRules';
 import { offerInviteLink } from './deepLinkInvite';
 import { noticeFromRefusal } from './accessClosed';
 import { InviteLanding } from './components/InviteLanding';
@@ -191,7 +191,7 @@ export function App() {
   const requestedAttempt = useRef(0);
   const [entry, setEntry] = useState<EntryState | null>(null);
   const [, setLandingDismissed] = useState(false);
-  const invite = useRef({ origin: config.apiUrl, broken: false });
+  const invite = useRef({ origin: config.apiUrl, broken: false, landingOnExpiry: null as string | null });
   const guestNotice = useRef<{ epoch: number; id: string; text: string } | null>(null);
   const steamResult = useRef<string | null>(null);
   const web = !isTauri();
@@ -459,6 +459,9 @@ export function App() {
     onDeepLink((url) => offerInviteLink(url));
     // До всего остального: код из ссылки-приглашения убирается из адреса и ждёт входа (#142).
     if (!needsServerPick()) scopePendingInvite(config.apiUrl);
+    if (web && getToken()) {
+      invite.current.landingOnExpiry = publicInviteLandingPath(window.location.pathname, window.location.search);
+    }
     captureInviteFromUrl();
     /**
      * Полная ЧУЖАЯ ссылка в `?invite=` — так к нам приходят со страницы перехода соседа (§4.2.2:
@@ -552,7 +555,12 @@ export function App() {
             returnFromGuest(true);
             return;
           }
+          if (inviteState.origin === config.apiUrl && inviteState.landingOnExpiry) {
+            window.location.replace(inviteState.landingOnExpiry);
+            return;
+          }
         } else {
+          inviteState.landingOnExpiry = null;
           setDmFileLimit(profile.user.features, profile.user.dmFileMaxBytes);
           useStore.getState().setServerFeatures(profile.user.features ?? []);
           noteActiveSuperAdmin(!!profile.user.superAdmin);

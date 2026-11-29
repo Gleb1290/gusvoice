@@ -89,6 +89,7 @@ export async function getMemberContext(serverId: string, userId: string, query: 
   return memberContextFrom({
     userId,
     ownerId: server?.ownerId ?? null,
+    economyInstanceOnly: server?.economyInstanceOnly ?? false,
     isGuest: member.homeInstanceId !== null,
     isBot: member.isBot,
     serverRoles,
@@ -104,9 +105,10 @@ export async function getMemberContext(serverId: string, userId: string, query: 
 export function memberContextFrom(p: {
   userId: string;
   ownerId: string | null;
+  economyInstanceOnly?: boolean;
   isGuest: boolean;
   isBot?: boolean;
-  serverRoles: readonly (RoleRow & { isGuests: boolean })[];
+  serverRoles: readonly (RoleRow & { isGuests: boolean; economyForHumansOnly?: boolean })[];
   assignedRoleIds: Iterable<string>;
 }): MemberContext {
   const { userId, isGuest, isBot, serverRoles } = p;
@@ -128,9 +130,7 @@ export function memberContextFrom(p: {
 
   const assigned = new Set(p.assignedRoleIds);
 
-  const effectiveRoles: RoleRow[] = serverRoles
-    .filter((r) => r.id === baseRole?.id || assigned.has(r.id))
-    .map((r) => ({ id: r.id, isEveryone: r.isEveryone, permissions: r.permissions, position: r.position }));
+  const effectiveRoles = serverRoles.filter((r) => r.id === baseRole?.id || assigned.has(r.id));
   // ⚠️ `roleIds` отдаём только по СУЩЕСТВУЮЩИМ ролям: он уходит в `applyOverwrites`, а оверрайды на
   // роль хранятся без FK, поэтому висячая связь дотянулась бы до чужого `allow`. Сейчас `member_roles`
   // каскадно чистится при удалении роли, так что вход и так чистый, — но инвариант не должен зависеть
@@ -139,6 +139,9 @@ export function memberContextFrom(p: {
 
   let serverPermissions = memberBasePermissions(effectiveRoles, isBot);
   if (isOwner) serverPermissions = ALL_PERMISSIONS;
+  // Держатель получает права раньше, в getMemberContext. Замок относится ко всем остальным,
+  // включая владельца, и действует независимо от набора ролей.
+  if (p.economyInstanceOnly) serverPermissions &= ~Permission.MANAGE_ECONOMY;
 
   // Роль «Гости» едет в `roleIds`, чтобы работали её канальные переопределения (скрыть «Админку»,
   // запретить показ экрана) — ради них она и заведена.
@@ -148,7 +151,7 @@ export function memberContextFrom(p: {
     isOwner,
     ...(isBot ? { isBot } : {}),
     roleIds: [...assigned],
-    roles: effectiveRoles,
+    roles: effectiveRoles.map(({ id, isEveryone, permissions, position }) => ({ id, isEveryone, permissions, position })),
     everyoneRoleId: everyone?.id ?? null,
     serverPermissions,
   };
@@ -163,6 +166,12 @@ export function highestPosition(ctx: MemberContext): number {
   return ctx.roles.reduce((max, r) => Math.max(max, r.position), 0);
 }
 
+/** Serializes role, assignment and server bot writes before they read the actor's permissions. */
+export async function lockServerRoleChanges(tx: Pick<typeof db, 'select'>, serverId: string) {
+  const [server] = await tx.select({ id: servers.id }).from(servers).where(eq(servers.id, serverId)).for('no key update');
+  return server;
+}
+
 /** Effective permissions for a member within a specific channel (applies overwrites). */
 export async function getChannelPermissions(
   channelId: string,
@@ -175,7 +184,7 @@ export async function getChannelPermissions(
   if (!ctx) return null;
 
   if (ctx.isOwner || isAdmin(ctx.serverPermissions)) {
-    return { serverId: channel.serverId, permissions: ALL_PERMISSIONS };
+    return { serverId: channel.serverId, permissions: ctx.serverPermissions };
   }
 
   // Layered: CATEGORY overwrites are the inherited base for every channel in the category; the channel's
@@ -231,7 +240,7 @@ export async function getServerChannelPermissions(serverId: string, userId: stri
 
   const chans = await db.select().from(channels).where(eq(channels.serverId, serverId));
   if (ctx.isOwner || isAdmin(ctx.serverPermissions)) {
-    return new Map(chans.map((c) => [c.id, ALL_PERMISSIONS]));
+    return new Map(chans.map((c) => [c.id, ctx.serverPermissions]));
   }
 
   const chanIds = chans.map((c) => c.id);
@@ -281,7 +290,7 @@ export interface ServerChannelRow {
  * Права человека на КАЖДЫЙ канал КАЖДОГО из серверов списка — за постоянное число запросов, а не по запросу на сервер
  * (12.10, #218: счётчики и последнее сообщение в `GET /servers`, сводка `GET /unread`). Правило то же, что у
  * `getMemberContext` + `getServerChannelPermissions`: супер-админ — виртуальный владелец любого сервера; членства нет
- * или оно закрыто держателем (`state <> 'active'`) — сервера в ответе нет; владелец и ADMINISTRATOR — все права;
+ * или оно закрыто держателем (`state <> 'active'`) — сервера в ответе нет; владелец и ADMINISTRATOR используют серверные права;
  * остальным — переопределения категории, поверх них канала (`resolveLayered`).
  */
 export async function getChannelPermissionsForServers(
@@ -305,21 +314,23 @@ export async function getChannelPermissionsForServers(
         .from(serverMembers)
         .innerJoin(users, eq(serverMembers.userId, users.id))
         .where(and(eq(serverMembers.userId, userId), inArray(serverMembers.serverId, ids))),
-      db.select({ id: servers.id, ownerId: servers.ownerId }).from(servers).where(inArray(servers.id, ids)),
+      db.select({ id: servers.id, ownerId: servers.ownerId, economyInstanceOnly: servers.economyInstanceOnly })
+        .from(servers).where(inArray(servers.id, ids)),
       db.select().from(roles).where(inArray(roles.serverId, ids)),
       db
         .select({ serverId: memberRoles.serverId, roleId: memberRoles.roleId })
         .from(memberRoles)
         .where(and(eq(memberRoles.userId, userId), inArray(memberRoles.serverId, ids))),
     ]);
-    const ownerOf = new Map(srvRows.map((r) => [r.id, r.ownerId]));
+    const serverInfo = new Map(srvRows.map((r) => [r.id, r]));
     for (const m of members) {
       if (m.state !== 'active') continue;
       ctxs.set(
         m.serverId,
         memberContextFrom({
           userId,
-          ownerId: ownerOf.get(m.serverId) ?? null,
+          ownerId: serverInfo.get(m.serverId)?.ownerId ?? null,
+          economyInstanceOnly: serverInfo.get(m.serverId)?.economyInstanceOnly ?? false,
           isGuest: m.homeInstanceId !== null,
           isBot: m.isBot,
           serverRoles: roleRows.filter((r) => r.serverId === m.serverId),
@@ -359,7 +370,7 @@ export async function getChannelPermissionsForServers(
     entry.perms.set(
       c.id,
       ctx.isOwner || isAdmin(ctx.serverPermissions)
-        ? ALL_PERMISSIONS
+        ? ctx.serverPermissions
         : resolveLayered(ctx, userId, c.categoryId ? byCat.get(c.categoryId) ?? [] : [], byChan.get(c.id) ?? []),
     );
   }
@@ -476,7 +487,7 @@ export async function getChannelAudience(
 
   const userIds = channelAudience({
     members,
-    roles: serverRoles.map((r) => ({ id: r.id, isEveryone: r.isEveryone, permissions: r.permissions })),
+    roles: serverRoles,
     everyoneRoleId: serverRoles.find((r) => r.isEveryone)?.id ?? null,
     guestsRoleId: serverRoles.find((r) => r.isGuests)?.id ?? null,
     categoryOverwrites: catOws,

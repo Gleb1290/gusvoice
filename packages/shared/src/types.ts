@@ -293,6 +293,8 @@ export interface AdminServer {
   federatedAccess?: boolean;
   /** Связки, которым этот сервер закрыт отдельно (требование 32). Пусто = открыт всем связкам. */
   federationExclusions?: string[];
+  /** Отсутствует в ответе старой версии API. */
+  economyInstanceOnly?: boolean;
 }
 
 export interface Server {

@@ -1,5 +1,5 @@
 import type { PermissionName, Role, ServerMemberInfo } from '@gusvoice/shared';
-import { ALL_PERMISSIONS, isAdmin, normalizeLegacyPerms, Permission, permsFromString, PROTECTED_PERMISSIONS } from '@gusvoice/shared';
+import { ALL_PERMISSIONS, expandAdminPermissions, has, isAdmin, normalizeLegacyPerms, Permission, permsFromString, PROTECTED_PERMISSIONS, ROLE_SELF_ASSIGN_FORBIDDEN } from '@gusvoice/shared';
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { api } from '../api';
 import { confirmAction, confirmWithOption } from '../confirm';
@@ -26,8 +26,8 @@ import './roles-editor.css';
 export const PERMS: { key: PermissionName; label: string; hint: string }[] = [
   {
     key: 'ADMINISTRATOR',
-    label: 'Администратор — все права',
-    hint: 'Все права сразу, включая те, что появятся позже, и в обход запретов на отдельных каналах. Выдавай только тем, кому доверяешь сервер целиком.',
+    label: 'Администратор',
+    hint: 'Даёт остальные права и обходит запреты отдельных каналов. Управление монетами включается отдельным переключателем.',
   },
   {
     key: 'MANAGE_SERVER',
@@ -58,6 +58,11 @@ export const PERMS: { key: PermissionName; label: string; hint: string }[] = [
     key: 'MANAGE_WEBHOOKS',
     label: 'Управление вебхуками',
     hint: 'Создавать и удалять вебхуки текстовых каналов — адреса, по которым внешние программы пишут в канал. Настройки канала → Вебхуки.',
+  },
+  {
+    key: 'MANAGE_ECONOMY',
+    label: 'Управление монетами',
+    hint: 'Менять настройки монет, игр и цен, запускать ретроначисления. Право для администратора тоже включается здесь.',
   },
   {
     key: 'MANAGE_PREDICTIONS',
@@ -173,7 +178,7 @@ const PERMISSION_GROUPS: { title: string; keys: PermissionName[] }[] = [
   { title: 'Голос и стрим', keys: ['CONNECT', 'SPEAK', 'VIDEO', 'SHARE_SCREEN', 'POKE_MEMBERS'] },
   { title: 'Модерация', keys: ['MANAGE_MESSAGES', 'KICK_MEMBERS', 'BAN_MEMBERS', 'MUTE_MEMBERS', 'MOVE_MEMBERS', 'MOVE_ANYONE', 'VIEW_AUDIT_LOG'] },
   { title: 'Управление сервером', keys: ['ADMINISTRATOR', 'MANAGE_SERVER', 'MANAGE_ROLES', 'MANAGE_CHANNELS', 'MANAGE_WEBHOOKS'] },
-  { title: 'Игры и оформление', keys: ['MANAGE_PREDICTIONS', 'MANAGE_EMOJIS', 'MANAGE_STICKERS', 'MANAGE_SOUNDS', 'MANAGE_SOUNDBOARD'] },
+  { title: 'Игры и оформление', keys: ['MANAGE_ECONOMY', 'MANAGE_PREDICTIONS', 'MANAGE_EMOJIS', 'MANAGE_STICKERS', 'MANAGE_SOUNDS', 'MANAGE_SOUNDBOARD'] },
 ];
 
 const PERMISSION_ALIASES: Partial<Record<PermissionName, string>> = {
@@ -187,10 +192,10 @@ const PERMISSION_ALIASES: Partial<Record<PermissionName, string>> = {
   KICK_MEMBERS: 'кик исключить выгнать',
   BAN_MEMBERS: 'бан блокировка',
   MANAGE_SOUNDBOARD: 'звуковая панель набор звуков soundboard',
+  MANAGE_ECONOMY: 'экономика гускоины баланс валюта начисления',
   MANAGE_PREDICTIONS: 'игры прогнозы предсказания',
 };
 
-const ADMIN_PERMISSIONS = Permission.ADMINISTRATOR | Permission.MANAGE_ROLES | Permission.MANAGE_SERVER;
 const colorToHex = (n: number) => '#' + (n & 0xffffff).toString(16).padStart(6, '0');
 const hasBit = (perms: bigint, bit: bigint) => (perms & bit) === bit;
 const roleName = (role: Role) => role.isEveryone ? '@everyone' : role.name;
@@ -264,7 +269,7 @@ export function ServerRolesPanel({
   const botHolder = botRole || !!selected && members.some((m) => m.user.bot && m.roleIds.includes(selected.id));
   const baseline = selected && draftOf(selected);
   const perms = draft?.perms ?? 0n;
-  const roleHasAdminPerms = (perms & ADMIN_PERMISSIONS) !== 0n;
+  const selfAssignForbidden = (perms & ROLE_SELF_ASSIGN_FORBIDDEN) !== 0n;
   const dirty = !!(creation ? creation.name || creation.color : draft && baseline && (
     draft.name !== baseline.name || draft.color !== baseline.color || draft.perms !== baseline.perms ||
     draft.mentionable !== baseline.mentionable || draft.membersCanAssign !== baseline.membersCanAssign
@@ -273,15 +278,15 @@ export function ServerRolesPanel({
     : selected && selected.position >= highest ? 'Эта роль выше вашей старшей роли или равна ей.'
     : null;
   // PATCH обрезает маску по правам автора. Не отправляем маску, если сервер при этом снимет чужое право.
-  const preservedBits = canGrantProtected ? 0n : PROTECTED_PERMISSIONS;
-  const grantableBits = (privileged ? ALL_PERMISSIONS : actorPerms) | preservedBits;
-  const maskBlock = baseline && (baseline.perms & ~grantableBits) !== 0n
+  const safeMask = canGrantProtected ? ALL_PERMISSIONS
+    : expandAdminPermissions(actorPerms) | PROTECTED_PERMISSIONS | Permission.MANAGE_ECONOMY;
+  const maskBlock = baseline && (baseline.perms & ~safeMask) !== 0n
     ? 'У роли есть права, которые вы не можете выдавать. Изменение набора прав могло бы их снять.'
     : null;
   const systemNameWhy = systemRole ? 'Имя системной роли используется в правилах сервера.' : null;
   const assignmentWhy = systemRole ? 'Состав системной роли определяется сервером.'
     : botRole ? 'Управляемая роль назначается только её боту.' : null;
-  const adminAssignWhy = roleHasAdminPerms ? 'Самовыдача недоступна роли с правами администратора, управления ролями или сервером.' : null;
+  const selfAssignWhy = selfAssignForbidden ? 'Самовыдача недоступна роли с правами администратора, управления ролями, сервером или монетами.' : null;
   const sortableRoles = roles.filter((r) => !r.isEveryone).sort((a, b) => b.position - a.position);
   const displayRoles = [...sortableRoles, ...roles.filter((r) => r.isEveryone)];
   const roleWords = searchWords(roleQuery);
@@ -345,7 +350,7 @@ export function ServerRolesPanel({
     if (draft.perms !== baseline.perms && !maskBlock) patch.permissions = draft.perms.toString();
     if (!assignmentWhy) {
       if (draft.mentionable !== baseline.mentionable) patch.mentionable = draft.mentionable;
-      const membersCanAssign = draft.membersCanAssign && !roleHasAdminPerms;
+      const membersCanAssign = draft.membersCanAssign && !selfAssignForbidden;
       if (membersCanAssign !== baseline.membersCanAssign) patch.membersCanAssign = membersCanAssign;
     }
     setBusy(true);
@@ -523,7 +528,7 @@ export function ServerRolesPanel({
     if (editBlock) return editBlock;
     if (key === 'ADMINISTRATOR' && botHolder) return 'У бота не может быть права администратора.';
     if (isProtectedPerm(key) && !canGrantProtected) return 'Это право может менять только владелец сервера или супер-админ.';
-    if (!privileged && !hasBit(actorPerms, Permission[key])) return 'У вас нет этого права для выдачи.';
+    if (!has(actorPerms, Permission[key])) return 'У вас нет этого права для выдачи.';
     return maskBlock;
   }
 
@@ -691,10 +696,10 @@ export function ServerRolesPanel({
                     <div className="role-editor-permission">
                       <div>
                         <strong id="role-self-assign">Участники с этой ролью могут выдавать её другим</strong>
-                        <p id="role-self-assign-help">{assignmentWhy || adminAssignWhy || 'Для выдачи достаточно иметь эту роль.'}</p>
+                        <p id="role-self-assign-help">{assignmentWhy || selfAssignWhy || 'Для выдачи достаточно иметь эту роль.'}</p>
                       </div>
-                      <Toggle checked={draft.membersCanAssign && !roleHasAdminPerms}
-                        disabled={busy || !!editBlock || !!assignmentWhy || !!adminAssignWhy}
+                      <Toggle checked={draft.membersCanAssign && !selfAssignForbidden}
+                        disabled={busy || !!editBlock || !!assignmentWhy || !!selfAssignWhy}
                         labelledBy="role-self-assign" describedBy="role-self-assign-help"
                         onChange={(membersCanAssign) => setDraft({ ...draft, membersCanAssign })} />
                     </div>

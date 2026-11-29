@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { pushBackHandler } from '../androidBack';
 import { activeAnchor, atBottomOf, groupLabelAt } from '../settingsAnchor';
-import { markChangedSeen, markGroupSeen, seedSeenOnce, seenChangedPrints, seenGroups } from '../settingsSeen';
+import { markChangedSeen, markGroupSeen, seedSeenOnce, seenChangedPrints, seenGroups, subscribeSeenGroups } from '../settingsSeen';
 import { api, setToken } from '../api';
 import { getAudioSettings, setAudioSettings, type AudioSettings } from '../audioSettings';
 import { micCaptureOptions, VAD_THRESHOLD_MAX, VAD_THRESHOLD_MIN } from '../micProcessorRules';
@@ -2818,13 +2818,14 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
 
   useEffect(() => {
     seedSeenOnce(SECTIONS.flatMap((sec) => sec.groups.map((g) => g.id)));
-    setSeen(seenGroups());
+    const refresh = () => setSeen(seenGroups());
+    refresh();
+    return subscribeSeenGroups(refresh);
   }, []);
 
   function noteSeen(id: string): void {
     if (document.visibilityState !== 'visible' || seen.has(id)) return;
     markGroupSeen(id);
-    setSeen(seenGroups());
   }
 
   /** Погасить точки «изменено» у групп — запомнить их нынешние значения как увиденные. */

@@ -46,7 +46,7 @@ export const Permission = {
   MOVE_ANYONE: 1n << 25n,
   /**
    * Настраивать экономику сервера (#117): тумблер, название и иконку валюты, все ползунки ставки и
-   * множителей, а также выдачу монет руками.
+   * множителей, а также запуск ретроначислений. Для администратора тоже нужен явный бит в ролях.
    *
    * ⚠️ Отдельным правом, а не под `MANAGE_SERVER`: ползунок ставки — это чужие накопления, и
    * выдавать доступ к нему заодно с переименованием сервера не стоит.
@@ -98,6 +98,7 @@ export const Permission = {
 export type PermissionName = keyof typeof Permission;
 
 export const ALL_PERMISSIONS = Object.values(Permission).reduce((a, b) => a | b, 0n);
+const ADMIN_IMPLICIT_PERMISSIONS = ALL_PERMISSIONS & ~Permission.MANAGE_ECONOMY;
 
 /**
  * Права, которые НЕ раздаются по обычной цепочке «у кого есть — тот и выдаёт».
@@ -109,6 +110,10 @@ export const ALL_PERMISSIONS = Object.values(Permission).reduce((a, b) => a | b,
  * супер-админ: `getMemberContext` отдаёт ему `isOwner: true`).
  */
 export const PROTECTED_PERMISSIONS = Permission.MOVE_ANYONE;
+
+/** Роли с этими правами может назначать только менеджер ролей с нужными полномочиями. */
+export const ROLE_SELF_ASSIGN_FORBIDDEN =
+  Permission.ADMINISTRATOR | Permission.MANAGE_ROLES | Permission.MANAGE_SERVER | Permission.MANAGE_ECONOMY;
 
 // Default permissions granted to a server's @everyone role.
 export const DEFAULT_EVERYONE_PERMISSIONS =
@@ -177,9 +182,20 @@ export function isAdmin(perms: bigint): boolean {
   return (perms & Permission.ADMINISTRATOR) === Permission.ADMINISTRATOR;
 }
 
-/** True if `perms` grants `perm` (ADMINISTRATOR grants everything). */
+/** ADMINISTRATOR grants every other permission. Economy management always needs its own bit. */
 export function has(perms: bigint, perm: bigint): boolean {
-  return isAdmin(perms) || (perms & perm) === perm;
+  const required = isAdmin(perms) ? perm & Permission.MANAGE_ECONOMY : perm;
+  return (perms & required) === required;
+}
+
+/** Effective mask for an administrator, preserving the economy bit as configured on their roles. */
+export function expandAdminPermissions(perms: bigint): bigint {
+  return isAdmin(perms) ? ADMIN_IMPLICIT_PERMISSIONS | (perms & Permission.MANAGE_ECONOMY) : perms;
+}
+
+/** Managing roles alone cannot delegate economy access by assigning a role that already grants it. */
+export function canAssignRoleWithEconomy(actor: bigint, role: bigint): boolean {
+  return !has(role, Permission.MANAGE_ECONOMY) || has(actor, Permission.MANAGE_ECONOMY);
 }
 
 /**
@@ -190,11 +206,11 @@ export function canRunPredictions(perms: bigint): boolean {
   return has(perms, Permission.MANAGE_PREDICTIONS) || has(perms, Permission.MANAGE_ECONOMY);
 }
 
-/** Union of every role's permissions for a member. ADMINISTRATOR short-circuits to all. */
+/** Union of every role's permissions for a member, with the administrator shortcuts applied. */
 export function basePermissions(roles: { permissions: bigint }[]): bigint {
   let perms = 0n;
   for (const r of roles) perms |= r.permissions;
-  return isAdmin(perms) ? ALL_PERMISSIONS : perms;
+  return expandAdminPermissions(perms);
 }
 
 /**
@@ -210,7 +226,7 @@ export function resolveChannelPermissions(
     memberOverwrite?: Overwrite;
   },
 ): bigint {
-  if (isAdmin(base)) return ALL_PERMISSIONS;
+  if (isAdmin(base)) return expandAdminPermissions(base);
   let perms = base;
 
   if (opts.everyone) {

@@ -57,5 +57,6 @@ COPY apps/client/nginx.conf /etc/nginx/conf.d/default.conf
 COPY apps/client/docker-entrypoint.sh /docker-entrypoint.d/40-gusvoice-config.sh
 RUN chmod +x /docker-entrypoint.d/40-gusvoice-config.sh
 COPY --from=build /app/apps/client/dist /usr/share/nginx/html
+COPY apps/client/landing /usr/share/nginx/html/download
 COPY --from=noise-assets /noise /usr/share/nginx/html/noise
 EXPOSE 80

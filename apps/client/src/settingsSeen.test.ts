@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
+import { SECTIONS } from './settingsNav.js';
 import {
   hasUnseen,
+  hasUnseenSettings,
   markChangedSeen,
   markGroupSeen,
   seedSeenOnce,
@@ -21,6 +23,25 @@ beforeEach(() => {
 });
 
 describe('просмотренные группы настроек', () => {
+  it('непрочитанная мобильная настройка видна только на телефоне и гаснет после просмотра', () => {
+    const desktop = { desktop: true, mobile: false, federation: false };
+    const phone = { ...desktop, desktop: false, mobile: true };
+    const ids = SECTIONS.flatMap((s) => s.groups.map((g) => g.id));
+    assert.equal(hasUnseenSettings(desktop, false), false);
+    seedSeenOnce(ids.filter((id) => id !== 'set-g-swipe'));
+    assert.equal(hasUnseenSettings(desktop, false), false);
+    assert.equal(hasUnseenSettings(phone, true), true);
+    markGroupSeen('set-g-swipe');
+    assert.equal(hasUnseenSettings(phone, true), false);
+  });
+
+  it('инструкция по установке Android отмечается в мобильном вебе и скрыта в самом приложении', () => {
+    const phone = { desktop: false, mobile: true, federation: false };
+    seedSeenOnce(SECTIONS.flatMap((s) => s.groups.map((g) => g.id)).filter((id) => id !== 'set-g-android'));
+    assert.equal(hasUnseenSettings(phone, false), true);
+    assert.equal(hasUnseenSettings(phone, true), false);
+  });
+
   it('первый запуск считает все существующие группы уже просмотренными', () => {
     // Ловит шум из кружков у всех старых настроек сразу после обновления.
     seedSeenOnce(['sound', 'look', 'sound']);

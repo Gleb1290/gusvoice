@@ -49,6 +49,7 @@ async function fixture(edit?: Edit) {
   await t.db.insert(schema.coinLedger).values(funded.map(userId => ({ id: `fund-${userId}`, serverId: 's', userId, amount: 1000, reason: 'fixture' })));
 
   let user = 'manager'; let superAdmin = false;
+  let serverPermissions: bigint | undefined;
   const instance = { economyPreviewUsers: [] as string[], gamesOpen: true };
   const presence: Record<string, string[]> = {
     'presence:ch:v1': ['member', 'newcomer', 'bot', 'out-economy', 'out-games', 'guest', 'member'],
@@ -66,7 +67,7 @@ async function fixture(edit?: Edit) {
     auth: { requireAuth: async (req: { user: unknown }) => { req.user = { sub: user }; } },
     permissions: { getMemberContext: async (serverId: string, userId: string) => {
       const [row] = await t.db.select().from(schema.serverMembers).where(orm.and(orm.eq(schema.serverMembers.serverId, serverId), orm.eq(schema.serverMembers.userId, userId)));
-      return row ? { serverPermissions: ['owner', 'manager'].includes(userId) ? shared.Permission.MANAGE_ECONOMY : 0n, superAdmin } : null;
+      return row ? { serverPermissions: serverPermissions ?? (['owner', 'manager'].includes(userId) ? shared.Permission.MANAGE_ECONOMY : 0n), superAdmin } : null;
     } },
     realtime: {
       publishToUser: async (userId: string, message: Wire['message']) => { wires.push({ userId, message: normal(message) }); },
@@ -123,14 +124,15 @@ async function fixture(edit?: Edit) {
     await app.register(load<typeof import('../src/routes/economy.js')>('routes/economy').economyRoutes);
     await app.ready();
   } catch (error) { await app.close(); throw error; }
-  async function call(method: 'GET' | 'POST', path: string, payload?: any) {
+  async function call(method: 'GET' | 'POST' | 'PATCH', path: string, payload?: any) {
     const response = await app.inject({ method, url: `/servers/s/${path}`, payload });
     assert.notEqual(response.statusCode, 500, 'R343 launch setup: 500 не считается отказом');
     assert.deepEqual(errors, [], 'R343 launch setup: маршрут не спрятал исключение');
     return { status: response.statusCode, body: response.json() };
   }
   return { app, wires, audits, errors, warnings, call, instance,
-    as(id: string) { user = id; }, super(value: boolean) { superAdmin = value; } };
+    as(id: string) { user = id; }, super(value: boolean) { superAdmin = value; },
+    permissions(value: bigint) { serverPermissions = value; } };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 const launch = (f: Fixture, gift: unknown = 500) => f.call('POST', 'games/launch', { gift });
@@ -170,6 +172,33 @@ async function rejected(f: Fixture, status: number, reason: string, prefix: stri
   assert.deepEqual(f.wires, [], `${prefix} отказ не рассылается`);
   assert.deepEqual(f.audits, [], `${prefix} отказ не аудируется как запуск`);
 }
+
+test('админ без управления монетами видит кошелёк и играет, а изменение настроек требует явного права', async () => {
+  const f = await fixture();
+  const { ADMINISTRATOR, MANAGE_ECONOMY } = shared.Permission;
+  try {
+    f.permissions(ADMINISTRATOR);
+    await t.db.update(schema.serverEconomy).set({ gamesEnabled: true });
+    const player = await f.call('GET', 'economy');
+    assert.equal(player.status, 200);
+    assert.equal(player.body.canManage, false);
+    assert.equal(player.body.settings, null);
+    assert.equal(player.body.wallet.balance, 1000);
+    assert.equal(player.body.gamesEnabled, true);
+    const wheel = await f.call('GET', 'wheel');
+    assert.equal(wheel.status, 200);
+    assert.equal(wheel.body.enabled, true);
+    assert.equal((await f.call('PATCH', 'economy', { currencyName: 'Монеты' })).status, 403);
+    assert.equal((await launch(f)).status, 403);
+
+    f.permissions(ADMINISTRATOR | MANAGE_ECONOMY);
+    assert.equal((await f.call('PATCH', 'economy', { currencyName: 'Монеты' })).status, 200);
+    const manager = await f.call('GET', 'economy');
+    assert.equal(manager.body.canManage, true);
+    assert.equal(manager.body.settings.currencyName, 'Монеты');
+    assert.equal(manager.body.wallet.balance, 1000);
+  } finally { await f.app.close(); }
+});
 
 test('R343 запуск: закрытый флаг даёт управляющему 403 games-locked, супер-админ запускает', async () => proof('R343 launch lock:', async f => {
   f.instance.gamesOpen = false;

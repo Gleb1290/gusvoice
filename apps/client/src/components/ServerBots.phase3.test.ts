@@ -148,7 +148,7 @@ it('R303 404 lookup показывает Бот не найден, отказ ca
 it('R303 ADMINISTRATOR отсутствует даже у владельца, чужие права неактивны, своё обычное право активно', async () => {
   await fixture(async f => {
     await f.mount('ServerBotsPanel'); await f.click('Добавить бота');
-    assert.equal(document.querySelector('[role="switch"][aria-label="Администратор — все права"]'), null);
+    assert.equal(document.querySelector('[role="switch"][aria-label="Администратор"]'), null);
     const own = document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Управление сервером"]');
     const foreign = document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Управление вебхуками"]');
     assert.equal(own?.disabled, false); assert.equal(foreign?.disabled, true);
@@ -190,10 +190,9 @@ function roleChoice(host: ParentNode, name: string) {
 async function managedRole(raw = sources.ServerRolesPanel) {
   await fixture(async f => {
     await f.mount('ServerRolesPanel');
-    const adminLabel = [...f.host.querySelectorAll<HTMLElement>('strong')]
-      .find((label) => label.textContent === 'Администратор — все права');
-    assert.ok(adminLabel, 'роль бота открывается на вкладке прав');
-    assert.equal(f.host.querySelector<HTMLButtonElement>(`[aria-labelledby="${adminLabel.id}"]`)?.disabled, true);
+    const adminSwitch = f.host.querySelector<HTMLButtonElement>('[aria-labelledby="role-permission-ADMINISTRATOR"]');
+    assert.ok(adminSwitch, 'роль бота открывается на вкладке прав');
+    assert.equal(adminSwitch.disabled, true);
     await f.click('Участники', f.host);
     assert.equal(buttonWithText(f.host, 'Снять роль'), undefined);
     assert.equal(buttonWithText(f.host, 'Добавить людей'), undefined);

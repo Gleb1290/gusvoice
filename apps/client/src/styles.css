@@ -31608,3 +31608,19 @@ html:not([data-theme='light']) .gv-map .maplibregl-ctrl-icon {
   from { box-shadow: inset 0 0 0 1px var(--accent); }
   to { box-shadow: inset 0 0 0 1px var(--accent), inset 0 0 12px var(--accent-glow); }
 }
+
+.admin-economy-control {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: var(--sp-3);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.admin-economy-control-text {
+  flex: 1;
+  min-width: 0;
+}
+.admin-economy-control-text .muted {
+  font-size: 12px;
+}

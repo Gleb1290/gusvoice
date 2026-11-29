@@ -32,7 +32,7 @@ async function fixture(platform: 'web' | 'desktop' | 'mobile', login: (...args: 
     '../instanceSwitch': { adoptActiveInstance: () => {}, switchInstance: () => {} },
     '../loginNotice': { takeLoginNotice: () => null }, '../store': { useStore: (selector: any) => selector({ setAuth: () => {} }) },
     './AddInstanceModal': { AddInstanceModal: () => null }, './Goose': { Goose: () => null }, './Icon': { Icon: () => null },
-    '../hotkeys': { isMobile: () => platform === 'mobile' }, '../nativeUnifiedPush': { startPushRegistration: () => {} },
+    '../hotkeys': { isMobile: () => platform === 'mobile', isTauri: () => platform !== 'web' }, '../nativeUnifiedPush': { startPushRegistration: () => {} },
     '../pendingInvite': { pendingInvite: () => null },
   };
   const module = { exports: {} as { Login: React.ComponentType<{ onAuthed: () => void }> } };

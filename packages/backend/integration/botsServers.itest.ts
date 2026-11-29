@@ -218,6 +218,24 @@ test('R303 история требует readAll и READ_HISTORY, возвращ
     await grant(f, 0n); await assert.rejects(f.channel.channelChatFor('bot', 'channel'), botError(400, 'chat not found'));
   } finally { await f.clean(); }
 });
+test('бот получает и делегирует доступ к монетам только при явной выдаче уполномоченным человеком', async () => {
+  const f = await serverFixture(db);
+  try {
+    await db.db.update(s.roles).set({ permissions: String(P.ADMINISTRATOR) }).where(eq(s.roles.id, 'manager-role'));
+    const ctx = await f.bot();
+    const added = await f.add('bot', P.MANAGE_ROLES | P.MANAGE_ECONOMY, 'manager');
+    assert.equal(added.statusCode, 201, added.body);
+    const botRole = await role(f);
+    assert.equal(BigInt(botRole.permissions) & P.MANAGE_ECONOMY, 0n);
+    await db.db.insert(s.roles).values({ id: 'treasury', serverId: 'server', name: 'Монеты',
+      position: botRole.position - 1, permissions: String(P.MANAGE_ECONOMY) });
+    const assign = () => f.channel.serverAddChatMemberRole(ctx, { chat_id: 'server', user_id: 'person', role_id: 'treasury' });
+    await assert.rejects(assign(), botError(400, 'not enough rights to manage economy'));
+    await grant(f, P.MANAGE_ROLES | P.MANAGE_ECONOMY);
+    assert.equal(await assign(), true);
+  } finally { await f.clean(); }
+});
+
 test('R303 состав сервера различает владельца, участника, ушедшего и забаненного; модерация соблюдает права и иерархию', async () => {
   const f = await serverFixture(db);
   try {

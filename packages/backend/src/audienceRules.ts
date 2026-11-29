@@ -26,9 +26,15 @@ function permissionsForMember(permissions: bigint, isBot = false): bigint {
   return isBot ? permissions & ~Permission.ADMINISTRATOR : permissions;
 }
 
-/** Для бота снимаем административный бит до разворачивания базовых прав и наложений. */
-export function memberBasePermissions(roles: readonly { permissions: string }[], isBot = false): bigint {
-  return basePermissions(roles.map((role) => ({ permissions: permissionsForMember(permsFromString(role.permissions), isBot) })));
+/** Для бота убираем ADMINISTRATOR и доступ к монетам, ранее полученный только людьми через этот бит. */
+export function memberBasePermissions(
+  roles: readonly { permissions: string; economyForHumansOnly?: boolean }[],
+  isBot = false,
+): bigint {
+  return basePermissions(roles.map((role) => {
+    const permissions = permissionsForMember(permsFromString(role.permissions), isBot);
+    return { permissions: isBot && role.economyForHumansOnly ? permissions & ~Permission.MANAGE_ECONOMY : permissions };
+  }));
 }
 
 /** Кому считаем: его роли и id роли @everyone на сервере. */
@@ -80,6 +86,7 @@ export interface AudienceRole {
   isEveryone: boolean;
   /** Десятичный битфилд, как он лежит в базе. */
   permissions: string;
+  economyForHumansOnly?: boolean;
 }
 
 export interface AudienceMember {

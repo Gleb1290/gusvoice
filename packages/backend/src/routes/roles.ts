@@ -1,12 +1,12 @@
-import { has, isAdmin, Permission, permsFromString, permsToString } from '@gusvoice/shared';
+import { canAssignRoleWithEconomy, has, isAdmin, Permission, permsFromString, permsToString } from '@gusvoice/shared';
 import { and, eq, gte, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { writeAudit } from '../audit.js';
 import { requireAuth } from '../auth.js';
 import { db } from '../db/index.js';
-import { memberRoles, roles, serverMembers, servers, users } from '../db/schema.js';
-import { getMemberContext, highestPosition } from '../permissions.js';
+import { memberRoles, roles, serverMembers, users } from '../db/schema.js';
+import { getMemberContext, highestPosition, lockServerRoleChanges } from '../permissions.js';
 import { publishToServer } from '../realtime.js';
 import { assignRoleBlock, BOT_ADMIN_FORBIDDEN, botAdminRequested, botRoleAssignmentBlocked, clampGrant, planReorder, selfAssignBlocked } from '../roleRules.js';
 import { serializeRole } from '../serialize.js';
@@ -16,12 +16,6 @@ const permString = z.string().regex(/^\d+$/, 'permissions must be a decimal bitf
 
 function roleWriteError(code: 400 | 403 | 404, error: string) {
   return { ok: false as const, code, error };
-}
-
-// Добавление/удаление бота берёт тот же замок строки сервера.
-async function lockRoleOrder(tx: Pick<typeof db, 'select'>, serverId: string) {
-  const [server] = await tx.select({ id: servers.id }).from(servers).where(eq(servers.id, serverId)).for('no key update');
-  return server;
 }
 
 export async function roleRoutes(app: FastifyInstance): Promise<void> {
@@ -47,7 +41,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       .parse(req.body);
 
     const result = await db.transaction(async (tx) => {
-      if (!(await lockRoleOrder(tx, serverId))) return roleWriteError(404, 'not a member');
+      if (!(await lockServerRoleChanges(tx, serverId))) return roleWriteError(404, 'not a member');
       const ctx = await getMemberContext(serverId, req.user!.sub, tx);
       if (!ctx) return roleWriteError(404, 'not a member');
       if (!has(ctx.serverPermissions, Permission.MANAGE_ROLES)) return roleWriteError(403, 'forbidden');
@@ -95,7 +89,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
     const { id: serverId } = z.object({ id: z.string() }).parse(req.params);
     const body = z.object({ order: z.array(z.string()).min(1) }).parse(req.body);
     const result = await db.transaction(async (tx) => {
-      if (!(await lockRoleOrder(tx, serverId))) return roleWriteError(404, 'not a member');
+      if (!(await lockServerRoleChanges(tx, serverId))) return roleWriteError(404, 'not a member');
       const ctx = await getMemberContext(serverId, req.user!.sub, tx);
       if (!ctx) return roleWriteError(404, 'not a member');
       if (!has(ctx.serverPermissions, Permission.MANAGE_ROLES)) return roleWriteError(403, 'forbidden');
@@ -135,7 +129,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
     const { serverId } = found;
 
     const result = await db.transaction(async (tx) => {
-      if (!(await lockRoleOrder(tx, serverId))) return roleWriteError(404, 'not found');
+      if (!(await lockServerRoleChanges(tx, serverId))) return roleWriteError(404, 'not found');
       const ctx = await getMemberContext(serverId, req.user!.sub, tx);
       if (!ctx) return roleWriteError(404, 'not a member');
       if (!has(ctx.serverPermissions, Permission.MANAGE_ROLES)) return roleWriteError(403, 'forbidden');
@@ -159,7 +153,8 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       if (body.membersCanAssign !== undefined) patch.membersCanAssign = body.membersCanAssign;
       if (body.permissions !== undefined) {
         const requested = permsFromString(body.permissions);
-        if (botAdminRequested(requested)) {
+        const current = permsFromString(role.permissions);
+        if (botAdminRequested(requested) && !botAdminRequested(current)) {
           if (role.managedBotId) return roleWriteError(400, BOT_ADMIN_FORBIDDEN);
           const [botHolder] = await tx
             .select({ userId: memberRoles.userId })
@@ -169,15 +164,15 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
             .limit(1);
           if (botHolder) return roleWriteError(400, BOT_ADMIN_FORBIDDEN);
         }
-        // Защищённые биты сохраняются при правке роли любым участником, кроме владельца.
-        patch.permissions = permsToString(
-          clampGrant(requested, ctx.serverPermissions, ctx.isOwner, permsFromString(role.permissions)),
-        );
+        const granted = clampGrant(requested, ctx.serverPermissions, ctx.isOwner, current);
+        patch.permissions = permsToString(granted);
+        // После отзыва новое явное назначение уже живёт по обычным правилам роли.
+        if (role.economyForHumansOnly && !has(granted, Permission.MANAGE_ECONOMY)) patch.economyForHumansOnly = false;
       }
 
       const willSelfAssign = body.membersCanAssign ?? role.membersCanAssign;
       if (selfAssignBlocked(willSelfAssign, permsFromString(patch.permissions ?? role.permissions))) {
-        return roleWriteError(400, 'нельзя разрешить самовыдачу роли с админ-правами (управление ролями/сервером)');
+        return roleWriteError(400, 'нельзя разрешить самовыдачу роли с правами администратора, управления ролями, сервером или монетами');
       }
 
       const [row] = await tx.update(roles).set(patch).where(eq(roles.id, roleId)).returning();
@@ -202,7 +197,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
     if (!found) return reply.code(404).send({ error: 'not found' });
 
     const result = await db.transaction(async (tx) => {
-      if (!(await lockRoleOrder(tx, found.serverId))) return roleWriteError(404, 'not found');
+      if (!(await lockServerRoleChanges(tx, found.serverId))) return roleWriteError(404, 'not found');
       const [role] = await tx.select().from(roles).where(eq(roles.id, roleId)).limit(1).for('update');
       if (!role) return roleWriteError(404, 'not found');
       if (role.isEveryone) return roleWriteError(400, 'cannot delete @everyone');
@@ -234,10 +229,10 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       .object({ id: z.string(), userId: z.string(), roleId: z.string() })
       .parse(req.params);
 
-    const ctx = await getMemberContext(serverId, req.user!.sub);
-    if (!ctx) return reply.code(404).send({ error: 'not a member' });
-
     const result = await db.transaction(async (tx) => {
+      if (!(await lockServerRoleChanges(tx, serverId))) return roleWriteError(404, 'not a member');
+      const ctx = await getMemberContext(serverId, req.user!.sub, tx);
+      if (!ctx) return roleWriteError(404, 'not a member');
       const [role] = await tx.select().from(roles).where(and(eq(roles.id, roleId), eq(roles.serverId, serverId))).limit(1).for('update');
       if (!role) return roleWriteError(404, 'role not found');
       /**
@@ -258,6 +253,10 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
         actorHighest: highestPosition(ctx),
       });
       if (block) return roleWriteError(403, block);
+      const rolePermissions = permsFromString(role.permissions);
+      if (!canAssignRoleWithEconomy(ctx.serverPermissions, rolePermissions)) {
+        return roleWriteError(403, 'нужно право «Управление монетами»');
+      }
       const [target] = await tx
         .select({ isBot: users.bot })
         .from(serverMembers)
@@ -265,7 +264,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
         .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.userId, userId)))
         .limit(1);
       if (!target) return roleWriteError(404, 'member not found');
-      if (botRoleAssignmentBlocked(permsFromString(role.permissions), ctx.isBot === true, target.isBot)) {
+      if (botRoleAssignmentBlocked(rolePermissions, ctx.isBot === true, target.isBot)) {
         return roleWriteError(400, BOT_ADMIN_FORBIDDEN);
       }
 
@@ -288,22 +287,26 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       .object({ id: z.string(), userId: z.string(), roleId: z.string() })
       .parse(req.params);
 
-    const ctx = await getMemberContext(serverId, req.user!.sub);
-    if (!ctx) return reply.code(404).send({ error: 'not a member' });
-    if (!has(ctx.serverPermissions, Permission.MANAGE_ROLES)) return reply.code(403).send({ error: 'forbidden' });
+    const result = await db.transaction(async (tx) => {
+      if (!(await lockServerRoleChanges(tx, serverId))) return roleWriteError(404, 'not a member');
+      const ctx = await getMemberContext(serverId, req.user!.sub, tx);
+      if (!ctx) return roleWriteError(404, 'not a member');
+      if (!has(ctx.serverPermissions, Permission.MANAGE_ROLES)) return roleWriteError(403, 'forbidden');
 
-    const [role] = await db.select().from(roles).where(eq(roles.id, roleId)).limit(1);
-    // Снять «Гостей» тоже нельзя, и по той же причине: у гостя она не строкой, а правилом — снятие
-    // выглядело бы как действие, а не меняло бы ничего.
-    if (role?.isGuests) return reply.code(400).send({ error: 'роль «Гости» снять нельзя' });
-    if (role?.managedBotId) return reply.code(400).send({ error: 'Роль бота выдаётся только ему' });
-    if (role && role.position >= highestPosition(ctx)) {
-      return reply.code(403).send({ error: 'нельзя снять роль своего уровня или выше' });
-    }
+      const [role] = await tx.select().from(roles).where(and(eq(roles.id, roleId), eq(roles.serverId, serverId))).limit(1);
+      // «Гости» применяются автоматически, у их держателей нет назначения, которое можно снять.
+      if (role?.isGuests) return roleWriteError(400, 'роль «Гости» снять нельзя');
+      if (role?.managedBotId) return roleWriteError(400, 'Роль бота выдаётся только ему');
+      if (role && role.position >= highestPosition(ctx)) {
+        return roleWriteError(403, 'нельзя снять роль своего уровня или выше');
+      }
 
-    await db
-      .delete(memberRoles)
-      .where(and(eq(memberRoles.serverId, serverId), eq(memberRoles.userId, userId), eq(memberRoles.roleId, roleId)));
+      await tx.delete(memberRoles)
+        .where(and(eq(memberRoles.serverId, serverId), eq(memberRoles.userId, userId), eq(memberRoles.roleId, roleId)));
+      return { ok: true as const, role };
+    });
+    if (!result.ok) return reply.code(result.code).send({ error: result.error });
+    const { role } = result;
     await writeAudit(serverId, req.user!.sub, 'role.unassign', {
       targetType: 'member',
       targetId: userId,

@@ -12,6 +12,60 @@ import { createTestDb, type TestDb } from './harness.js';
 // оставил бы запрос живым и мог бы закрыть PGlite прямо во время его выполнения.
 const SCENARIO_TIMEOUT_MS = 120_000;
 
+test('миграция переносит права существующих админских ролей с сохранением прежних прав ботов', async () => {
+  const raw = new PGlite();
+  try {
+    await raw.exec(`
+      CREATE TABLE roles (id text PRIMARY KEY, permissions text NOT NULL,
+                          managed_bot_id text, members_can_assign boolean NOT NULL DEFAULT false);
+      INSERT INTO roles VALUES
+        ('@everyone', '4097', NULL, false),
+        ('admin', '4096', NULL, false),
+        ('explicit', '67112960', NULL, false),
+        ('bot', '4096', 'test-bot', false),
+        ('money', '67108865', NULL, true),
+        ('regular', '128', NULL, true),
+        ('large', '18446744073709555712', NULL, false);
+    `);
+    const migration = await readFile(new URL('../drizzle/0172_explicit_manage_economy.sql', import.meta.url), 'utf8');
+    await raw.exec(migration);
+    await raw.exec("INSERT INTO roles (id, permissions) VALUES ('new-admin', '4096')");
+    const { rows } = await raw.query(`
+      SELECT id, permissions, economy_for_humans_only AS humans_only, members_can_assign AS self_assign
+        FROM roles ORDER BY id
+    `);
+    assert.deepEqual(rows, [
+      { id: '@everyone', permissions: '67112961', humans_only: true, self_assign: false },
+      { id: 'admin', permissions: '67112960', humans_only: true, self_assign: false },
+      { id: 'bot', permissions: '4096', humans_only: false, self_assign: false },
+      { id: 'explicit', permissions: '67112960', humans_only: false, self_assign: false },
+      { id: 'large', permissions: '18446744073776664576', humans_only: true, self_assign: false },
+      { id: 'money', permissions: '67108865', humans_only: false, self_assign: false },
+      { id: 'new-admin', permissions: '4096', humans_only: false, self_assign: false },
+      { id: 'regular', permissions: '128', humans_only: false, self_assign: true },
+    ]);
+  } finally {
+    await raw.close();
+  }
+});
+
+test('ограничение управления монетами выключено для старых и новых серверов', async () => {
+  const raw = new PGlite();
+  try {
+    await raw.exec("CREATE TABLE servers (id text PRIMARY KEY); INSERT INTO servers VALUES ('old')");
+    const migration = await readFile(new URL('../drizzle/0173_instance_economy_control.sql', import.meta.url), 'utf8');
+    await raw.exec(migration);
+    await raw.exec("INSERT INTO servers (id) VALUES ('new')");
+    assert.deepEqual((await raw.query('SELECT id, economy_instance_only FROM servers ORDER BY id')).rows, [
+      { id: 'new', economy_instance_only: false },
+      { id: 'old', economy_instance_only: false },
+    ]);
+    await assert.rejects(raw.exec("UPDATE servers SET economy_instance_only = NULL WHERE id = 'old'"), { code: '23502' });
+  } finally {
+    await raw.close();
+  }
+});
+
 test('политика выключена у старых и новых каналов по умолчанию и включается только для текста', async () => {
   const raw = new PGlite();
   try {

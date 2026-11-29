@@ -5,6 +5,7 @@ import {
   basePermissions,
   canPublishCamera,
   canPublishScreen,
+  canRunPredictions,
   has,
   isAdmin,
   normalizeLegacyPerms,
@@ -29,7 +30,7 @@ describe('базовые проверки', () => {
     assert.equal(has(SEND_MESSAGES, SEND_MESSAGES | VIEW_CHANNEL), false);
   });
 
-  it('администратор проходит любую проверку', () => {
+  it('администратор проходит проверку обычных прав', () => {
     assert.equal(has(ADMINISTRATOR, MANAGE_MESSAGES), true);
     assert.equal(isAdmin(ADMINISTRATOR | SPEAK), true);
     assert.equal(isAdmin(SPEAK), false);
@@ -44,8 +45,23 @@ describe('базовые проверки', () => {
     assert.equal(p, VIEW_CHANNEL | SEND_MESSAGES);
   });
 
-  it('роль с администратором раскрывается во все права', () => {
-    assert.equal(basePermissions([{ permissions: SPEAK }, { permissions: ADMINISTRATOR }]), ALL_PERMISSIONS);
+  it('администратор получает управление монетами только из явного бита в одной из ролей', () => {
+    const admin = basePermissions([{ permissions: SPEAK }, { permissions: ADMINISTRATOR }]);
+    assert.equal(admin, ALL_PERMISSIONS & ~Permission.MANAGE_ECONOMY);
+    assert.equal(has(ADMINISTRATOR, Permission.MANAGE_ECONOMY), false);
+    assert.equal(has(admin, Permission.MANAGE_ECONOMY), false);
+    assert.equal(has(admin, Permission.MANAGE_ECONOMY | MANAGE_MESSAGES), false);
+    const withEconomy = basePermissions([{ permissions: admin }, { permissions: Permission.MANAGE_ECONOMY }]);
+    assert.equal(withEconomy, ALL_PERMISSIONS);
+    assert.equal(has(withEconomy, Permission.MANAGE_ECONOMY | MANAGE_MESSAGES), true);
+  });
+
+  it('отзыв управления монетами сохраняет доступ ведущему ставок и администратору', () => {
+    assert.equal(canRunPredictions(ADMINISTRATOR), true);
+    assert.equal(canRunPredictions(Permission.MANAGE_PREDICTIONS), true);
+    assert.equal(has(Permission.MANAGE_PREDICTIONS, Permission.MANAGE_ECONOMY), false);
+    assert.equal(canRunPredictions(0n), false);
+    assert.equal(has(ALL_PERMISSIONS, Permission.MANAGE_ECONOMY), true);
   });
 
   it('без ролей прав нет', () => {
@@ -124,7 +140,8 @@ describe('наложение в канале', () => {
       roleOverwrites: [{ allow: 0n, deny: ALL_PERMISSIONS }],
       memberOverwrite: { allow: 0n, deny: ALL_PERMISSIONS },
     });
-    assert.equal(p, ALL_PERMISSIONS);
+    assert.equal(p, ALL_PERMISSIONS & ~Permission.MANAGE_ECONOMY);
+    assert.equal(resolveChannelPermissions(ADMINISTRATOR | Permission.MANAGE_ECONOMY, {}), ALL_PERMISSIONS);
   });
 
   it('без наложений база не меняется', () => {

@@ -1,4 +1,4 @@
-import { ALL_PERMISSIONS, isAdmin, Permission, PROTECTED_PERMISSIONS } from '@gusvoice/shared';
+import { expandAdminPermissions, Permission, PROTECTED_PERMISSIONS, ROLE_SELF_ASSIGN_FORBIDDEN } from '@gusvoice/shared';
 
 /**
  * Чистые правила ролей — БЕЗ базы и Fastify.
@@ -24,9 +24,10 @@ import { ALL_PERMISSIONS, isAdmin, Permission, PROTECTED_PERMISSIONS } from '@gu
  * станет декоративным.
  */
 export function clampGrant(requested: bigint, actor: bigint, owner = false, current = 0n): bigint {
-  const base = isAdmin(actor) ? requested & ALL_PERMISSIONS : requested & actor;
-  if (owner) return base;
-  return (base & ~PROTECTED_PERMISSIONS) | (current & PROTECTED_PERMISSIONS);
+  // Изменение бита зависит от эффективного доступа к монетам, включая владельца.
+  const preserved = (owner ? 0n : PROTECTED_PERMISSIONS) | (Permission.MANAGE_ECONOMY & ~actor);
+  const grantable = expandAdminPermissions(actor);
+  return (requested & grantable & ~preserved) | (current & preserved);
 }
 
 export interface RoleOrderRow {
@@ -83,18 +84,12 @@ export function planReorder(
 }
 
 /**
- * Права, которые нельзя нести роли с самовыдачей (`members_can_assign`): иначе выдача расползлась бы
- * вирусно — взял роль сам, получил управление ролями, раздал остальное.
- */
-export const SELF_ASSIGN_FORBIDDEN = Permission.ADMINISTRATOR | Permission.MANAGE_ROLES | Permission.MANAGE_SERVER;
-
-/**
  * Запрещена ли роль к самовыдаче в ИТОГОВОМ состоянии.
  * ⚠️ Считать по финальным правам и финальному флагу (права из патча + флаг из патча), а не по тому,
  * что лежит в базе: иначе патч «добавить ADMINISTRATOR» к уже самовыдаваемой роли проходит.
  */
 export function selfAssignBlocked(willSelfAssign: boolean, finalPermissions: bigint): boolean {
-  return willSelfAssign && (finalPermissions & SELF_ASSIGN_FORBIDDEN) !== 0n;
+  return willSelfAssign && (finalPermissions & ROLE_SELF_ASSIGN_FORBIDDEN) !== 0n;
 }
 
 /**

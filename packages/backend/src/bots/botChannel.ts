@@ -11,6 +11,7 @@
  * - снятие бота с сервера чистит его события этого сервера (`dropServerUpdates`), потом пишет `my_chat_member`.
  */
 import {
+  canAssignRoleWithEconomy,
   has,
   type InlineKeyboard,
   type Message,
@@ -39,7 +40,7 @@ import { db } from '../db/index.js';
 import { bans, channels, memberRoles, messages, roles, serverBots, serverMembers, servers, users } from '../db/schema.js';
 import { instanceLabel } from '../federation/instanceLabels.js';
 import type { MemberChange } from '../memberEvents.js';
-import { getChannelAudience, getChannelPermissions, getMemberContext, getServerChannelPermissions, highestPosition } from '../permissions.js';
+import { getChannelAudience, getChannelPermissions, getMemberContext, getServerChannelPermissions, highestPosition, lockServerRoleChanges } from '../permissions.js';
 import { publishToChannel, publishToServer } from '../realtime.js';
 import { assignRoleBlock, botRoleAssignmentBlocked } from '../roleRules.js';
 import { banMember, kickMember, leaveServer, unbanMember } from '../serverMembership.js';
@@ -504,14 +505,16 @@ async function memberRole(ctx: BotChannelCtx, p: Params, add: boolean) {
   const botId = ctx.bot.userId;
   const server = await serverChatFor(botId, q.chat_id);
   await limit(`botsrv:${botId}:${server.id}`, BOT_SERVER_RATE);
-  const actor = await getMemberContext(server.id, botId);
-  if (!actor) throw chatNotFound();
   const role = await db.transaction(async (tx) => {
+    if (!(await lockServerRoleChanges(tx, server.id))) throw chatNotFound();
+    const actor = await getMemberContext(server.id, botId, tx);
+    if (!actor) throw chatNotFound();
     const [role] = await tx.select().from(roles).where(and(eq(roles.id, q.role_id), eq(roles.serverId, server.id))).limit(1).for('update');
     if (!role) throw new BotApiError(400, 'Bad Request: role not found');
     if (role.isEveryone || role.isGuests || role.managedBotId) throw new BotApiError(400, 'Bad Request: this role is managed and can not be assigned');
     if (!has(actor.serverPermissions, Permission.MANAGE_ROLES)) throw new BotApiError(400, 'Bad Request: not enough rights to manage roles');
-    if (add && botRoleAssignmentBlocked(permsFromString(role.permissions), true, false)) {
+    const rolePermissions = permsFromString(role.permissions);
+    if (add && botRoleAssignmentBlocked(rolePermissions, true, false)) {
       throw new BotApiError(400, 'Bad Request: bots can not assign administrator roles');
     }
     const block = assignRoleBlock({
@@ -522,6 +525,9 @@ async function memberRole(ctx: BotChannelCtx, p: Params, add: boolean) {
       actorHighest: highestPosition(actor),
     });
     if (block) throw new BotApiError(400, 'Bad Request: the role is not lower than the bot role');
+    if (add && !canAssignRoleWithEconomy(actor.serverPermissions, rolePermissions)) {
+      throw new BotApiError(400, 'Bad Request: not enough rights to manage economy');
+    }
     const [member] = await tx
       .select({ userId: serverMembers.userId })
       .from(serverMembers)

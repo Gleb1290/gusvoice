@@ -40,7 +40,9 @@ import { bindUploadProgress } from './convStore';
 import { startFedVia } from './fedVia';
 import { startLastSeenRefresh } from './lastSeenRefresh';
 import { startSelfInstanceName } from './selfInstanceName';
-import { bindChunkedUpload } from './api';
+import { bindChunkedUpload, getToken } from './api';
+import { activeInstance } from './config';
+import { publicInviteLandingPath } from './inviteLinkRules';
 import { dmChunkedUploads } from './attachRules';
 import { CHUNK_FROM_BYTES, uploadInChunks } from './chunkedUpload';
 import { clearUploadProgress, setUploadDone, setUploadProgress } from './uploadProgress';
@@ -81,8 +83,13 @@ const gvWindow = new URLSearchParams(location.search).get('window');
 // Открыли по http://, а API на https:// — уводим на https ДО всего (22.09, правило и «почему» — `configRules`):
 // CORS пускает только https-источник клиента, и со страницы по http не работал ни один запрос, даже регистрация.
 const httpsUrl = httpsUpgradeUrl(location, window.__GUSVOICE_CONFIG__?.apiUrl, isTauri());
+const inviteLanding = !isTauri() && !getToken() && !activeInstance()?.guestOf
+  ? publicInviteLandingPath(location.pathname, location.search)
+  : null;
 if (httpsUrl) {
   location.replace(httpsUrl);
+} else if (inviteLanding) {
+  location.replace(inviteLanding);
 } else if (gvWindow === 'overlay') {
   document.documentElement.classList.add('overlay-window');
   // silent: экран ошибки поверх чужой игры хуже, чем пропавший виджет (см. ErrorBoundary).
