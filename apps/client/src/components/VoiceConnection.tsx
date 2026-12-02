@@ -1,6 +1,7 @@
 import { voiceMaxBitrate } from '@gusvoice/shared';
 import { RoomContext } from '@livekit/components-react';
 import { VoiceRoomAudio } from './VoiceRoomAudio';
+import { VoiceBotListening } from './BotListening';
 import {
   createLocalAudioTrack,
   DisconnectReason,
@@ -13,6 +14,8 @@ import {
   VideoQuality,
 } from 'livekit-client';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, apiFor } from '../api';
+import { voiceProfileMetadata } from '../botListeningRules';
 import { getAudioSettings, subscribeAudioSettings } from '../audioSettings';
 import { startDiag, stopDiagAndUpload } from '../diag';
 import { cameraCaptureOptions } from '../cameraSettings';
@@ -103,6 +106,7 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
   const leaveVoice = useStore((s) => s.leaveVoice);
   const setLiveVoice = useStore((s) => s.setLiveVoice);
   const [state, setState] = useState<string>('connecting');
+  const [listeningSid, setListeningSid] = useState<{ token: string; sid: string } | null>(null);
   // Спрашивать ли про диагностику. Ответ человека читаем ОДИН раз на монтирование: внутри сессии он
   // меняется только через это же окно, а перечитывать хранилище на каждый рендер незачем. А вот
   // разрешение ИНСТАНСА берём из профиля (`diagVisible`) и следим за ним: до 20.09 здесь стоял
@@ -284,6 +288,9 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
     const onState = (s: string) => {
       if (!continuity.check()) return;
       setState(s);
+      if (voice.botListeningProof) {
+        setListeningSid(s === 'connected' ? { token: voice.token, sid: room.localParticipant.sid } : null);
+      }
       const vs: VoiceState =
         s === 'connected' ? 'connected' : s === 'connecting' ? 'connecting' : s === 'disconnected' ? 'disconnected' : 'reconnecting';
       useStore.getState().setVoiceState(vs);
@@ -940,20 +947,14 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
   // Push the live profile (display name / avatar) onto our LiveKit participant so the voice tiles —
   // ours AND every peer's view of us — refresh the instant the user saves, with no rejoin. The token
   // only snapshots name/metadata at join; canUpdateOwnMetadata (granted server-side) lets us override
-  // it live. Preserve the metadata's `priority` flag (set from PRIORITY_SPEAKER at join) when we
+  // it live. Preserve the token's priority and bot-listening marker when we
   // rewrite avatarUrl, and only call the setters when something actually changed (avoids redundant
   // signaling on every reconnect).
   useEffect(() => {
     if (state !== 'connected') return;
     const lp = room.localParticipant;
     if (userDisplayName != null && lp.name !== userDisplayName) void lp.setName(userDisplayName).catch(() => {});
-    let priority = false;
-    try {
-      priority = JSON.parse(lp.metadata || '{}').priority === true;
-    } catch {
-      /* metadata may be empty/non-JSON on a fresh participant */
-    }
-    const nextMeta = JSON.stringify({ avatarUrl: userAvatarUrl, priority });
+    const nextMeta = voiceProfileMetadata(lp.metadata, userAvatarUrl);
     if (lp.metadata !== nextMeta) void lp.setMetadata(nextMeta).catch(() => {});
   }, [room, state, userDisplayName, userAvatarUrl]);
 
@@ -1230,6 +1231,12 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
   return (
     <RoomContext.Provider value={room}>
       <VoiceRoomAudio deafened={selfDeafened} instanceId={voice.instanceId} />
+      {voice.botListeningProof && voice.selfId && (
+        <VoiceBotListening key={`${voice.instanceId}:${voice.channelId}:${voice.selfId}`}
+          client={voice.instanceId ? apiFor(voice.instanceId) : api} accountId={voice.selfId} channelId={voice.channelId} room={room}
+          participantSid={listeningSid?.token === voice.token ? listeningSid.sid : undefined}
+          proof={voice.botListeningProof} voiceToken={voice.token} />
+      )}
       {/* Согласие на диагностику (#113) — спрашиваем ровно здесь: человек только что вошёл в
           голосовой канал, то есть в тот момент, когда польза от сбора очевидна и объяснима одной
           фразой. Вопрос задаётся один раз; «нет» окончательно. */}

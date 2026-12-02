@@ -5,8 +5,9 @@ dependencies): every API method, long polling, webhook deliveries with signature
 The full API reference is [`docs/bots.md`](../../docs/bots.md); the machine-readable schema is
 [`docs/bot-api/openapi.json`](../../docs/bot-api/openapi.json) — the method wrappers here are generated from it.
 
-Install: `pip install gusvoice-bot` (or from the source tree: `pip install ./packages/bot-sdk-py`, or copy the
-`gusvoice_bot/` folder next to your bot — it has no dependencies).
+For Bot API 5, install SDK 0.2.0 from this source tree with `python -m pip install ./packages/bot-sdk-py` or install
+the local `gusvoice_bot-0.2.0-py3-none-any.whl`. You can also copy the `gusvoice_bot/` folder next to your bot. There
+are no runtime dependencies.
 
 ## Quick start
 
@@ -41,8 +42,10 @@ environment, never in the code.
 | `AsyncClient` | `await`-able wrapper: each call runs in a worker thread (`asyncio.to_thread`). It is threads, not native async I/O. |
 | `METHODS`, `UPDATE_TYPES`, `API_VERSION` | Method names → API level they appeared in; update kinds; API level of this SDK. |
 
-Not included: WebSocket updates and voice — they need third-party packages; use polling or a webhook, or the
-TypeScript SDK `@gusvoice/bot`.
+Use polling or a webhook for updates. The SDK includes HTTP voice calls such as `join_voice()` and `leave_voice()`.
+Bot API 5 adds `listen_voice()` and `stop_listening_voice()`. These calls manage the server’s ticket for audio reception.
+A separate LiveKit integration handles media. See the [HTTP examples](../../docs/bots.md#receiving-microphone-audio-api-5)
+and [consent rules](../../docs/bots.md#bot-listening-and-consent).
 
 ## Webhook
 

@@ -114,6 +114,8 @@ function ArtStub({ slide, kind, label, titleName }: { slide: RecapSlide; kind: R
       );
     case 'final':
       return <Goose pose="wave" size={120} />;
+    case 'season-rank':
+      return <Goose pose="honk" size={128} />;
     default:
       // «Твоё число»: само число крупно под картинкой, здесь — монета (как в приветствии экономики).
       return (
@@ -210,6 +212,7 @@ export default function RecapScene({ open, onClose }: { open: RecapOpen; onClose
   const phone = usePhoneLayout();
   const cached = useStore((s) => (!open.preview && !open.periodId ? s.recaps[open.serverId]?.[open.kind] : undefined));
   const currency = useStore((s) => s.economy[open.serverId]?.currencyName || 'монет');
+  const topSeasonStage = useStore((s) => s.economy[open.serverId]?.seasonRank?.stages.at(-1));
   const titleNames = useStore((s) => s.gameTitles[open.serverId]);
   const meId = useStore((s) => s.user?.id ?? 'me');
   const [loaded, setLoaded] = useState<RecapDto | null | undefined>(cached);
@@ -230,7 +233,7 @@ export default function RecapScene({ open, onClose }: { open: RecapOpen; onClose
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open.serverId, open.kind, open.periodId, open.preview]);
 
-  const slides = useMemo(() => (recap ? recapSlides(recap, { currency }) : []), [recap, currency]);
+  const slides = useMemo(() => (recap ? recapSlides(recap, { currency, topSeasonStage }) : []), [recap, currency, topSeasonStage]);
   const last = step >= slides.length - 1;
   // Названия с переименованиями сервера; ещё не загрузились — по умолчанию.
   const titleName = (k: string) =>

@@ -54,7 +54,7 @@ export interface BubbleLook {
   kind: BubbleKind;
   /** Сколько крупных эмодзи (1…`JUMBO_MAX`) у вида `emoji`; у остальных 0. */
   jumbo: number;
-  /** Ширина пузыря с фото, px (по размеру из вложения); у остальных видов `null`. */
+  /** Фиксированная ширина отдельного кадра без подписи или сетки альбома. null — ширину выбирает вёрстка. */
   mediaWidth: number | null;
   /** Альбом (раунд 10; 09.10 — до 10: 2–4 шаблонами макета, 5–10 плитками `albumGridOf`): число фото, 2…`ALBUM_MAX`, у вида `media`. У одиночного фото и остальных видов поля нет. */
   album?: number;
@@ -313,7 +313,7 @@ function isFrame(x: { contentType: string; waveform?: number[] | null; asFile?: 
  * - `emoji` — только эмодзи (1…3), без ответа и вложений: ответ рисуется цитатой внутри пузыря, без пузыря ей негде жить.
  *   Пересланное — так же (раунд 12): над ним строка «Переслано от», и ей тоже нужен пузырь;
  * - `media` — ровно одна картинка или видео (06.10: видео в ленте — кадр с ▶, как фото у Telegram) с известным
- *   размером (подпись, ответ и реакции — можно). Размера нет (старое вложение) — у картинки обычный пузырь: без размера
+ *   размером. Подпись участвует в выборе ширины пузыря наравне с кадром. Размера нет (старое вложение) — у картинки обычный пузырь: без размера
  *   не понять, какой ширины делать пузырь, пока картинка не скачана; у видео — `media` без ширины (`mediaWidth: null`,
  *   пузырь по содержимому): кадр сам берёт размер из метаданных, а в ЛС сервер размер видео пока не хранит;
  * - `media` + `album` — 2…`ALBUM_MAX` картинок и видео вперемешку (не голосовые; размер не нужен — ячейки сетки режут кадр по
@@ -344,7 +344,10 @@ export function bubbleLook(m: BubbleSource, maxW: number, maxH: number): BubbleL
   }
   if (atts.length === 1 && a && isFrame(a)) {
     const box = attachmentBox(a.width, a.height, maxW, maxH);
-    if (box) return { kind: 'media', jumbo: 0, mediaWidth: Math.max(MEDIA_MIN_W, box.width) };
+    if (box) {
+      const mediaWidth = m.content.trim() ? null : Math.max(MEDIA_MIN_W, box.width);
+      return { kind: 'media', jumbo: 0, mediaWidth };
+    }
     // Видео без размера (06.10: в ЛС сервер хранит подсказку размера только у картинок) — всё равно кадр во всю ширину:
     // размер кадр узнаёт сам из метаданных (`VideoAttachment`), пузырь — по содержимому (`mediaWidth: null`).
     if (a.contentType.startsWith('video/')) return { kind: 'media', jumbo: 0, mediaWidth: null };

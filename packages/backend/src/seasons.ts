@@ -1,7 +1,8 @@
-import { and, eq, gte, inArray, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lt, ne, sql } from 'drizzle-orm';
 import { EARNED_REASONS, freezeWindow, seasonId, seasonRange, wearsCrown, type SeasonLength } from './coinRules.js';
 import { db } from './db/index.js';
 import { coinLedger, seasonResults, serverEconomy, users } from './db/schema.js';
+import { INITIAL_SEASON_RANK_STAGES, SEASON_RANK_STAGES, seasonTitleFor } from './levelRules.js';
 
 /**
  * Закрытие сезона и заморозка итогов (этап 4, #117).
@@ -141,6 +142,8 @@ async function freeze(tx: Tx, serverId: string, finished: string, w: { from: Dat
 
   const rows = totals.filter((t) => t.earned > 0);
   if (rows.length > 0) {
+    // На тихом сервере осень может закрыться уже после обновления шкалы.
+    const stages = w.from < seasonRange('winter-2027').from ? INITIAL_SEASON_RANK_STAGES : SEASON_RANK_STAGES;
     await tx.insert(seasonResults).values(
       rows.map((t, idx) => ({
         serverId,
@@ -148,6 +151,7 @@ async function freeze(tx: Tx, serverId: string, finished: string, w: { from: Dat
         userId: t.userId,
         earned: t.earned,
         place: idx + 1,
+        rankTitle: seasonTitleFor(t.earned, stages),
       })),
     );
   }
@@ -196,6 +200,20 @@ async function rebaseWallets(tx: Tx, serverId: string, current: string): Promise
      WHERE b.server_id = ${serverId}
        AND b.season_id <> ${current}
   `);
+}
+
+/** Замороженные итоги участника, начиная с последнего закрытия. */
+export async function seasonHistoryOf(serverId: string, userId: string, activeSeasonId: string) {
+  return db
+    .select({ seasonId: seasonResults.seasonId, earned: seasonResults.earned, rankTitle: seasonResults.rankTitle })
+    .from(seasonResults)
+    .where(and(
+      eq(seasonResults.serverId, serverId),
+      eq(seasonResults.userId, userId),
+      // При смене разбивки сезон может вновь стать активным после досрочного закрытия.
+      ne(seasonResults.seasonId, activeSeasonId),
+    ))
+    .orderBy(desc(seasonResults.frozenAt), desc(seasonResults.seasonId));
 }
 
 /**

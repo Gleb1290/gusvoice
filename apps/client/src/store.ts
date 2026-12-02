@@ -116,6 +116,7 @@ export interface VoiceConnection {
   channelId: string;
   url: string;
   token: string;
+  botListeningProof?: string;
   /** Запись реестра, где идёт голос; `null` — реестра нет (веб без записей), переходов тогда не бывает. */
   instanceId: string | null;
   serverId: string | null;
@@ -450,6 +451,7 @@ interface State extends ConvActions {
   /** serverId -> упоминания на чужом сервере: значок ярче, его нельзя пропустить. */
   mentionServers: Record<string, number>;
   voice: VoiceConnection | null;
+  voiceBotEars: { token: string; channelId: string; labels: ReadonlyMap<string, string> } | null;
   liveVoice: Record<string, LiveVoiceState>; // identity -> live state, for the joined channel only
   /**
    * Экономика по серверам: `serverId` → снимок.
@@ -981,6 +983,7 @@ export const useStore = create<State>((set, get) => ({
   unreadServers: {},
   mentionServers: {},
   voice: null,
+  voiceBotEars: null,
   liveVoice: {},
   economy: {},
   wheel: {},
@@ -1744,7 +1747,9 @@ export const useStore = create<State>((set, get) => ({
   joinVoice: async (channelId, moveTicket) => {
     const prev = get().voice;
     if (moveTicket && (!prev || !voiceIsHere(prev))) return;
-    const { url, token, temporary, channelName } = await api.voiceToken(channelId, moveTicket);
+    const user = get().user;
+    const consentUi = user && !user.bot ? 1 as const : undefined;
+    const { url, token, temporary, channelName, botListeningProof } = await api.voiceToken(channelId, moveTicket, consentUi);
     const s = get();
     if (moveTicket && s.voice !== prev) return;
     const instanceId = activeInstanceId();
@@ -1757,6 +1762,7 @@ export const useStore = create<State>((set, get) => ({
         channelId,
         url,
         token,
+        ...(consentUi && botListeningProof ? { botListeningProof } : {}),
         instanceId,
         serverId,
         channelName: channelName ?? ch?.name ?? (prev?.channelId === channelId ? prev.channelName : 'Голосовой канал'),
@@ -1782,10 +1788,10 @@ export const useStore = create<State>((set, get) => ({
     if (!v) return;
     try {
       // К инстансу ГОЛОСА, а не к тому, что на экране (`voiceApiOf`): после перехода активный — другой.
-      const { url, token } = await voiceApiOf(v).voiceToken(v.channelId);
+      const { url, token, botListeningProof } = await voiceApiOf(v).voiceToken(v.channelId, undefined, v.botListeningProof ? 1 : undefined);
       const cur = get().voice;
-      if (!cur || cur.channelId !== v.channelId || cur.instanceId !== v.instanceId) return;
-      set({ voice: { ...cur, url, token } });
+      if (!cur || cur.channelId !== v.channelId || cur.instanceId !== v.instanceId || cur.token !== v.token) return;
+      set({ voice: { ...cur, url, token, ...(v.botListeningProof ? { botListeningProof } : {}) } });
     } catch {
       /* keep the current connection if the re-mint fails */
     }
@@ -1794,11 +1800,11 @@ export const useStore = create<State>((set, get) => ({
   moveVoiceTo: async (channelId, moveTicket) => {
     const v = get().voice;
     if (!v) return;
-    const { url, token, temporary, channelName } = await voiceApiOf(v).voiceToken(channelId, moveTicket);
+    const { url, token, temporary, channelName, botListeningProof } = await voiceApiOf(v).voiceToken(channelId, moveTicket, v.botListeningProof ? 1 : undefined);
     const cur = get().voice;
     if (!cur || cur.instanceId !== v.instanceId || (moveTicket && cur !== v)) return;
     // Снимка того сервера здесь нет — имени канала не знаем, подпись общая до возврата туда.
-    set({ voice: { ...cur, channelId, url, token, temporary, channelName: channelName ?? 'Голосовой канал' } });
+    set({ voice: { ...cur, channelId, url, token, ...(v.botListeningProof ? { botListeningProof } : {}), temporary, channelName: channelName ?? 'Голосовой канал' } });
     if (temporary) clearVoiceSession(cur.instanceId);
     else if (cur.serverId) saveVoiceSession(cur.instanceId, cur.serverId, channelId);
   },

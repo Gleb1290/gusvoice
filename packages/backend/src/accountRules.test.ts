@@ -152,6 +152,7 @@ const RETAINED_USER_FKS = [
 ].sort();
 
 const CLEARED_NONSTANDARD_USER_FKS = [
+  'voice_guest_invites.issuer_id',
   'last_seen_exceptions.owner_id',
   'last_seen_exceptions.target_id',
   'privacy_exceptions.owner_id',
@@ -339,7 +340,7 @@ describe('строки аккаунта в соседних таблицах', (
     assert.equal(operations.at(-1), 'update:users');
     assert.deepEqual(
       operations.slice(1, -1).sort(),
-      [...CLEARED_USER_FK_TABLES.map((name) => `delete:${name}`), 'delete:user_blocks', 'delete:last_seen_exceptions', 'delete:privacy_exceptions', 'delete:user_contacts', 'delete:conversation_scheduled', 'update:attachments', 'update:conversation_messages'].sort(),
+      [...CLEARED_USER_FK_TABLES.map((name) => `delete:${name}`), 'delete:voice_guest_invites', 'delete:user_blocks', 'delete:last_seen_exceptions', 'delete:privacy_exceptions', 'delete:user_contacts', 'delete:conversation_scheduled', 'update:attachments', 'update:conversation_messages'].sort(),
     );
     assert.deepEqual(updatedFields, anonymizedUserFields('u-1', '$2a$10$unusable', new Date('2026-09-15T12:00:00Z')));
   });

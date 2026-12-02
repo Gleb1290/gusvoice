@@ -1,7 +1,7 @@
 # @gusvoice/bot-voice
 
-Voice add-on for [`@gusvoice/bot`](../bot-sdk/README.md) (Bot API 4): the bot joins a GusVoice voice channel and plays audio.
-Optional: the core package has no dependencies and loads this one on the first `bot.voice.join()`.
+Voice add-on for [`@gusvoice/bot`](../bot-sdk/README.md). Bots can play audio with Bot API 4 and receive permitted
+microphone audio with Bot API 5. The core SDK loads this optional add-on on the first voice connection.
 
 ```ts
 import { Bot } from '@gusvoice/bot';
@@ -22,12 +22,15 @@ vc.on('idle', () => console.log('queue is empty'));
 ## Versioning and compatibility
 
 `@gusvoice/bot-voice` and `@gusvoice/bot` are released together and pinned to each other (exact peer dependency: install the
-same `0.x.y` of both). Voice needs the server's Bot API **4** (`getMe().features` contains `'voice'`); an older server answers
-`bot.voice.join()` with an error. Newer servers keep working: the wire format only grows by additions.
+same `0.x.y` of both). Playback requires `voice` (Bot API 4) and reception requires `voice_listening` (Bot API 5) in
+`getMe().features`. The packages installed by the bot must both support the API it calls.
 
 | `@gusvoice/bot-voice` | needs `@gusvoice/bot` | Server `api_version` | `@livekit/rtc-node` |
 |---|---|---|---|
-| 0.1.x | 0.1.x | 4+ | 1.1.0 (exact) |
+| 0.1.x | 0.1.x | Playback 4+ | 1.1.0 (exact) |
+| 0.2.x | 0.2.x | Playback 4+, reception 5+ | 1.1.0 (exact) |
+
+[Install both local 0.2.0 archives together](../bot-sdk/README.md#install).
 
 The `@livekit/rtc-node` version is pinned because the native module and the server's LiveKit must agree; it moves together
 with the GusVoice server release, not by itself.
@@ -43,9 +46,47 @@ s16le 48 kHz stereo); `skip()`, `stop()` (clears the queue), `pause()`, `resume(
 Join options: `bitrate` (24000–128000, default 64000), `normalize` (loudnorm to -18 LUFS, default on), `followMoves`
 (default on), `ffmpegPath`.
 
+## Receiving microphone audio (API 5)
+
+Use a server with `voice_listening` in `getMe().features`. The bot must already be connected to the voice channel.
+`bot.voice.listen(channelId, { onFrame, signal? })` opens a separate connection for permitted microphones.
+The listener exposes `channelId` and `room`. The SDK renews that room and `close()` stops it.
+`closed` resolves with `{reason: 'closed' | 'disconnected'}` or `{reason: 'error', error}`.
+See the [consent rules](../../docs/bots.md#bot-listening-and-consent).
+
+This example counts frames for ten seconds.
+
+```ts
+import { Bot } from '@gusvoice/bot';
+
+const channelId = process.env.GUSVOICE_VOICE_CHANNEL_ID!;
+const bot = new Bot(process.env.GUSVOICE_BOT_TOKEN!, { baseUrl: 'https://voice.example.com' });
+if (!(await bot.api.getMe()).features?.includes('voice_listening')) {
+  throw new Error('This instance does not advertise voice listening');
+}
+
+try {
+  await bot.voice.join(channelId);
+  let frameCount = 0;
+  const listener = await bot.voice.listen(channelId, {
+    signal: AbortSignal.timeout(10_000),
+    onFrame: () => { frameCount += 1; },
+  });
+  const result = await listener.closed;
+  console.log(result.reason, frameCount);
+} finally {
+  await bot.stop();
+}
+```
+
+Each frame has `speakerId`, `trackId`, `samples` (signed 16-bit mono PCM) and `sampleRate` (48,000 Hz). Guest speaker
+IDs are scoped to the guest session. A pending asynchronous callback can cause subsequent frames for its track to be
+skipped. A connected listener may have no frames while no permitted microphone is sending audio.
+
 ## Behaviour worth knowing
 
-- The bot **cannot hear people**: the server hands out the voice token without the right to subscribe.
+- The playback connection opened by `bot.voice.join()` joins with automatic subscriptions disabled.
+  See [bot listening and consent](../../docs/bots.md#bot-listening-and-consent) for the server’s microphone access rules.
 - A moderator server-mute pauses playback (`muted`); un-mute resumes it (`unmuted`) — the SDK probes the right to publish
   every few seconds, so it can take up to ~5 s.
 - Removed from the room (moderator disconnect, removed from the server, alone for 5 minutes, bots disabled) is normal:

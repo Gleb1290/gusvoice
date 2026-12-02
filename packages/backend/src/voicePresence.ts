@@ -1,4 +1,4 @@
-import type { VoiceParticipant } from '@gusvoice/shared';
+import { isVoiceAccountIdentity, type VoiceParticipant } from '@gusvoice/shared';
 import { redisPub } from './realtime.js';
 
 /**
@@ -29,7 +29,7 @@ export async function voiceParticipantIds(channelId: string): Promise<string[]> 
     const raw = await redisPub.get(`presence:ch:${channelId}`);
     if (!raw) return [];
     const list = JSON.parse(raw) as VoiceParticipant[];
-    return Array.isArray(list) ? list.map((p) => p.userId) : [];
+    return Array.isArray(list) ? list.map((p) => p.userId).filter(isVoiceAccountIdentity) : [];
   } catch {
     return [];
   }

@@ -12,6 +12,28 @@ import { createTestDb, type TestDb } from './harness.js';
 // оставил бы запрос живым и мог бы закрыть PGlite прямо во время его выполнения.
 const SCENARIO_TIMEOUT_MS = 120_000;
 
+test('звание за старый 33-й уровень сохраняется только у заработавших его до перехода', async () => {
+  const raw = new PGlite();
+  try {
+    await raw.exec(`
+      CREATE TABLE season_results (server_id text, user_id text, earned integer, frozen_at timestamptz);
+      INSERT INTO season_results (earned) VALUES (89999), (90000);
+      CREATE TABLE coin_balances (user_id text PRIMARY KEY, earned_total integer NOT NULL);
+      INSERT INTO coin_balances VALUES ('below', 43559), ('exact', 43560), ('above', 43561);
+    `);
+    const migration = await readFile(new URL('../drizzle/0175_season_rank.sql', import.meta.url), 'utf8');
+    await raw.exec(migration);
+    await raw.exec("UPDATE coin_balances SET earned_total = 90000 WHERE user_id = 'below'");
+    await raw.exec("INSERT INTO coin_balances (user_id, earned_total) VALUES ('new', 90000)");
+    const { rows } = await raw.query('SELECT user_id FROM coin_balances WHERE legacy_goose_title ORDER BY user_id');
+    assert.deepEqual(rows, [{ user_id: 'above' }, { user_id: 'exact' }]);
+    assert.deepEqual((await raw.query('SELECT rank_title FROM season_results ORDER BY earned')).rows,
+      [{ rank_title: 'Легенда стаи' }, { rank_title: 'Тот самый Гусь' }]);
+  } finally {
+    await raw.close();
+  }
+});
+
 test('миграция переносит права существующих админских ролей с сохранением прежних прав ботов', async () => {
   const raw = new PGlite();
   try {

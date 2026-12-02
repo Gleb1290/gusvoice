@@ -4,12 +4,17 @@
  *
  * Нужны: Node.js ≥ 18 (linux x64/arm64 только glibc, macOS, Windows x64), `ffmpeg` в PATH или `FFMPEG_PATH`.
  */
-import type { VoiceAddon, VoiceConnection, VoiceHost, VoiceJoinOptions } from '@gusvoice/bot';
+import type { VoiceAddon, VoiceConnection, VoiceHost, VoiceJoinOptions, VoiceListener, VoiceListenHost, VoiceListenOptions } from '@gusvoice/bot';
 import { Connection, disposeVoice } from './connection.js';
+import { Listener } from './listener.js';
 
 /** Точка входа для `bot.voice.join()`. */
 export function joinVoice(host: VoiceHost, channelId: string, options: VoiceJoinOptions = {}): Promise<VoiceConnection> {
   return Connection.open(host, channelId, options);
+}
+
+export function listenVoice(host: VoiceListenHost, channelId: string, options: VoiceListenOptions): Promise<VoiceListener> {
+  return Listener.open(host, channelId, options);
 }
 
 /** Освободить нативные ресурсы `@livekit/rtc-node` (зовёт `bot.stop()`). */

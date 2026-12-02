@@ -109,6 +109,32 @@ export interface LevelStage {
   at: number;
 }
 
+export interface SeasonRankHistoryEntry {
+  seasonId: string;
+  seasonName: string;
+  title: string;
+}
+
+export interface PublicSeasonRank {
+  title: string;
+  /** Завершённые сезоны, от самого недавнего к самому раннему. */
+  history: SeasonRankHistoryEntry[];
+  legacyLevelTitle?: string;
+}
+
+export interface SeasonRank extends PublicSeasonRank {
+  points: number;
+  stages: LevelStage[];
+}
+
+/** Ступени в порядке возрастания порогов, как они приходят от сервера. */
+export function seasonStageAt(points: number, stages: readonly LevelStage[]): number {
+  const next = stages.findIndex((stage) => stage.at > points);
+  return (next < 0 ? stages.length : next) - 1;
+}
+
+export const economyNumber = new Intl.NumberFormat('ru-RU');
+
 import type { GamesLaunchDto } from '@gusvoice/shared';
 import type { StreakView } from './streakView';
 export type { StreakView };
@@ -120,6 +146,7 @@ export interface LeaderboardEntry {
   avatarUrl: string | null;
   earned: number;
   level: LevelState;
+  seasonalTitle?: string;
 }
 
 export interface Leaderboard {
@@ -175,13 +202,14 @@ export interface EconomyWallet {
 /**
  * Экономическая карточка ЧУЖОГО человека — для карточки профиля.
  *
- * ⚠️ Только баланс и уровень. Ни часов, ни отметок времени: приватность §9 плана.
+ * Сезонное звание и история видны без суммы сезонного заработка и лестницы.
  * ⚠️ `null` вместо карточки означает И «экономика выключена», И «человек в ней не участвует» —
  * намеренно неразличимо, чтобы выключатель не стал поводом для подколок.
  */
 export interface UserEconomyCard {
   balance: number;
   level: LevelState;
+  seasonRank?: PublicSeasonRank;
 }
 
 export interface ShopEntry {
@@ -233,6 +261,7 @@ export interface EconomyView {
   season: { id: string; name: string };
   /** Мой уровень — тем же ответом: он про этого же человека и нужен там же, где баланс. */
   level: LevelState;
+  seasonRank?: SeasonRank;
   /**
    * Лестница званий В ЧИСЛАХ — из того же источника, что и уровень (03.09: «надо чтоб было
    * видно прям этапы в числах»). Человек видит, на какой ступени стоит и сколько монет до каждой.

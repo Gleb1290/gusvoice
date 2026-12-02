@@ -1288,8 +1288,8 @@ test('R303 EXISTS обхода вебхуков не будит доставку
 
 test('R303 getMe сообщает версию и признаки, неизвестный allowed_updates игнорируется', async () => run(async f => {
   const b = await ready(f); await f.send(b.cid, 'Сообщение');
-  const me = await f.bot(b.token, 'getMe'); assert.equal(me.json().result.api_version, 4);
-  for (const feature of ['keyboards', 'commands', 'ws', 'servers', 'reactions', 'parse_mode', 'webhook_batch', 'voice']) assert.ok(me.json().result.features.includes(feature));
+  const me = await f.bot(b.token, 'getMe'); assert.equal(me.json().result.api_version, 5);
+  for (const feature of ['keyboards', 'commands', 'ws', 'servers', 'reactions', 'parse_mode', 'webhook_batch', 'voice', 'voice_listening']) assert.ok(me.json().result.features.includes(feature));
   const updates = await f.bot(b.token, 'getUpdates', { allowed_updates: ['message', 'poll'] });
   assert.equal(updates.statusCode, 200); assert.equal(updates.json().result.length, 1);
   assert.equal(updates.json().result[0].message.text, 'Сообщение');

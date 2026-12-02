@@ -5,6 +5,11 @@
  * presence — `VoiceParticipant.bot`. Старый сервер метки не шлёт — тогда бот выглядит как человек (допустимая деградация, §1.3).
  */
 
+/** Гость голосового канала приходит напрямую из LiveKit или из снимка presence по identity. */
+export function isVoiceGuest(identity: string): boolean {
+  return identity.startsWith('voiceguest:');
+}
+
 /** Метка бота в метаданных участника LiveKit (`voiceTokenMetadata(…, { bot: true })`). */
 export function isBotMetadata(metadata?: string | null): boolean {
   if (!metadata) return false;

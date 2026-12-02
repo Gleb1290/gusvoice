@@ -116,6 +116,7 @@ import type {
   TotpSetupResponse,
   User,
   UserSearchResponse,
+  VoiceGuestMode,
   VoiceTestToken,
   VoiceTokenResponse,
   DmFolderInput,
@@ -432,6 +433,25 @@ export interface ConvViaClaim {
   conversationId: string;
   clientId: string;
   payloadHash: string;
+}
+
+export type { VoiceGuestMode } from '@gusvoice/shared';
+
+export interface VoiceGuestSettings {
+  enabled: boolean;
+  mode: VoiceGuestMode;
+}
+
+export interface VoiceGuestInvite {
+  id: string;
+  expiresAt: string;
+  mode: VoiceGuestMode;
+  closed: boolean;
+  guest: { id: string; nickname: string; revoked: boolean } | null;
+}
+
+function voiceGuestAdminPath(channelId: string): string {
+  return '/channels/' + encodeURIComponent(channelId) + '/voice-guests';
 }
 
 interface Transport {
@@ -1122,8 +1142,39 @@ function makeApi(t: Transport) {
   unassignRole: (serverId: string, userId: string, roleId: string) =>
     req<void>('DELETE', `/servers/${serverId}/members/${userId}/roles/${roleId}`),
 
-  voiceToken: (channelId: string, moveTicket?: string) =>
-    req<VoiceTokenResponse>('POST', `/channels/${channelId}/voice/token`, moveTicket ? { moveTicket } : undefined),
+  voiceGuestSettings: (channelId: string) =>
+    req<VoiceGuestSettings>('GET', voiceGuestAdminPath(channelId)),
+  updateVoiceGuestSettings: (channelId: string, settings: VoiceGuestSettings) =>
+    req<VoiceGuestSettings>('PATCH', voiceGuestAdminPath(channelId), settings),
+  createVoiceGuestInvite: (channelId: string, mode: VoiceGuestMode) =>
+    req<{ code: string; url: string; expiresAt: string }>('POST', voiceGuestAdminPath(channelId) + '/invites', { mode }),
+  listVoiceGuestInvites: (channelId: string) =>
+    req<{ invites: VoiceGuestInvite[] }>('GET', voiceGuestAdminPath(channelId) + '/invites'),
+  closeVoiceGuestInvite: (channelId: string, inviteId: string) =>
+    req<void>('POST', voiceGuestAdminPath(channelId) + '/invites/' + encodeURIComponent(inviteId) + '/close'),
+  terminateVoiceGuestInvite: (channelId: string, inviteId: string) =>
+    req<void>('DELETE', voiceGuestAdminPath(channelId) + '/invites/' + encodeURIComponent(inviteId)),
+  revokeVoiceGuestSession: (channelId: string, sessionId: string) =>
+    req<void>('DELETE', voiceGuestAdminPath(channelId) + '/sessions/' + encodeURIComponent(sessionId)),
+
+  voiceToken: (channelId: string, moveTicket?: string, botListening?: 1) => {
+    const body = {
+      ...(moveTicket ? { moveTicket } : {}),
+      ...(botListening ? { botListening } : {}),
+    };
+    return req<VoiceTokenResponse & { botListeningProof?: string }>(
+      'POST', `/channels/${channelId}/voice/token`, moveTicket || botListening ? body : undefined,
+    );
+  },
+  confirmBotListening: (channelId: string, body: { participantSid: string; proof: string }, signal: AbortSignal) =>
+    t.req<void>('POST', `/channels/${channelId}/voice/bot-listening/confirm`, body, { signal }),
+  channelBotListeners: (channelId: string) =>
+    t.req<unknown>('GET', `/channels/${channelId}/bot-listeners`, undefined, { timeoutMs: 6000 }),
+  myBotListening: () =>
+    t.req<unknown>('GET', '/me/bot-listening', undefined, { timeoutMs: 6000 }),
+  setMyBotListening: (botId: string, allowed: boolean, signal?: AbortSignal) =>
+    t.req<{ allowed: boolean }>('PUT', `/me/bot-listening/${encodeURIComponent(botId)}`, { allowed },
+      signal ? { signal } : { timeoutMs: 6000 }),
   // Companion token for a native (desktop) screen share — same { url, token, room } shape.
   voiceScreenToken: (channelId: string) =>
     req<VoiceTokenResponse>('POST', `/channels/${channelId}/voice/screen-token`),
@@ -1531,6 +1582,10 @@ function makeApi(t: Transport) {
   /** Боты канала с их командами (подсказка по «/»): только живые и видящие канал; боты выключены — `bots: []`. */
   channelBots: (channelId: string) => req<ChannelBotsInfo>('GET', `/channels/${channelId}/bots`),
   serverBots: (serverId: string) => req<ServerBotInfo[]>('GET', `/servers/${serverId}/bots`),
+  serverBotListening: (serverId: string, botId: string) =>
+    req<{ channelIds: string[] }>('GET', `/servers/${serverId}/bots/${encodeURIComponent(botId)}/listening`),
+  setServerBotListening: (serverId: string, botId: string, channelIds: string[]) =>
+    req<unknown>('PUT', `/servers/${serverId}/bots/${encodeURIComponent(botId)}/listening`, { channelIds }),
   /** Бот по точному нику (без регистра); 404 — нет такого (или он приватный и чужой). */
   serverBotLookup: (serverId: string, username: string) =>
     req<ServerBotLookup>('GET', `/servers/${serverId}/bots/lookup?username=${encodeURIComponent(username)}`),
@@ -1769,6 +1824,14 @@ function makeApi(t: Transport) {
     req<{ ok: true; avatarPriceMinutes: number; avatarRentalMaxDays?: number }>('PUT', '/admin/economy', patch),
   // Боты инстанса (#229): кто создаёт, лимит, внутренние адреса доставки; все боты с владельцами — выключить / удалить.
   adminBots: () => req<AdminBotInfo[]>('GET', '/admin/bots'),
+  adminBotListening: (botId: string) =>
+    req<{ allowed: boolean }>('GET', `/admin/bots/${encodeURIComponent(botId)}/listening`),
+  adminBotListeningAudit: (botId: string) =>
+    req<{ entries: { id: string; actorId: string | null; allowed: boolean; createdAt: string }[] }>(
+      'GET', `/admin/bots/${encodeURIComponent(botId)}/listening/audit`,
+    ),
+  setAdminBotListening: (botId: string, allowed: boolean) =>
+    req<unknown>('PATCH', `/admin/bots/${encodeURIComponent(botId)}/listening`, { allowed }),
   adminSetBotDisabled: (botId: string, disabled: boolean) => req<AdminBotInfo>('PATCH', `/admin/bots/${botId}`, { disabled }),
   adminDeleteBot: (botId: string) => req<void>('DELETE', `/admin/bots/${botId}`),
   adminBotSettings: () => req<BotSettings>('GET', '/admin/bots/settings'),

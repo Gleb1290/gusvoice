@@ -87,6 +87,20 @@ services:
       - '${BIND_ADDR:-127.0.0.1}:6789:6789' # Prometheus metrics (LAN-only; see livekit.yaml)
     networks: [internal]
 
+  voice-guest-relay:
+    image: ${REGISTRY:-gusvoice}/voice-guest-relay:${TAG:-local}
+    build:
+      context: .
+      dockerfile: packages/voice-guest-relay/Dockerfile
+    restart: unless-stopped
+    logging: *capped-logs
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks: [internal]
+
   backend:
     image: ${REGISTRY:-gusvoice}/backend:${TAG:-local}
     logging: *capped-logs
@@ -224,6 +238,8 @@ services:
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+      # Include the matching relay image when CI rolls out a named subset of services.
+      voice-guest-relay: { condition: service_started, required: false }
       # Bundled storage only (profile "storage"): start after old MinIO media has been moved, so the
       # backend doesn't come up next to a half-filled store. `required: false` = no such wait when the
       # profile is off (external S3). Side effect, on purpose: if the move FAILS the backend still

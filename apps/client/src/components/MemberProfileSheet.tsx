@@ -111,10 +111,8 @@ export function MemberProfileSheet({ member, onClose }: { member: ServerMemberIn
           </div>
         )}
 
-        {/* Экономика — только у ЧУЖОГО профиля: свой баланс висит чипом в шапке, а «типнуть себе»
-            сервер и не пропустит. Шторка закрывается после удачного жеста — на мобиле она занимает
-            весь низ экрана, и оставлять её открытой поверх канала незачем. */}
-        {!isSelf && <ProfileEconomy userId={member.user.id} name={name} onDone={onClose} />}
+        {/* После перевода другому участнику закрываем шторку, чтобы вернуться в канал. */}
+        <ProfileEconomy userId={member.user.id} name={name} onDone={onClose} isSelf={isSelf} />
 
         {/* Personal, client-only volume (persists across sessions, applies in voice). */}
         {!isSelf && (

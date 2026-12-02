@@ -6,14 +6,17 @@ import { useStore } from '../store';
 import {
   LEDGER_REASON,
   aloneCapHours,
+  economyNumber,
   explainAccrual,
   gamesView,
   hoursLabel,
+  seasonStageAt,
   type EconomyView,
   type Leaderboard,
   type LedgerEntry,
   type LevelStage,
   type LevelState,
+  type SeasonRank,
 } from '../economy';
 import { ensureEconomy } from '../economyClient';
 import { ledgerCsv, ledgerFileName } from '../ledgerCsv';
@@ -304,32 +307,101 @@ function ShopSection({ view, serverId }: { view: EconomyView; serverId: string }
   );
 }
 
-/**
- * Уровень с полоской прогресса и лестницей званий.
- *
- * 🔴 **Этапы — в числах, и числа — те же монеты, что человек видит в строке «за всё время»** (запрос
- * 03.09: «надо чтоб было видно прям этапы в числах, и этапы должны достигаться циферками
- * пользователя»). Никакой второй единицы: одна шкала, звание = сколько заработал.
- *
- * 🔴 **Полученные типы в уровень не идут, и это написано ПРЯМО** («типы в лвл не идут вообще,
- * но людям в кошельке надо написать это явно»). Умолчание было бы хуже правила: человек, которого
- * много типают, ждал бы роста и не понимал, почему его нет.
- *
- * ⚠️ Прежняя подпись говорила «растёт от времени в голосе … и того, сколько разных людей тебя
- * типнули» — оба утверждения после 03.09 ложны: минуты не единица, а признание из уровня убрано.
- */
-function LevelBlock({ level, stages, currency }: { level: LevelState; stages: LevelStage[]; currency: string }) {
+function LevelBlock({ rank, level, currency, seasonName }: {
+  rank: SeasonRank;
+  level: LevelState;
+  currency: string;
+  seasonName: string;
+}) {
+  const { points, stages, title, history, legacyLevelTitle } = rank;
+  const currentIndex = seasonStageAt(points, stages);
+  const current = stages[currentIndex];
+  const next = stages[currentIndex + 1];
+  const start = current?.at ?? 0;
+  const progress = next ? Math.max(0, (points - start) / (next.at - start)) * 100 : 0;
+  const format = economyNumber.format;
+
+  return (
+    <div className="level-block">
+      <div className="level-head level-head-season">
+        <div>
+          <div className="level-hint">Звание сезона · {seasonName}</div>
+          <strong>{title}</strong>
+        </div>
+        <span className="level-points">{format(points)} {currency}</span>
+      </div>
+      {next ? (
+        <>
+          <div className="level-goal">
+            <span>Следующее звание · {next.title}</span>
+            <span className="level-points">Осталось {format(next.at - points)}</span>
+          </div>
+          <div
+            className="level-bar"
+            role="progressbar"
+            aria-label="Прогресс до следующего звания"
+            aria-valuenow={Math.floor(progress)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuetext={`${format(points - start)} из ${format(next.at - start)}`}
+          >
+            <span style={{ width: `${progress}%` }} />
+          </div>
+        </>
+      ) : current && (
+        <div className="level-achievement">
+          <Icon name="crown" size={16} />
+          Высшее звание получено. Оно сохранится в истории сезона.
+        </div>
+      )}
+      {stages.length > 0 && (
+        <details className="level-details">
+          <summary>Лестница званий</summary>
+          <ol className="level-stages">
+            {stages.map((stage, index) => (
+              <li
+                key={stage.at}
+                className={index === currentIndex ? 'level-stage-now' : index < currentIndex ? 'level-stage-done' : undefined}
+                aria-current={index === currentIndex ? 'step' : undefined}
+              >
+                <span>{stage.title}</span>
+                <b>{format(stage.at)}</b>
+              </li>
+            ))}
+          </ol>
+          <div className="level-hint">Считается заработок за сезон. Траты и полученные типы на звание не влияют.</div>
+        </details>
+      )}
+      <details className="level-details">
+        <summary>История званий</summary>
+        {history.length > 0 ? (
+          <ul className="level-history">
+            {history.map((entry) => (
+              <li key={entry.seasonId}><span>{entry.seasonName}</span><strong>{entry.title}</strong></li>
+            ))}
+          </ul>
+        ) : <div className="level-hint">Пока нет званий за завершённые сезоны.</div>}
+      </details>
+      <div className="level-permanent">
+        <div>Постоянный уровень <strong>{format(level.level)}</strong> · {level.title}</div>
+        {legacyLevelTitle && <div>«{legacyLevelTitle}» · за 33-й уровень</div>}
+      </div>
+    </div>
+  );
+}
+
+function PermanentLevelBlock({ level, stages, currency }: { level: LevelState; stages: LevelStage[]; currency: string }) {
   return (
     <div className="level-block">
       <div className="level-head">
         <strong>
-          {level.title} · уровень {level.level}
+          {level.title} · уровень {economyNumber.format(level.level)}
         </strong>
         <span className="level-points">
-          {level.points} / {level.nextAt} {currency}
+          {economyNumber.format(level.points)} / {economyNumber.format(level.nextAt)} {currency}
         </span>
       </div>
-      <div className="level-bar" role="progressbar" aria-valuenow={Math.round(level.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
+      <div className="level-bar" role="progressbar" aria-label="Прогресс постоянного уровня" aria-valuenow={Math.round(level.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
         <span style={{ width: `${Math.round(level.progress * 100)}%` }} />
       </div>
       {/* Лестница: пройденные ступени — обычным цветом, текущая — акцентом, будущие — приглушённо.
@@ -341,7 +413,7 @@ function LevelBlock({ level, stages, currency }: { level: LevelState; stages: Le
             className={s.title === level.title ? 'level-stage-now' : s.at <= level.points ? 'level-stage-done' : undefined}
           >
             <span>{s.title}</span>
-            <b>{s.at}</b>
+            <b>{economyNumber.format(s.at)}</b>
           </li>
         ))}
       </ol>
@@ -391,7 +463,11 @@ function StreakBlock({ streak, currency }: { streak: StreakView; currency: strin
  * магазин в наказание.
  * ⚠️ Своя строка выделена — без этого в списке из семнадцати человек себя не найти.
  */
-function LeaderboardSection({ board, meId, currency }: { board: Leaderboard | null; meId: string | undefined; currency: string }) {
+function LeaderboardSection({ board, meId, currency }: {
+  board: Leaderboard | null;
+  meId: string | undefined;
+  currency: string;
+}) {
   if (!board) return null;
   if (board.people.length === 0) {
     return (
@@ -412,10 +488,12 @@ function LeaderboardSection({ board, meId, currency }: { board: Leaderboard | nu
               {/* Корона достаётся победителю ПРОШЛОГО сезона и висит ровно один сезон. */}
               {board.crown?.userId === p.userId && <span className="board-crown" title="Победитель прошлого сезона">👑</span>}
               {p.displayName}
-              <small> · {p.level.title}</small>
+              <small className="board-rank">
+                {p.seasonalTitle ?? p.level.title} · ур. {economyNumber.format(p.level.level)}
+              </small>
             </span>
             <span className="board-earned">
-              {p.earned} {currency}
+              {economyNumber.format(p.earned)} {currency}
             </span>
           </div>
         ))}
@@ -581,13 +659,17 @@ export function CoinWalletModal({
         )}
 
         <div className="wallet-summary">
-          <div><span>Баланс</span><strong>{view.wallet.balance} {view.currencyName}</strong></div>
-          <div><span>За всё время</span><strong>{view.wallet.earnedTotal} {view.currencyName}</strong></div>
-          <div><span>{view.season.name}</span><strong>{view.wallet.seasonEarned} {view.currencyName}</strong></div>
+          <div><span>Баланс</span><strong>{economyNumber.format(view.wallet.balance)} {view.currencyName}</strong></div>
+          <div><span>За всё время</span><strong>{economyNumber.format(view.wallet.earnedTotal)} {view.currencyName}</strong></div>
+          {!view.seasonRank && (
+            <div><span>{view.season.name}</span><strong>{economyNumber.format(view.wallet.seasonEarned)} {view.currencyName}</strong></div>
+          )}
         </div>
         <AloneCapLine view={view} />
 
-        {view.level && <LevelBlock level={view.level} stages={view.levelStages ?? []} currency={view.currencyName} />}
+        {view.seasonRank
+          ? <LevelBlock rank={view.seasonRank} level={view.level} currency={view.currencyName} seasonName={view.season.name} />
+          : view.level && <PermanentLevelBlock level={view.level} stages={view.levelStages ?? []} currency={view.currencyName} />}
         {view.streak && <StreakBlock streak={view.streak} currency={view.currencyName} />}
 
         {gamesOn && <MyGameTitles serverId={serverId} />}

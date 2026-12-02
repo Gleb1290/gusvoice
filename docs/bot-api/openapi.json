@@ -2,14 +2,14 @@
   "openapi": "3.1.0",
   "info": {
     "title": "GusVoice Bot API",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "description": "HTTP API for GusVoice bots (Telegram-style). Every method is `POST /api/bot/v1/<method>` with the header `Authorization: Bot <token>`; the answer is `{ \"ok\": true, \"result\": … }` or `{ \"ok\": false, \"error_code\", \"description\", \"retry_after\"? }`. v1 changes only by additions: new fields, methods and events may appear — ignore what you do not know. Check `getMe.api_version` and `getMe.features` for what this server supports. Parameters may be sent as JSON, as `application/x-www-form-urlencoded`, or as a query string with `GET` (method names are case-insensitive). In a form or a query string booleans and integers are accepted as strings (`\"true\"`/`\"1\"`, `\"5\"`), arrays and objects (`reply_markup`, `embeds`, `commands`, …) — as JSON strings.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
     }
   },
-  "x-api-version": 4,
+  "x-api-version": 5,
   "x-features": [
     "polling",
     "ws",
@@ -22,7 +22,8 @@
     "parse_mode",
     "webhook_batch",
     "voice",
-    "openapi"
+    "openapi",
+    "voice_listening"
   ],
   "servers": [
     {
@@ -2740,6 +2741,163 @@
           }
         }
       }
+    },
+    "/bot/v1/listenVoice": {
+      "post": {
+        "operationId": "listenVoice",
+        "tags": [
+          "voice"
+        ],
+        "x-since-api": 5,
+        "security": [
+          {
+            "botToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "chat_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "room": {
+                    "type": "string",
+                    "pattern": "^botlisten_[A-Za-z0-9_-]{43}$"
+                  }
+                },
+                "required": [
+                  "chat_id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/VoiceListeningResult"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "result"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/bot/v1/stopListeningVoice": {
+      "post": {
+        "operationId": "stopListeningVoice",
+        "tags": [
+          "voice"
+        ],
+        "x-since-api": 5,
+        "security": [
+          {
+            "botToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "chat_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "room": {
+                    "type": "string",
+                    "pattern": "^botlisten_[A-Za-z0-9_-]{43}$"
+                  }
+                },
+                "required": [
+                  "chat_id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "result": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "result"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
     }
   },
   "webhooks": {
@@ -3976,6 +4134,33 @@
           "server_muted",
           "expires_in",
           "audio"
+        ]
+      },
+      "VoiceListeningResult": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          },
+          "room": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "number"
+          },
+          "renew_in": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "url",
+          "token",
+          "room",
+          "expires_in",
+          "renew_in"
         ]
       },
       "VoiceStateUpdated": {

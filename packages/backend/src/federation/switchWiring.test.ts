@@ -88,12 +88,15 @@ zod:ZodError
 ./routes/gameWheel.js:gameWheelRoutes
 ./routes/diag.js:diagRoutes
 ./routes/invites.js:inviteRoutes
+./routes/voiceGuests.js:voiceGuestRoutes
+./voiceGuestMedia.js:voiceGuestMediaRoutes
 ./routes/linkPreview.js:linkPreviewRoutes
 ./routes/mapsStatic.js:mapsStaticRoutes
 ./routes/mapsTiles.js:mapsTilesRoutes
 ./routes/messages.js:messageRoutes
 ./routes/webhooks.js:webhookRoutes
 ./routes/bots.js:botRoutes
+./routes/botListening.js:botListeningRoutes
 ./routes/botApi.js:botApiRoutes
 ./bots/botDocs.js:botDocsRoutes
 ./bots/botOpenApiRoute.js:botOpenApiRoutes

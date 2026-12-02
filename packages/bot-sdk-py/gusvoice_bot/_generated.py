@@ -6,9 +6,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional, Sequence, TypedDict, Union
 
-SCHEMA_VERSION = "1.4.0"
+SCHEMA_VERSION = "1.5.0"
 """Version of the OpenAPI document this module was generated from."""
-API_VERSION = 4
+API_VERSION = 5
 """Bot API level (`getMe.api_version`) the wrappers below know about."""
 
 METHODS: Dict[str, int] = {
@@ -45,6 +45,8 @@ METHODS: Dict[str, int] = {
     "joinVoice": 4,
     "leaveVoice": 4,
     "getVoiceChatMembers": 4,
+    "listenVoice": 5,
+    "stopListeningVoice": 5,
 }
 """Every Bot API method → the API level it appeared in (`getMe.api_version`)."""
 
@@ -302,6 +304,15 @@ VoiceJoinResult = TypedDict("VoiceJoinResult", {
     "audio": "Dict[str, Any]",
 }, total=False)
 
+# required: url, token, room, expires_in, renew_in
+VoiceListeningResult = TypedDict("VoiceListeningResult", {
+    "url": "str",
+    "token": "str",
+    "room": "str",
+    "expires_in": "float",
+    "renew_in": "float",
+}, total=False)
+
 # required: chat, user, action, date
 VoiceStateUpdated = TypedDict("VoiceStateUpdated", {
     "chat": "Chat",
@@ -500,3 +511,13 @@ class GeneratedMethods:
         """`getVoiceChatMembers` (API 4+)."""
         params: Dict[str, Any] = {"chat_id": chat_id}
         return self.call("getVoiceChatMembers", _params(params, extra))
+
+    def listen_voice(self, chat_id: str, *, room: Optional[str] = None, **extra: Any) -> VoiceListeningResult:
+        """`listenVoice` (API 5+)."""
+        params: Dict[str, Any] = {"chat_id": chat_id, "room": room}
+        return self.call("listenVoice", _params(params, extra))
+
+    def stop_listening_voice(self, chat_id: str, *, room: Optional[str] = None, **extra: Any) -> bool:
+        """`stopListeningVoice` (API 5+)."""
+        params: Dict[str, Any] = {"chat_id": chat_id, "room": room}
+        return self.call("stopListeningVoice", _params(params, extra))

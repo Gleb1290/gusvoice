@@ -471,6 +471,7 @@ export async function walletOf(serverId: string, userId: string) {
       userId,
       balance: 0,
       earnedTotal: 0,
+      legacyGooseTitle: false,
       seasonEarned: 0,
       seasonId: '',
       pendingMilli: 0,

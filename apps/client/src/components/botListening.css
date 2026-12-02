@@ -1,0 +1,107 @@
+.voice-bot-listening {
+  position: fixed;
+  z-index: 98;
+  inset-inline-end: max(12px, env(safe-area-inset-right));
+  bottom: max(84px, calc(env(safe-area-inset-bottom) + 76px));
+  width: min(390px, calc(100vw - 24px));
+  max-height: 48dvh;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-2);
+  color: var(--text);
+  box-shadow: 0 6px 24px #0005;
+}
+
+.voice-bot-listening summary {
+  cursor: pointer;
+  padding: 6px 0;
+}
+
+.voice-bot-listening summary > svg {
+  margin-inline: 5px;
+  vertical-align: middle;
+}
+
+.bot-listening-bot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.bot-listening-bot > svg {
+  flex: none;
+}
+
+.bot-listening-choice {
+  padding: 10px 0;
+}
+
+.bot-listening-choice p {
+  margin-block: 4px 8px;
+}
+
+.bot-listening-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.bot-listening-actions button {
+  min-height: 36px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-3);
+  color: var(--text);
+  text-align: start;
+}
+
+.bot-listening-actions button:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.bot-listening-channels {
+  display: grid;
+  gap: 8px;
+  max-height: 228px;
+  overflow: auto;
+  margin-block: 8px;
+}
+
+.bot-listening-channels label {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 34px;
+}
+
+.bot-ear {
+  color: var(--accent);
+}
+
+.stage-meta.has-bot-ear {
+  padding-right: calc(2 * var(--stage-status-size) + var(--sp-3) + var(--sp-2));
+}
+
+.stage-bot-ear {
+  position: absolute;
+  top: 50%;
+  right: calc(var(--sp-3) + var(--stage-status-size) + var(--sp-1));
+  transform: translateY(-50%);
+  width: var(--stage-status-size);
+  height: var(--stage-status-size);
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-pill);
+  background: rgba(16, 16, 20, 0.88);
+}
+
+@media (max-width: 760px) {
+  .bot-listening-actions button {
+    min-height: 44px;
+  }
+}

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gusvoice-bot"
-version = "0.1.0"
+version = "0.2.0"
 description = "GusVoice Bot API client for Python: long polling, webhooks with signature check, inline buttons. Standard library only."
 readme = "README.md"
 requires-python = ">=3.9"

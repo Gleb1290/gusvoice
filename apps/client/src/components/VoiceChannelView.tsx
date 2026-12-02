@@ -76,7 +76,7 @@ import { fitStageGrid, stageAvatarSize, STAGE_SCROLLBAR_PX, STAGE_GRID_HYSTERESI
 import { setHideNoVideo, useHideNoVideo } from '../stageViewPrefs';
 import { setStageLayout, useStageLayout } from '../stageLayoutPrefs';
 import { effectiveStageLayout, isOneBigLayout, type StageLayout } from '../stageLayoutRules';
-import { botAcceptsSocial, botsAfterHumans, isVoiceBot, showDeafened, showMicOff } from '../voiceRules';
+import { botAcceptsSocial, botsAfterHumans, isVoiceBot, isVoiceGuest, showDeafened, showMicOff } from '../voiceRules';
 import { useStageSpeaker } from '../useStageSpeaker';
 import { StageLayoutPicker } from './StageLayoutPicker';
 import { usePhoneLayout } from '../phoneLayout';
@@ -784,15 +784,20 @@ function StageTile({
   );
   const generalId = useStore((s) => s.bootstrap?.channels?.find((c) => c.id === channelId)?.generalUserId);
   // Бот (#232): метка из presence канала или метаданных токена. Ему нет значков микрофона/деафена, тычка и чаевых; «БОТ» у имени.
-  const isBot = useStore((s) => isVoiceBot(p.identity, channelId ? s.presence[channelId] : undefined, p.metadata));
+  const isGuest = isVoiceGuest(p.identity);
+  const isBot = useStore((s) => !isGuest && isVoiceBot(p.identity, channelId ? s.presence[channelId] : undefined, p.metadata));
+  const ear = useStore((s) => {
+    const ears = s.voiceBotEars;
+    return ears && ears.channelId === channelId && ears.token === s.voice?.token ? ears.labels.get(p.identity) : undefined;
+  });
   // Плитка рисует ОДНОГО человека, поэтому здесь хук по месту уместен.
   const crownServerId = useStore((s) => s.bootstrap?.server.id);
   const crowned = useIsCrowned(p.identity, crownServerId);
   const animatedOf = useAnimatedAvatarUrl();
   const voiceNameOf = useVoiceName();
   // Ник из ростера поверх имени в LiveKit-токене (оно вшито на 4 часа и смены ника не знает, #73).
-  const name = voiceNameOf(p);
-  const target: UserMenuTarget = {
+  const name = isGuest ? p.name || 'Гость' : voiceNameOf(p);
+  const target: UserMenuTarget | null = isGuest ? null : {
     userId: p.identity,
     name,
     avatarUrl: avatarFromMetadata(p.metadata),
@@ -801,12 +806,12 @@ function StageTile({
     serverMuted,
     bot: isBot || undefined,
   };
-  const canTip = !p.isLocal && tipMode !== 'none' && botAcceptsSocial(isBot);
+  const canTip = !isGuest && !p.isLocal && tipMode !== 'none' && botAcceptsSocial(isBot);
   return (
     <div
       className={`stage-tile ${speaking ? 'speaking' : ''} ${camera ? 'has-cam' : ''}`}
       data-stage-key={stageKey}
-      onContextMenu={p.isLocal ? undefined : (e) => openMenu(e, target)}
+      onContextMenu={p.isLocal || !target ? undefined : (e) => openMenu(e, target)}
       onPointerDown={canTip && tipMode === 'hold' ? onTipHoldStart : undefined}
       onPointerUp={canTip && tipMode === 'hold' ? onTipHoldEnd : undefined}
       onPointerCancel={canTip && tipMode === 'hold' ? onTipHoldEnd : undefined}
@@ -817,15 +822,15 @@ function StageTile({
         <VideoTrack trackRef={camera} className="stage-cam" />
       ) : (
         <Avatar
-          url={avatarFromMetadata(p.metadata)}
-          animatedUrl={animatedOf(p.identity)}
+          url={isGuest ? null : avatarFromMetadata(p.metadata)}
+          animatedUrl={isGuest ? undefined : animatedOf(p.identity)}
           name={name}
           size={avatarSize}
           fallback="icon"
         />
       )}
       {/* Корона крупнее, чем в списке: плитка большая, и мелкий значок на ней теряется. */}
-      {crowned && <CrownMark size={22} />}
+      {!isGuest && crowned && <CrownMark size={22} />}
       {camera && (
         <button
           type="button"
@@ -854,18 +859,19 @@ function StageTile({
         </button>
       )}
       {canTip && tipMode === 'hold' && holdHint && <span className="stage-tip-hold" aria-hidden="true">Удерживайте</span>}
-      <div className="stage-meta">
+      <div className={ear ? 'stage-meta has-bot-ear' : 'stage-meta'}>
         {screenSharing ? <Icon name="screen-share" size={14} /> : null}
         {!p.isLocal && locallyMuted ? (
           <span title="Заглушён только для вас">
             <Icon name="volume-off" size={14} />
           </span>
         ) : null}
-        {generalId === p.identity ? <Icon name="shield" size={13} /> : null}
-        <span className={`stage-name${crownGlow(crowned)}`}>
+        {!isGuest && generalId === p.identity ? <Icon name="shield" size={13} /> : null}
+        <span className={`stage-name${crownGlow(!isGuest && crowned)}`}>
           {name}
           {p.isLocal ? ' (вы)' : ''}
         </span>
+        {isGuest && <span className="voice-guest-badge">Гость</span>}
         {/* Текст значка — как `botRules.BOT_TAG_TEXT` (импорт не тянем: проверка держит закрытый перечень импортов). */}
         {isBot && (
           <span className="bot-tag" title="Это бот: им управляет программа его владельца">
@@ -885,6 +891,7 @@ function StageTile({
             <Icon name="music" size={15} />
           </span>
         ) : null}
+        {ear && <span className="bot-ear stage-bot-ear" role="img" aria-label={ear} title={ear}><Icon name="ear" size={15} /></span>}
       </div>
     </div>
   );

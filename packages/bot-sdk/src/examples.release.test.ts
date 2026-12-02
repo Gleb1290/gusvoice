@@ -47,11 +47,12 @@ for (const [name, addition, marker] of [
 
 const build = 'node -e "require(\'fs\').rmSync(\'dist\',{recursive:true,force:true})" && tsc -p tsconfig.build.json';
 const devTools = { typescript: '5.9.3', '@types/node': '20.19.43', tsx: '4.22.4' };
+const releaseVersion = '0.2.0';
 const releases = [
   { dir: 'bot-sdk', name: '@gusvoice/bot', dependencies: {}, devDependencies: devTools,
-    peerDependencies: { '@gusvoice/bot-voice': '0.1.0' }, peerDependenciesMeta: { '@gusvoice/bot-voice': { optional: true } } },
+    peerDependencies: { '@gusvoice/bot-voice': releaseVersion }, peerDependenciesMeta: { '@gusvoice/bot-voice': { optional: true } } },
   { dir: 'bot-voice', name: '@gusvoice/bot-voice', dependencies: { '@livekit/rtc-node': '1.1.0' },
-    devDependencies: { '@gusvoice/bot': 'workspace:*', ...devTools }, peerDependencies: { '@gusvoice/bot': '0.1.0' }, peerDependenciesMeta: {} },
+    devDependencies: { '@gusvoice/bot': 'workspace:*', ...devTools }, peerDependencies: { '@gusvoice/bot': releaseVersion }, peerDependenciesMeta: {} },
 ] as const;
 type Release = typeof releases[number];
 function readRelease(pkg: Release) {
@@ -64,7 +65,7 @@ function publicRelease(pkg: Release, input: ReturnType<typeof readRelease>) {
   const { manifest, readme, tests } = input;
   assert.equal(Object.hasOwn(manifest, 'private'), false, 'R314 публичный пакет не содержит private');
   assert.equal(manifest.name, pkg.name, 'R314 имя пакета не изменилось при публикации');
-  assert.equal(manifest.version, '0.1.0', 'R314 снятие private не меняет версию');
+  assert.equal(manifest.version, releaseVersion, 'R314 оба npm-пакета имеют версию текущего релиза SDK');
   assert.equal(manifest.license, 'MIT', 'R314 оба SDK остаются MIT');
   for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'peerDependenciesMeta'] as const) {
     assert.deepEqual(manifest[field] ?? {}, pkg[field], `R314 ${pkg.name}: ${field} не изменились`);

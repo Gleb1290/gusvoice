@@ -13,7 +13,9 @@ function parity(s = spec, edit?: Edit) {
   } finally { f.clean(); }
 }
 function versions(s = spec) {
-  assert.equal([...s.BOT_METHOD_SPECS, ...s.BOT_EVENT_SPECS].every(m => [1, 2, 3, 4].includes(m.since)), true, 'R307 since известен');
+  const known = [...s.BOT_METHOD_SPECS, ...s.BOT_EVENT_SPECS].every(({ since }) =>
+    Number.isInteger(since) && since >= 1 && since <= BOT_API_VERSION);
+  assert.equal(known, true, 'R307 since известен');
 }
 function events(s = spec) {
   assert.deepEqual(Array.from(s.BOT_EVENT_SPECS, e => e.type), [...BOT_UPDATE_TYPES], 'R307 реестр событий полон');
@@ -31,14 +33,19 @@ it('R307 имена методов и событий уникальны, у ка
   }
 });
 it('R307 восемь событий реестра совпадают с BOT_UPDATE_TYPES и полями провода', () => { assert.equal(BOT_UPDATE_TYPES.length, 8); events(); events(loadSpec()); });
-it('R307 since 1–4 сохраняет историю: голос с 4, кнопки с 2, реакции с 3, сообщения с 1', () => {
+it('реестр сохраняет версии прежних методов и событий и добавляет прослушивание с версии 5', () => {
   versions(); versions(loadSpec());
   for (const [name, since] of [['getMe', 1], ['sendMessage', 1], ['answerCallbackQuery', 2], ['setMessageReaction', 3], ['joinVoice', 4], ['leaveVoice', 4], ['getVoiceChatMembers', 4]] as const)
     assert.equal(spec.BOT_METHOD_SPECS.find(m => m.name === name)?.since, since);
+  assert.deepEqual(spec.BOT_METHOD_SPECS.filter(m => m.since === 5).map(m => m.name).sort(),
+    ['listenVoice', 'stopListeningVoice']);
   assert.deepEqual(plain(spec.BOT_EVENT_SPECS.map(({ type, since }) => ({ type, since }))), BOT_UPDATE_TYPES.map((type, i) => ({ type, since: i < 4 ? 1 : i === 4 ? 2 : i < 7 ? 3 : 4 })));
 });
-it('R307 OpenAPI добавляет feature, но не меняет уже выпущенную API version 4', () => {
-  assert.equal(BOT_API_VERSION, 4); assert.ok(BOT_API_FEATURES.includes('openapi')); assert.ok(BOT_API_FEATURES.includes('voice'));
+it('Bot API v5 объявляет прослушивание и сохраняет возможности OpenAPI и обычного голоса', () => {
+  assert.equal(BOT_API_VERSION, 5);
+  for (const feature of ['openapi', 'voice', 'voice_listening'] as const) {
+    assert.ok(BOT_API_FEATURES.includes(feature));
+  }
 });
 
 const mutants: { title: string; edit: Edit; check(s: typeof spec): void; marker: string }[] = [

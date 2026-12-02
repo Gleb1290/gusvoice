@@ -171,6 +171,7 @@ export const SECTIONS: SettingsSection[] = [
       { id: 'set-g-messages', label: 'Кто может мне писать' },
       { id: 'set-g-lastseen', label: 'Время захода' },
       { id: 'set-g-calls', label: 'Звонки' },
+      { id: 'set-g-bot-listening', label: 'Микрофон для ботов' },
       // «Заблокированные» — как у Telegram, в «Конфиденциальности» (R230 D.2; раньше жили в конце «Аккаунта»).
       { id: 'set-g-blocked', label: 'Заблокированные' },
     ],
@@ -294,6 +295,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { id: 'set-g-folders', title: 'Папки бесед', section: 'folders', group: 'Мои папки', keywords: 'папка папки вкладки беседы личные сообщения лс непрочитанные' },
   { id: 'set-g-lastseen', title: 'Время захода', section: 'privacy', group: 'Время захода', keywords: 'был в сети была последний заход онлайн приватность конфиденциальность видимость время прочтения прочитано скрыть никто все собеседники' },
   { id: 'set-g-calls', title: 'Кто может звонить', section: 'privacy', group: 'Звонки', keywords: 'звонки звонок позвонить кто может мне звонить приватность конфиденциальность никто все собеседники' },
+  { id: 'set-g-bot-listening', title: 'Микрофон для ботов', section: 'privacy', group: 'Микрофон для ботов', keywords: 'боты уши слушает разрешение доступ согласие отозвать голос' },
   { id: 'set-g-calls-exceptions', title: 'Исключения звонков', section: 'privacy', group: 'Звонки', keywords: 'всегда разрешать никогда не разрешать исключения звонки звонить' },
   { id: 'set-g-messages', title: 'Кто может мне писать', section: 'privacy', group: 'Сообщения', keywords: 'сообщения писать кто может мне писать приватность конфиденциальность все мои контакты незнакомцы' },
   { id: 'set-g-messages-exceptions', title: 'Исключения сообщений', section: 'privacy', group: 'Сообщения', keywords: 'всегда разрешать исключения сообщения писать' },

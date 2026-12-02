@@ -11,7 +11,7 @@
  * Право раздела — `MANAGE_SERVER` (блок показывает `ServerSettingsModal`); старый сервер маршрутов не знает (404) — блок
  * говорит, что сервер не поддерживает ботов на серверах.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   BOT_DEFAULT_PERMISSIONS,
@@ -59,6 +59,7 @@ export function ServerBotsPanel({
   const [bots, setBots] = useState<ServerBotInfo[] | null>(null);
   const [unsupported, setUnsupported] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [listeningBotId, setListeningBotId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -187,6 +188,13 @@ export function ServerBotsPanel({
                             onChange={(v) => void setReadAll(b, v)}
                           />
                         </div>
+                        <button type="button" className="link" aria-expanded={listeningBotId === b.id}
+                          onClick={() => setListeningBotId((id) => id === b.id ? null : b.id)}>
+                          Выбрать голосовые каналы для бота
+                        </button>
+                        {listeningBotId === b.id && (
+                          <ServerBotListening key={`${serverId}:${b.id}`} serverId={serverId} botId={b.id} />
+                        )}
                         <div className="modal-actions">
                           <button type="button" className="danger-text" disabled={busy} onClick={() => void remove(b)}>
                             Убрать с сервера
@@ -224,6 +232,91 @@ export function ServerBotsPanel({
 }
 
 type Lookup = { kind: 'idle' } | { kind: 'loading' } | { kind: 'none' } | { kind: 'error'; text: string } | { kind: 'found'; bot: ServerBotLookup };
+
+function ServerBotListening({ serverId, botId }: { serverId: string; botId: string }) {
+  const bootstrap = useStore((s) => s.bootstrap?.server.id === serverId ? s.bootstrap : null);
+  const [saved, setSaved] = useState<string[] | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [status, setStatus] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    setStatus('');
+    void api.serverBotListening(serverId, botId).then((value) => {
+      if (!Array.isArray(value?.channelIds) || !value.channelIds.every((id) => typeof id === 'string')) {
+        throw new Error('Неизвестный ответ сервера');
+      }
+      if (active) {
+        setSaved(value.channelIds);
+        setSelected(value.channelIds);
+      }
+    }).catch((error: unknown) => {
+      const code = (error as { status?: number }).status;
+      if (active) setStatus(code === 404 || code === 501 ? 'Инстанс пока не поддерживает эту настройку.' : 'Не удалось загрузить список разрешённых каналов.');
+    });
+    return () => { active = false; };
+  }, [serverId, botId, attempt]);
+
+  async function save() {
+    if (pending.current) return;
+    pending.current = true;
+    setSaving(true);
+    try {
+      await api.setServerBotListening(serverId, botId, selected);
+      setSaved(selected);
+    } catch (error) {
+      toastError(error, 'Не удалось сохранить доступ к голосовым каналам');
+    } finally {
+      pending.current = false;
+      setSaving(false);
+    }
+  }
+
+  const channels = bootstrap?.channels.filter((channel) => channel.type === 'voice') ?? [];
+  const atChannelLimit = selected.length >= 100;
+  const dirty = saved?.length !== selected.length || selected.some((id) => !saved?.includes(id));
+  const hiddenCount = selected.filter((id) => !channels.some((channel) => channel.id === id)).length;
+  return (
+    <section className="bot-listening-choice" aria-label="Доступ бота к голосовым каналам">
+      <strong>Доступ к микрофонам в голосовых каналах</strong>
+      <p className="muted">Выберите каналы, в которых бот сможет получать звук микрофонов участников, давших согласие. Инстанс должен разрешить боту этот доступ.</p>
+      {saved === null ? (
+        <p role="status">{status || 'Загрузка…'} {status && <button type="button" onClick={() => setAttempt((n) => n + 1)}>Повторить</button>}</p>
+      ) : (
+        <>
+          {channels.length === 0 && <p className="muted">Нет доступных голосовых каналов.</p>}
+          <div className="bot-listening-channels">
+            {channels.map((channel) => {
+              const category = bootstrap?.categories.find((item) => item.id === channel.categoryId);
+              return (
+                <label key={channel.id}>
+                  <input type="checkbox" checked={selected.includes(channel.id)}
+                    disabled={saving || (atChannelLimit && !selected.includes(channel.id))}
+                    onChange={(event) => {
+                      const checked = event.currentTarget.checked;
+                      setSelected((ids) => checked ? [...ids, channel.id] : ids.filter((id) => id !== channel.id));
+                    }} />
+                  {category ? `${category.name} / ${channel.name}` : channel.name}
+                </label>
+              );
+            })}
+          </div>
+          {atChannelLimit && <p className="muted" role="status">Выбрано максимально допустимое число каналов (100).</p>}
+          {hiddenCount > 0 && (
+            <p className="muted">Также сохранён доступ к каналам, которых нет в списке ({hiddenCount}).</p>
+          )}
+          <div className="bot-listening-actions">
+            {selected.length > 0 && <button type="button" disabled={saving} onClick={() => setSelected([])}>Очистить выбор</button>}
+            <button type="button" disabled={!dirty || saving} onClick={() => void save()}>{saving ? 'Сохранение…' : 'Сохранить каналы'}</button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
 
 function AddBotDialog({
   serverId,

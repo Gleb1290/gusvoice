@@ -10,7 +10,7 @@
  *
  * Заводится `startBotVoiceEvents` из `routes/botApi.ts` (`onListen`, лениво) — тесты на `inject` её не заводят.
  */
-import { has, Permission, type VoiceParticipant } from '@gusvoice/shared';
+import { has, isVoiceAccountIdentity, Permission, type VoiceParticipant } from '@gusvoice/shared';
 import { eq } from 'drizzle-orm';
 import Redis from 'ioredis';
 import { db } from '../db/index.js';
@@ -75,7 +75,8 @@ function rosterOf(raw: string | null): VoiceParticipant[] {
   if (!raw) return [];
   try {
     const list = JSON.parse(raw) as unknown;
-    return Array.isArray(list) ? (list as VoiceParticipant[]).filter((p) => p && typeof p.userId === 'string') : [];
+    return Array.isArray(list) ? (list as VoiceParticipant[]).filter((p) =>
+      p && typeof p.userId === 'string' && isVoiceAccountIdentity(p.userId)) : [];
   } catch {
     return [];
   }
@@ -85,7 +86,7 @@ function idsOf(raw: string | null): string[] | null {
   if (raw === null) return null;
   try {
     const list = JSON.parse(raw) as unknown;
-    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : null;
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string' && isVoiceAccountIdentity(x)) : null;
   } catch {
     return null;
   }

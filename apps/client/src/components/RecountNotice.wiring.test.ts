@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { it } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
-import { gamesView } from '../economy';
+import * as economy from '../economy';
 
 const read = (name: string) => readFileSync(new URL(`./${name}.tsx`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const layoutSource = read('MainLayout');
@@ -215,7 +215,7 @@ async function walletCheck(raw: string) {
     } },
     '../store': { useStore: (select: (s: unknown) => unknown) => select({ user: { id: 'me' }, recaps: {}, openRecap() {}, setEconomyWelcomeOpen() {} }) },
     '../memberName': { useNameResolver: () => () => 'Друг' },
-    '../economy': { gamesView, LEDGER_REASON: { recount: 'Перерасчёт сезона', voice: 'За время в голосе' } },
+    '../economy': economy,
     './RecountNotice': { RecountNotice }, './Goose': { Goose: () => null }, './Icon': { Icon: () => null },
     './GameBoard': { GameBoardSection: () => null, MyGameTitles: () => null },
     '../benchMock': { isMockEconomy: () => false, mockLeaderboard() {} },

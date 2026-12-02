@@ -1,4 +1,4 @@
-import { previewAllows, type VoiceParticipant } from '@gusvoice/shared';
+import { isVoiceAccountIdentity, previewAllows, type VoiceParticipant } from '@gusvoice/shared';
 import { inArray } from 'drizzle-orm';
 import { creditVoice, economyFor, type ServerEconomy } from './coins.js';
 import {
@@ -54,7 +54,10 @@ async function readSnapshot(): Promise<ChannelSnapshot[]> {
     if (err || typeof val !== 'string') return;
     try {
       const list = JSON.parse(val) as VoiceParticipant[];
-      if (Array.isArray(list) && list.length > 0) live.set(channelIds[i], list);
+      if (Array.isArray(list)) {
+        const accounts = list.filter((p) => isVoiceAccountIdentity(p.userId));
+        if (accounts.length) live.set(channelIds[i], accounts);
+      }
     } catch {
       /* мусор в ключе — этот канал просто пропускаем */
     }

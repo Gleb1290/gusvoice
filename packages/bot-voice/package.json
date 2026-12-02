@@ -1,6 +1,6 @@
 {
   "name": "@gusvoice/bot-voice",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Voice add-on for @gusvoice/bot: bots join voice channels and play audio (ffmpeg -> PCM -> LiveKit). Optional; the main SDK stays dependency-free.",
   "license": "MIT",
   "author": "The GusVoice authors",
@@ -40,7 +40,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "tsx --test --test-concurrency=4 src/grants.test.ts src/connection.test.ts src/pcm.test.ts src/ffmpeg.test.ts src/queue.test.ts src/reconnect.test.ts",
+    "test": "tsx --test --test-concurrency=4 src/grants.test.ts src/connection.test.ts src/pcm.test.ts src/ffmpeg.test.ts src/queue.test.ts src/reconnect.test.ts src/listener.test.ts",
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "prepack": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"
@@ -49,7 +49,7 @@
     "@livekit/rtc-node": "1.1.0"
   },
   "peerDependencies": {
-    "@gusvoice/bot": "0.1.0"
+    "@gusvoice/bot": "0.2.0"
   },
   "devDependencies": {
     "@gusvoice/bot": "workspace:*",

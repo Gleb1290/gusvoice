@@ -42,6 +42,27 @@ it('R306 API голосовых методов: 403 возвращается и�
     assert.equal(calls, 1);
   }
 });
+
+it('получение, продление и отзыв билета передают канал и явно выбранное поколение', async () => {
+  const room = `botlisten_${'x'.repeat(43)}`;
+  const ticket = { url: 'wss://rtc.invalid', token: 'synthetic', room, expires_in: 30, renew_in: 15 };
+  const requests: unknown[][] = [];
+  const api = new Api('synthetic', { baseUrl: 'https://sdk.invalid', discover: false, fetch: async (url, init) => {
+    const method = new URL(String(url)).pathname.split('/').at(-1);
+    requests.push([method, JSON.parse(String(init?.body))]);
+    return new Response(JSON.stringify({ ok: true, result: method === 'listenVoice' ? ticket : true }));
+  } });
+  assert.deepEqual(await api.listenVoice('channel'), ticket);
+  assert.deepEqual(await api.listenVoice('channel', room), ticket);
+  assert.equal(await api.stopListeningVoice('channel', room), true);
+  assert.equal(await api.stopListeningVoice('channel'), true);
+  assert.deepEqual(requests, [
+    ['listenVoice', { chat_id: 'channel' }],
+    ['listenVoice', { chat_id: 'channel', room }],
+    ['stopListeningVoice', { chat_id: 'channel', room }],
+    ['stopListeningVoice', { chat_id: 'channel' }],
+  ]);
+});
 function load(raw: string): typeof import('./apiClient.js') {
   const exports = {};
   runInNewContext(ts.transpileModule(raw, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText,

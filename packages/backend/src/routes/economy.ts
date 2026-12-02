@@ -48,9 +48,9 @@ import { announceCancelledDuels, announceCancelledPredictions, cancelLiveRounds,
 import { GAMES_LAUNCH_REFUSAL_TEXT, gamesLockedFor, planLossLimit, refuseGamesToggle } from '../gameMoneyRules.js';
 import { getMemberContext } from '../permissions.js';
 import { SAMPLE_PERIOD_MS } from '../voiceActivityRules.js';
-import { levelOf, levelStages } from '../levelRules.js';
+import { INITIAL_SEASON_RANK_STAGES, LEGACY_LEVEL_TITLE, SEASON_RANK_STAGES, levelOf, levelStages, seasonTitleFor } from '../levelRules.js';
 import { streakView } from '../streakRules.js';
-import { closeSeasonIfNeeded, crownHolder } from '../seasons.js';
+import { closeSeasonIfNeeded, crownHolder, seasonHistoryOf } from '../seasons.js';
 import { shopFor } from '../shop.js';
 import {
   avatarPriceAllowed,
@@ -118,6 +118,25 @@ const settingsSchema = z.object({
 /** Сколько суток истории берём для пересчёта под ползунками. */
 const PREVIEW_DAYS = 7;
 
+async function seasonRankOf(
+  serverId: string,
+  userId: string,
+  activeSeasonId: string,
+  wallet: { seasonId: string; seasonEarned: number; legacyGooseTitle?: boolean },
+) {
+  const points = wallet.seasonId === activeSeasonId ? wallet.seasonEarned : 0;
+  const history = (await seasonHistoryOf(serverId, userId, activeSeasonId)).map((row) => ({
+    seasonId: row.seasonId,
+    seasonName: seasonName(row.seasonId),
+    title: row.rankTitle ?? seasonTitleFor(row.earned, INITIAL_SEASON_RANK_STAGES),
+  }));
+  return {
+    title: seasonTitleFor(points),
+    history,
+    ...(wallet.legacyGooseTitle === true ? { legacyLevelTitle: LEGACY_LEVEL_TITLE } : {}),
+  };
+}
+
 export async function economyRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', requireAuth);
 
@@ -141,6 +160,7 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
     // прошлогоднее число рядом с подписью нового сезона — и решил бы, что счётчик сломан.
     // Записывать отсюда НЕЛЬЗЯ: чтение кошелька не должно быть операцией над деньгами.
     const wallet = { ...raw, ...rollPeriods(raw, now, length) };
+    const activeSeasonId = wallet.seasonId;
     return reply.send({
       enabled: economy?.enabled ?? false,
       currencyName: economy?.currencyName ?? 'ГусКоины',
@@ -195,7 +215,14 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
          */
         games: await gamesViewOf(serverId, raw, economy?.gamesDailyLossMax ?? economyDefaults(serverId).gamesDailyLossMax, now),
       },
-      season: { id: seasonId(now, length), name: seasonName(seasonId(now, length)) },
+      season: { id: activeSeasonId, name: seasonName(activeSeasonId) },
+      seasonRank: economy?.enabled
+        ? {
+            ...(await seasonRankOf(serverId, req.user!.sub, activeSeasonId, wallet)),
+            points: wallet.seasonEarned,
+            stages: SEASON_RANK_STAGES,
+          }
+        : undefined,
       // Уровень едет тем же ответом: он про этого же человека и нужен там же, где баланс.
       level: levelOf(raw),
       // Лестница званий в числах — рядом с уровнем, из того же источника (03.09: «этапы в
@@ -402,7 +429,7 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
   /**
    * Экономическая карточка ЧУЖОГО человека — для карточки профиля (план, «Где показывать баланс»).
    *
-   * 🔴 **Наружу идут баланс и уровень — и всё.** Ни часов, ни отметок времени, ни `earnedTotal`:
+   * 🔴 **Наружу идут баланс, уровень и названия сезонных званий.** Ни часов, ни отметок времени:
    * приватность §9 плана. Баланс — это косвенно «сколько он тут провёл», но то же самое уже
    * публикует таблица лидеров, а часы и время посещений не публикует ничто.
    *
@@ -426,7 +453,9 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
 
     const raw = await walletOf(serverId, userId);
     if (raw.optedOut) return reply.send({ card: null });
-    return reply.send({ card: { balance: raw.balance, level: levelOf(raw) } });
+    const activeSeasonId = seasonId(new Date(), economy.seasonLength);
+    const seasonRank = await seasonRankOf(serverId, userId, activeSeasonId, raw);
+    return reply.send({ card: { balance: raw.balance, level: levelOf(raw), seasonRank } });
   });
 
   /**
@@ -1020,10 +1049,8 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
         /**
          * 🔴 Для УРОВНЯ берём пожизненное `earnedTotal`, а НЕ сезонное `earned`.
          *
-         * Уровень — это «сколько ты с нами всего», он не обнуляется вместе с сезоном. Посчитай его
-         * от сезонного — и в таблице человек показывался бы ниже, чем в собственном кошельке, а
-         * первого числа нового сезона у всех стало бы «Птенец». Таблица меряет СЕЗОН, звание меряет
-         * ПУТЬ, и это два разных числа рядом.
+         * Уровень — это «сколько ты с нами всего», он не обнуляется вместе с сезоном.
+         * Сезонное звание ниже считается отдельно от сезонного заработка.
          */
         earnedTotal: coinBalances.earnedTotal,
       })
@@ -1055,6 +1082,7 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
         avatarUrl: r.avatarUrl,
         earned: r.earned,
         level: levelOf({ earnedTotal: r.earnedTotal }),
+        seasonalTitle: seasonTitleFor(r.earned),
       })),
     });
   });

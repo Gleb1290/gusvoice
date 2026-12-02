@@ -7,7 +7,7 @@ import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 import ts from 'typescript';
 import * as economy from '../economy';
-import type { EconomyView, GamesWallet, LedgerEntry } from '../economy';
+import type { EconomyView, GamesWallet, Leaderboard, LedgerEntry, SeasonRank } from '../economy';
 
 const source = readFileSync(new URL('./CoinWalletModal.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 type Props = Record<string, unknown> & { children?: React.ReactNode };
@@ -262,5 +262,85 @@ describe('R326 журнал кошелька: реальное ledgerText', () =
       assert.equal(actual, 'Выигрыш дуэли', 'R326/wallet/duel-no-name');
       assert.equal(calls, 0);
     }, 'if (!entry.refUserId) return reason;', 'if (false) return reason;', 'R326/wallet/duel-no-name');
+  });
+});
+
+
+describe('Сезонный прогресс в кошельке', () => {
+  const stages = [
+    { at: 0, title: 'Птенец' },
+    { at: 500, title: 'Гусёнок' },
+    { at: 2500, title: 'Свой в стае' },
+    { at: 32_000, title: 'Легенда стаи' },
+    { at: 90_000, title: 'Тот самый Гусь' },
+  ];
+  const permanent = { level: 33, title: 'Хранитель стаи', points: 43_560, nextAt: 46_240, progress: 0 };
+  const top = { seasonId: 'spring', seasonName: 'Весна', title: 'Тот самый Гусь' };
+
+  function walletSection(data: EconomyView, prop: string, override: Props = {}) {
+    const tree = fixture(source).render(data, 'wallet');
+    const section = elements(tree).find((node) => typeof node.type === 'function' && prop in node.props);
+    assert.ok(section);
+    return (section.type as Component)({ ...section.props, ...override });
+  }
+
+  function progress(points: number, title: string, patch: Partial<SeasonRank> = {}) {
+    return walletSection(view({ level: permanent, seasonRank: { points, title, stages, history: [], ...patch } }), 'rank');
+  }
+
+  it('показывает остаток и долю пути внутри ступени', () => {
+    const tree = progress(1500, 'Гусёнок');
+    assert.match(text(tree), /Следующее звание · Свой в стае/);
+    assert.match(text(tree), /Осталось 1\s000/);
+    assert.equal(elements(tree).find((e) => e.props.role === 'progressbar')?.props['aria-valuenow'], 50);
+    const boundary = progress(2500, 'Свой в стае');
+    assert.equal(elements(boundary).find((e) => e.props.role === 'progressbar')?.props['aria-valuenow'], 0);
+    assert.match(text(boundary), /Следующее звание · Легенда стаи/);
+  });
+
+  it('при 89 999 остаётся одна монета, при 90 000 и выше показано достижение', () => {
+    const before = progress(89_999, 'Легенда стаи');
+    assert.match(text(before), /Осталось 1/);
+    assert.doesNotMatch(text(before), /Высшее звание получено/);
+    for (const points of [90_000, 90_001]) {
+      const after = progress(points, 'Тот самый Гусь');
+      assert.match(text(after), /Высшее звание получено/);
+      assert.equal(elements(after).some((e) => e.props.role === 'progressbar'), false);
+      assert.equal(text(elements(after).find((e) => e.props['aria-current'] === 'step')), 'Тот самый Гусь90\u00a0000');
+    }
+  });
+
+  it('в новом сезоне прошлое звание видно в истории, а награда за 33-й уровень подписана отдельно', () => {
+    const tree = progress(0, 'Птенец', {
+      history: [top, { seasonId: 'winter', seasonName: 'Зима', title: 'Свой в стае' }],
+      legacyLevelTitle: 'Тот самый Гусь',
+    });
+    const details = elements(tree).filter((e) => e.type === 'details');
+    assert.equal(details.length, 2);
+    assert.ok(details.every((e) => !e.props.open));
+    assert.match(text(details[1]), /История званийВеснаТот самый ГусьЗимаСвой в стае/);
+    assert.match(text(tree), /Постоянный уровень 33 · Хранитель стаи/);
+    assert.match(text(tree), /«Тот самый Гусь» · за 33-й уровень/);
+  });
+
+  it('с ответом старого сервера остаются постоянный уровень и его прогресс', () => {
+    const tree = walletSection(view({ level: permanent }), 'stages');
+    assert.match(text(tree), /Хранитель стаи · уровень 33/);
+    assert.doesNotMatch(text(tree), /Звание сезона|История званий/);
+    assert.ok(elements(tree).some((e) => e.props.role === 'progressbar'));
+  });
+
+  it('таблица берёт сезонное звание из строки и сохраняет старое звание при отсутствии поля', () => {
+    const board: Leaderboard = {
+      season: { id: 'summer', name: 'Лето' },
+      crown: null,
+      people: [
+        { place: 1, userId: 'a', displayName: 'Первое место', avatarUrl: null, earned: 91_200, level: permanent, seasonalTitle: 'Тот самый Гусь' },
+        { place: 2, userId: 'b', displayName: 'Второе место', avatarUrl: null, earned: 1500, level: { ...permanent, level: 7, title: 'Свой в стае' } },
+      ],
+    };
+    const tree = walletSection(view(), 'board', { board });
+    assert.match(text(tree), /Первое местоТот самый Гусь · ур\. 33/);
+    assert.match(text(tree), /Второе местоСвой в стае · ур\. 7/);
   });
 });

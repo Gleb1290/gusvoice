@@ -128,6 +128,7 @@ import type { LastSeenPrivacy } from '@gusvoice/shared';
 import { serverLastSeen } from '../lastSeenText';
 import { LastSeenExceptionsBlock } from './LastSeenExceptions';
 import { MessagePrivacySetting } from './MessagePrivacySetting';
+import { BotListeningSettings } from './BotListening';
 import { serverCallPrivacy } from '../lastSeenExceptionsRules';
 import { serverCalls } from '../callView';
 import { serverPush2, serverPush3 } from '../convSyncRules';
@@ -3167,6 +3168,7 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
             <MessagePrivacySetting />
             <LastSeenPrivacySetting />
             <CallPrivacySetting />
+            <BotListeningSettings />
             <BlockedUsersSetting />
           </>
         )}

@@ -10,7 +10,8 @@ const player = document.querySelector('video');
 const scenes = [...document.querySelectorAll('[data-scene]')];
 const platform = /Android/i.test(navigator.userAgent) ? 'android'
   : /Windows/i.test(navigator.userAgent) ? 'windows' : 'web';
-const inviteCode = /^#invite=([A-Za-z0-9]{4,64})$/.exec(location.hash)?.[1];
+const guestPage = /^\/g(?:\/|$)/.test(location.pathname);
+const inviteCode = guestPage ? null : /^#invite=([A-Za-z0-9]{4,64})$/.exec(location.hash)?.[1];
 const inviteLink = inviteCode ? `https://${location.host}/i/${inviteCode}` : null;
 const inviteStatus = document.querySelector('#invite-status');
 let inviteState = null;
@@ -76,45 +77,57 @@ function setLanguage() {
   updateHero();
 }
 
-if (inviteCode) setupInvite();
-languageButton.hidden = false;
-languageButton.addEventListener('click', () => {
-  english = !english;
-  const url = new URL(location.href);
-  if (english) url.searchParams.set('lang', 'en');
-  else url.searchParams.delete('lang');
-  history.replaceState(null, '', url);
+function startDownloadLanding() {
+  if (inviteCode) setupInvite();
+  languageButton.hidden = false;
+  languageButton.addEventListener('click', () => {
+    english = !english;
+    const url = new URL(location.href);
+    if (english) url.searchParams.set('lang', 'en');
+    else url.searchParams.delete('lang');
+    history.replaceState(null, '', url);
+    setLanguage();
+  });
   setLanguage();
-});
-setLanguage();
 
-for (const button of scenes) {
-  button.addEventListener('click', () => {
-    if (button.getAttribute('aria-pressed') === 'true') return;
-    player.pause();
-    const name = button.dataset.scene;
-    player.poster = '/download/media/' + name + '.png';
-    player.src = '/download/media/' + name + '.mp4';
-    player.setAttribute('aria-label', button.querySelector('strong').textContent);
-    for (const item of scenes) item.setAttribute('aria-pressed', String(item === button));
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) player.play().catch(() => {});
-  });
-}
+  for (const button of scenes) {
+    button.addEventListener('click', () => {
+      if (button.getAttribute('aria-pressed') === 'true') return;
+      player.pause();
+      const name = button.dataset.scene;
+      player.poster = '/download/media/' + name + '.png';
+      player.src = '/download/media/' + name + '.mp4';
+      player.setAttribute('aria-label', button.querySelector('strong').textContent);
+      for (const item of scenes) item.setAttribute('aria-pressed', String(item === button));
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) player.play().catch(() => {});
+    });
+  }
 
-const art = document.querySelector('.on-air');
-if ('IntersectionObserver' in window) {
-  const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (entry.target === art) art.classList.toggle('paused', !entry.isIntersecting);
-      else if (!entry.isIntersecting) player.pause();
-    }
+  const art = document.querySelector('.on-air');
+  if ('IntersectionObserver' in window) {
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.target === art) art.classList.toggle('paused', !entry.isIntersecting);
+        else if (!entry.isIntersecting) player.pause();
+      }
+    });
+    observer.observe(art);
+    observer.observe(player);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) player.pause();
   });
-  observer.observe(art);
-  observer.observe(player);
+
+  const apiBase = instanceApi();
+  void publicRelease().catch(() => {});
+  void apiBase.then(windowsForInstance).catch(() => {});
+  if (inviteCode) {
+    void apiBase.then(loadInvite).catch(() => {
+      inviteState = 'unavailable';
+      renderInviteStatus();
+    });
+  }
 }
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) player.pause();
-});
 
 async function getJson(url, options = {}) {
   const response = await fetch(url, {
@@ -201,12 +214,15 @@ async function loadInvite(api) {
   renderPeers(result.peers);
 }
 
-const apiBase = instanceApi();
-void publicRelease().catch(() => {});
-void apiBase.then(windowsForInstance).catch(() => {});
-if (inviteCode) {
-  void apiBase.then(loadInvite).catch(() => {
-    inviteState = 'unavailable';
-    renderInviteStatus();
+startDownloadLanding();
+if (guestPage) {
+  languageButton.hidden = true;
+  document.documentElement.classList.add('guest-route');
+  document.documentElement.lang = 'ru';
+  document.title = 'Гостевой голос · GusVoice';
+  document.querySelector('.top .brand').href = '#voice-guest';
+  document.querySelector('#voice-guest').hidden = false;
+  import('/voice-guest.js').catch(() => {
+    document.querySelector('#guest-status').textContent = 'Не удалось загрузить вход. Обнови страницу и попробуй ещё раз.';
   });
 }

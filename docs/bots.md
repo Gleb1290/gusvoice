@@ -11,9 +11,9 @@ Typical uses: notifications to yourself (disk is full, build failed), a server c
 
 The GusVoice interface is in Russian; interface labels below are given in English with the original in brackets.
 
-**What this version covers (API 4).** Bots work in **direct messages** (a 1:1 conversation "person — bot") with a command
+**What this version covers (API 5).** Bots work in **direct messages** (a 1:1 conversation "person — bot") with a command
 menu on `/` and buttons under messages, **on servers** (channels, Telegram-style privacy, reactions, moderation — see "Bots
-on servers") and **in voice channels** (the bot plays audio — see "Voice"). There are no group conversations or federation for bots.
+on servers") and **in voice channels** (playback and [microphone reception with consent](#receiving-microphone-audio-api-5)). There are no group conversations or federation for bots.
 See [Differences from Telegram](#differences-from-telegram).
 
 ---
@@ -201,8 +201,8 @@ The bot itself (the `getMe` result): a [User](#user) plus the bot's profile and 
 | `description` | string | description (up to 512 characters) |
 | `about` | string | short "about" (up to 120 characters) |
 | `public` | boolean | whether everyone may message the bot |
-| `api_version` | number, optional | server Bot API version: 2 — buttons and commands, 3 — servers, 4 — voice |
-| `features` | array of string, optional | what the server supports: `polling`, `ws`, `webhook`, `keyboards`, `commands`, `client_id`, `servers`, `reactions`, `parse_mode`, `webhook_batch`, `voice`, …; new ones are appended |
+| `api_version` | number, optional | server Bot API version: 2 — buttons and commands, 3 — servers, 4 — voice playback, 5 — microphone reception |
+| `features` | array of string, optional | what the server supports: `polling`, `ws`, `webhook`, `keyboards`, `commands`, `client_id`, `servers`, `reactions`, `parse_mode`, `webhook_batch`, `voice`, `voice_listening`, …; new ones are appended |
 | `dropped_update_count` | number, optional | how many events the journal limit dropped (present if any) |
 
 #### CallbackQuery
@@ -474,6 +474,18 @@ Where and how to connect to voice (`joinVoice`).
 | `server_muted` | boolean | the bot is muted by a moderator |
 | `expires_in` | number | token lifetime in seconds |
 | `audio` | { sample_rate: number, channels: number, bitrate: number } | what to publish: PCM `sample_rate` 48000, `channels` 2, `bitrate` as requested |
+
+#### VoiceListeningResult
+
+Ticket for a separate, subscribe-only LiveKit connection.
+
+| Field | Type | |
+|---|---|---|
+| `url` | string | LiveKit WebSocket URL |
+| `token` | string | ticket for this listening room |
+| `room` | string | listening room identifier to pass when renewing or stopping |
+| `expires_in` | number | ticket lifetime in seconds |
+| `renew_in` | number | seconds to wait before renewing the listening connection |
 
 #### VoiceStateUpdated
 
@@ -873,7 +885,7 @@ Result: `true`.
 
 #### joinVoice
 
-_Since API 4._ Join a voice channel to play audio (see [Voice](#voice-api-4)). The bot never hears people.
+_Since API 4._ Join a voice channel to play audio (see [Voice](#voice-api-4)). Joining alone does not grant access to participants’ microphones.
 
 | Parameter | Type | Limits | |
 |---|---|---|---|
@@ -903,6 +915,32 @@ _Since API 4._ Who is in a voice channel now.
 | **`chat_id`** | string | 1–64 chars | voice channel id |
 
 Result: array of [VoiceChatMember](#voicechatmember).
+
+#### listenVoice
+
+_Since API 5._ Start or renew reception of permitted microphone audio.
+
+| Parameter | Type | Limits | |
+|---|---|---|---|
+| **`chat_id`** | string | 1–64 chars | voice channel ID |
+| `room` | string | pattern `^botlisten_[A-Za-z0-9_-]{43}$` | when renewing, the `room` from the current listening ticket |
+
+Result: [VoiceListeningResult](#voicelisteningresult).
+
+Already be connected to the voice channel. Use the returned ticket in a separate connection to LiveKit. A stale `room` returns `409`. See [Receiving microphone audio](#receiving-microphone-audio-api-5).
+
+#### stopListeningVoice
+
+_Since API 5._ Stop a listening connection. Repeating the request is safe.
+
+| Parameter | Type | Limits | |
+|---|---|---|---|
+| **`chat_id`** | string | 1–64 chars | voice channel ID |
+| `room` | string | pattern `^botlisten_[A-Za-z0-9_-]{43}$` | the `room` of the specific listening connection to stop |
+
+Result: `true`.
+
+With `room`, a stale room leaves the newer connection in place. Without it, stop the current listening connection in this channel.
 
 ### Events
 
@@ -1361,16 +1399,17 @@ connect();
 ## Official SDK
 
 The SDK is optional: everything above works over plain HTTP. With it the code is shorter — polling and WebSocket with
-reconnects, `429` retries, URL delivery with signature verification, buttons and commands are ready. The packages are
-published (MIT license):
+reconnects, `429` retries, URL delivery with signature verification, buttons and commands are ready. The packages use the
+MIT license. The installation links below use local SDK 0.2.0 builds.
 
 | Package | Install | What it does | Sources |
 |---|---|---|---|
-| `@gusvoice/bot` (npm) | `npm i @gusvoice/bot` | TypeScript, no dependencies: all methods, WebSocket or long polling, commands, buttons, URL delivery. Node.js 22+, Bun, Deno; on Node.js 18–21 — polling or the `ws` package | [`packages/bot-sdk`](../packages/bot-sdk) |
-| `@gusvoice/bot-voice` (npm) | `npm i @gusvoice/bot-voice` | Add-on to `@gusvoice/bot` for [voice](#voice-api-4): the bot plays audio in a voice channel (needs `ffmpeg`) | [`packages/bot-voice`](../packages/bot-voice) |
-| `gusvoice-bot` (PyPI) | `pip install gusvoice-bot` | Python 3.9+, standard library only: all methods, long polling, URL delivery with signature check, buttons. No WebSocket, no voice | [`packages/bot-sdk-py`](../packages/bot-sdk-py) |
+| `@gusvoice/bot` (npm) | [Local archives](../packages/bot-sdk/README.md#install) | TypeScript, no dependencies: all methods, WebSocket or long polling, commands, buttons, URL delivery. Node.js 22+, Bun, Deno; on Node.js 18–21 — polling or the `ws` package | [`packages/bot-sdk`](../packages/bot-sdk) |
+| `@gusvoice/bot-voice` (npm) | [Local archives](../packages/bot-voice/README.md#versioning-and-compatibility) | Add-on to `@gusvoice/bot` for [voice](#voice-api-4): the bot plays audio in a voice channel (needs `ffmpeg`) | [`packages/bot-voice`](../packages/bot-voice) |
+| `gusvoice-bot` (PyPI) | [Local wheel](../packages/bot-sdk-py/README.md) | Python 3.9+, standard library only: all methods, long polling, URL delivery with signature check, buttons. Includes HTTP voice methods. No WebSocket or media transport | [`packages/bot-sdk-py`](../packages/bot-sdk-py) |
 
-The first version of all three is `0.1.0`. The address you give the SDK is the instance site: the SDK reads
+SDK `0.2.0` adds the Bot API 5 listening methods. Use matching `0.2.0` builds of both npm packages for reception.
+The address you give the SDK is the instance site: the SDK reads
 `<address>/config.json` and takes the API address from there (`discover: false` / `discover=False` if you pass the API
 address directly). Keep the token in an environment variable.
 
@@ -1437,9 +1476,8 @@ Since `api_version` 3 (`getMe.features` contains `servers`) a bot can live on se
 ## Voice (API 4)
 
 Since `api_version` 4 (`getMe.features` contains `voice`) a bot can **play audio in a voice channel** (music bots, TTS,
-timers). It **never hears people**: the server mints its LiveKit token with `canSubscribe: false`, so not a single human
-track reaches the bot — not even with a modified SDK. A bot publishes only one microphone track: no camera, no screen, no
-data messages, no attributes.
+timers). Joining by itself gives the bot no access to participants’ microphones. A bot can publish a single audio track
+with the microphone source. Its publishing permissions exclude camera, screen sharing, data messages and attributes.
 
 **Enabling.** The instance admin switch "Bots can join voice channels" (`PUT /admin/bots/settings` `{voice}`; no field = on,
 the global bots switch is off by default anyway). Turning it off drops every bot from every room. On the server, the bot's
@@ -1478,6 +1516,56 @@ removal. Come back on a person's `voice_state joined` if you want "radio" behavi
 other instances in our channel hear our bot like any participant. Copyright of what the bot plays is on the bot's and the
 server's owner.
 
+### Bot listening and consent
+
+On instances that support bot listening, three permissions must be in place before a bot can receive your microphone
+audio.
+
+1. The instance superadmin turns on **Microphone access** for that bot in **Admin panel → Bots**. It is off by default.
+2. A server admin selects the allowed voice channels for that bot in **Server settings → Integrations → Bots**.
+3. You select **Yes, allow microphone access** on that bot’s consent card. Your choice applies to that bot across
+   servers until you revoke it.
+
+The consent card tells you that the bot is asking for access to your microphone. You can revoke permission in
+**Settings → Privacy → Microphone access for bots**, from the bot’s right-click menu, or from its mobile menu. Declining or revoking stops GusVoice from sending
+your microphone audio to that bot. Older clients without support for bot listening share no microphone audio with the
+bot, even if you previously selected **Yes**.
+
+For a link guest, the current browser remembers the choice for each bot. The guest confirms that choice to the server
+only within their own active guest session.
+
+Only microphones of people who consent, including consenting guests, are eligible. Camera feeds, screen shares and their
+audio, audio from other bots, and direct messages and calls are outside this access.
+
+A bot that receives audio can record or process it. GusVoice cannot tell you whether it records, control how it uses
+the audio it receives, or remove copies it already made. Revoking permission stops future sharing.
+
+The connection opened by `bot.voice.join()` in the TypeScript SDK handles playback only. The Python SDK has no media
+transport. The Bot API `voice` feature and `voice_state` events describe channel access and presence. They do not indicate
+permission to receive audio.
+
+### Receiving microphone audio (API 5)
+
+Check for `voice_listening` in `getMe.features`. The bot first joins the voice channel with `joinVoice` and connects to
+LiveKit. That connection handles playback. To receive audio, open a second LiveKit connection using the subscription
+ticket from `listenVoice`. The server allows only the sources described in [Bot listening and consent](#bot-listening-and-consent).
+
+The HTTP methods use `Authorization: Bot <token>` and the usual Bot API response envelope.
+
+| Action | HTTP request | JSON body |
+|---|---|---|
+| Open a listening connection | `POST /api/bot/v1/listenVoice` | `{"chat_id":"<voice-channel-id>"}` |
+| Renew that connection after `renew_in` seconds | `POST /api/bot/v1/listenVoice` | `{"chat_id":"<voice-channel-id>","room":"<room from result>"}` |
+| Stop that connection | `POST /api/bot/v1/stopListeningVoice` | `{"chat_id":"<voice-channel-id>","room":"<room from result>"}` |
+
+`listenVoice` returns `{url, token, room, expires_in, renew_in}` in `result`. `expires_in` is the ticket lifetime in
+seconds. Pass the original `room` when renewing or stopping a specific connection. Renewal with a stale room returns
+`409`. Stopping is idempotent and a stale room leaves the newer connection in place. Omitting `room` on stop closes the
+current listening connection for that bot in the channel.
+
+The [TypeScript SDK example](../packages/bot-voice/README.md#receiving-microphone-audio-api-5) uses `bot.voice.listen()`
+to receive PCM frames and handles renewal and cleanup.
+
 ## Differences from Telegram
 
 The idea is the same (`getUpdates`/`setWebhook`, `{ok, result}`, `offset`), so someone who knows Telegram picks it up fast.
@@ -1507,7 +1595,7 @@ The idea is the same (`getUpdates`/`setWebhook`, `{ok, result}`, `offset`), so s
 | Any `callback_data` from a modified client reaches the bot | Only the `callback_data` of a button currently under the message; anything else is rejected by the server |
 | Bots in groups and channels | On servers (channels); no group conversations for bots |
 | Privacy mode in groups | As in Telegram: commands, mentions and replies to the bot; everything — only with "Read all messages" |
-| Voice chats | Present: the bot plays audio (`joinVoice`, `@gusvoice/bot-voice`), never hears people |
+| Voice chats | Playback with `joinVoice` and `@gusvoice/bot-voice`. Microphone access requires [bot listening permissions and consent](#bot-listening-and-consent). |
 | Bots talk to anyone who pressed Start | A new bot is private; the owner turns on "Available to everyone" |
 | A bot may write if the person once started it | A bot writes only into an already open conversation and cannot create one |
 

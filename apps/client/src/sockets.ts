@@ -53,7 +53,7 @@ function currencyNow(): string {
   const s = useStore.getState();
   return (s.bootstrap ? s.economy[s.bootstrap.server.id]?.currencyName : null) ?? 'монет';
 }
-import { config, gatewayWsUrl } from './config';
+import { activeInstanceId, config, gatewayWsUrl } from './config';
 import { resetGatewayLive, setGatewayLive } from './connState';
 import { flashWindow } from './flashWindow';
 import { shouldNotifyCoin } from './coinNotifyRules';
@@ -72,7 +72,7 @@ import {
 } from './notifications';
 import { serverPush2 } from './convSyncRules';
 import { presentNow, watchPresence } from './presenceVisibility';
-import { setBgPresent } from './bgGateways';
+import { deliverOwnerBotListening, setBgPresent } from './bgGateways';
 import { passesThrottle, shouldOsNotify } from './notifyRules';
 import { CONNECT_TIMEOUT_MS, PING_MS, socketStale } from './socketHealth';
 import { playClip, playSound } from './sounds';
@@ -308,6 +308,7 @@ export function connectGateway(): void {
    * заводил лишнее переподключение. Сверка `gateway !== socket` = «это событие уже неактуально».
    */
   const socket = new WebSocket(gatewayWsUrl());
+  let identifiedUserId: string | null = null;
   let receivedCreationUpdate = false;
   function applyServerCreation(userId: string, canCreateServers: boolean) {
     const { user } = useStore.getState();
@@ -395,6 +396,7 @@ export function connectGateway(): void {
        * и восстановление после обрыва, ради которого `want` переживает переподключение.
        */
       case 'ready': {
+        identifiedUserId = msg.userId;
         if (!receivedCreationUpdate && typeof msg.canCreateServers === 'boolean') {
           applyServerCreation(msg.userId, msg.canCreateServers);
         }
@@ -664,6 +666,11 @@ export function connectGateway(): void {
         if (store.user?.id !== msg.userId) return;
         receivedCreationUpdate = true;
         return applyServerCreation(msg.userId, msg.canCreateServers);
+      case 'self.botListening':
+        if (identifiedUserId && store.user?.id === identifiedUserId) {
+          deliverOwnerBotListening(activeInstanceId(), identifiedUserId, msg);
+        }
+        return;
       case 'economy.tipsFull':
         // 🔴 Отбивка по ИЗОБИЛИЮ, а не по запрету: человека сегодня уже засыпали, и он должен об
         // этом узнать — иначе чужие жесты в его сторону просто пропадают, а отказ видит только

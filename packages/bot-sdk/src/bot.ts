@@ -9,7 +9,7 @@
 import { Api, GusVoiceApiError, sleep, type ApiOptions } from './apiClient.js';
 import { Context } from './context.js';
 import { SDK_API_VERSION, type BotUser, type Update, type UpdateType, type VoiceStateUpdated } from './wire.js';
-import type { VoiceAddon, VoiceConnection, VoiceHost, VoiceJoinOptions } from './voiceTypes.js';
+import type { VoiceAddon, VoiceConnection, VoiceHost, VoiceJoinOptions, VoiceListenOptions, VoiceListener } from './voiceTypes.js';
 import { UPDATE_TYPES } from './wire.js';
 import { SIGNATURE_HEADER, verifyWebhookSignature, type VerifyOptions } from './webhook.js';
 
@@ -145,6 +145,10 @@ export class BotVoice {
   private readonly deps: BotVoiceDeps;
   private addon: VoiceAddon | null = null;
   private readonly all = new Set<VoiceConnection>();
+  private readonly receivers = new Map<string, VoiceListener>();
+  private readonly pendingReceivers = new Map<string, Promise<VoiceListener>>();
+  private receiverEpoch = 0;
+  private shuttingDown = false;
   private readonly listeners = new Set<(update: VoiceStateUpdated) => void>();
 
   constructor(deps: BotVoiceDeps) {
@@ -185,6 +189,34 @@ export class BotVoice {
     return vc;
   }
 
+  /** Receive consenting microphones from the isolated LiveKit room. This never publishes audio. */
+  async listen(channelId: string, options: VoiceListenOptions): Promise<VoiceListener> {
+    if (this.shuttingDown) throw new Error('Voice is shutting down');
+    if (this.receivers.has(channelId) || this.pendingReceivers.has(channelId)) {
+      throw new Error('The voice channel already has a listener in this bot');
+    }
+    const epoch = this.receiverEpoch;
+    const opening = (async () => {
+      const addon = await this.load();
+      if (!addon.listenVoice) throw new Error(`${VOICE_ADDON_NAME} does not support voice reception. Update the add-on.`);
+      if (epoch !== this.receiverEpoch) throw new Error('Voice listener closed during startup');
+      const receiver = await addon.listenVoice({ api: this.deps.api }, channelId, options);
+      if (epoch !== this.receiverEpoch) {
+        await receiver.close();
+        throw new Error('Voice listener closed during startup');
+      }
+      this.receivers.set(channelId, receiver);
+      void receiver.closed.then(() => this.receivers.delete(channelId));
+      return receiver;
+    })();
+    this.pendingReceivers.set(channelId, opening);
+    try {
+      return await opening;
+    } finally {
+      this.pendingReceivers.delete(channelId);
+    }
+  }
+
   /** Вызывает `Bot` на каждое `voice_state` до пользовательских обработчиков. */
   handleVoiceState(update: VoiceStateUpdated): void {
     for (const h of [...this.listeners]) {
@@ -198,10 +230,20 @@ export class BotVoice {
 
   /** Выйти из всех каналов и освободить нативную часть (`bot.stop()`). Без звука в этом процессе ничего не делает. */
   async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    ++this.receiverEpoch;
     const list = [...this.all];
     this.all.clear();
-    await Promise.all(list.map((c) => c.leave().catch(() => {})));
-    if (this.addon) await Promise.resolve(this.addon.dispose?.()).catch(() => {});
+    try {
+      await Promise.allSettled([
+        ...list.map((c) => c.leave()),
+        ...Array.from(this.receivers.values(), (c) => c.close()),
+        ...this.pendingReceivers.values(),
+      ]);
+      if (this.addon) await Promise.resolve(this.addon.dispose?.()).catch(() => {});
+    } finally {
+      this.shuttingDown = false;
+    }
   }
 }
 

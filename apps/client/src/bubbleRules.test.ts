@@ -85,6 +85,17 @@ it('видео с размером занимает медиа-пузырь, б�
   assert.equal(bubbleLook(message({attachments:[{...video,contentType:'application/pdf'}]}),400,300),TEXT_BUBBLE);
 });
 
+it('подпись к вертикальному фото или видео может занять больше места, чем сам кадр', () => {
+  for (const contentType of ['image/jpeg', 'video/mp4']) {
+    const frame = { url: '/frame', name: 'frame', contentType, size: 1, width: 1080, height: 1920 };
+    const attachments = [frame];
+    const bare = bubbleLook(message({ attachments }), 400, 320);
+    const captioned = bubbleLook(message({ attachments, content: 'Подпись к вертикальному кадру' }), 400, 320);
+    assert.deepEqual(bare, { kind: 'media', jumbo: 0, mediaWidth: 180 });
+    assert.deepEqual(captioned, { kind: 'media', jumbo: 0, mediaWidth: null });
+  }
+});
+
 it('альбом фото и видео образует общую сетку независимо от порядка',()=>{
   // Различие contentType не должно рвать один медиа-альбом на кадр и файл.
   const photo={url:'/photo',name:'a.png',contentType:'image/png',size:1};const video={...photo,url:'/clip',name:'a.mp4',contentType:'video/mp4'};

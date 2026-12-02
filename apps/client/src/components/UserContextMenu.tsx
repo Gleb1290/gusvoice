@@ -87,12 +87,18 @@ export type PhoneProfileProps = {
   onCall?: () => void;
   onEdit: () => void;
   onMute: () => void;
+  botListeningChoice?: ReactNode;
   /** Меню «⋮» шапки профиля: пункты прежнего «⋯» карточки (контакты, блокировка, громкость, модерация). */
   renderMenu: (pos: MenuPos, close: () => void) => ReactNode;
 };
 let phoneProfile: { isPhone: () => boolean; render: (p: PhoneProfileProps) => ReactNode } | null = null;
 export function providePhoneProfile(v: { isPhone: () => boolean; render: (p: PhoneProfileProps) => ReactNode }): void {
   phoneProfile = v;
+}
+
+let renderBotListening: ((target: UserMenuTarget, menu: boolean) => ReactNode) | undefined;
+export function provideBotListeningProfile(render: NonNullable<typeof renderBotListening>): void {
+  renderBotListening = render;
 }
 
 type View = 'menu' | 'connection' | 'profile' | 'roles' | 'move' | 'ban' | 'nickname' | 'poke' | 'mega-poke';
@@ -450,9 +456,8 @@ function ProfileCard({
           </div>
         )}
 
-        {/* Экономика — только у ЧУЖОГО профиля: свой баланс и так висит чипом в шапке сервера,
-            а «типнуть себе» смысла не имеет (сервер такое и не пропустит). */}
-        {!isSelf && !target.bot && <ProfileEconomy userId={target.userId} name={target.name} />}
+        {!target.bot && <ProfileEconomy userId={target.userId} name={target.name} isSelf={isSelf} />}
+        {target.bot && !isSelf && renderBotListening?.(target, false)}
 
         {joined && (
           <div className="pcard-joined">
@@ -794,6 +799,7 @@ export function UserContextMenu({
       onCall: profileCall,
       onEdit: () => run(() => setSettingsOpen(true)),
       onMute: () => setPushMuted('dm_user', target.userId, !pushMuted).catch(toastError),
+      botListeningChoice: target.bot && !isSelf ? renderBotListening?.(target, false) : undefined,
       renderMenu: (at, close) => <UserContextMenu target={target} pos={at} onClose={close} fromProfile />,
     });
   }
@@ -1154,6 +1160,7 @@ export function UserContextMenu({
           {!fromProfile && !dmBlockText(me?.homeInstance, menuGuestHome, menuFedDm) && (
             <MenuItem icon="mail" label="Написать в ЛС" onClick={() => run(() => openDmWith(target.userId))} />
           )}
+          {target.bot && renderBotListening?.(target, true)}
           {/* Контакты (`contacts1`), как меню профиля Telegram: «Добавить в контакты» или «Изменить» / «Удалить контакт». */}
           {contactsOn && contacts && (() => {
             const person = {

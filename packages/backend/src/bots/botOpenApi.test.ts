@@ -42,7 +42,7 @@ it('R307 генератор дважды даёт одинаковые байт�
   const a = api.buildBotOpenApi(), b = api.buildBotOpenApi();
   assert.equal(JSON.stringify(a), JSON.stringify(b)); assert.equal(JSON.stringify(loadOpenApi().buildBotOpenApi()), JSON.stringify(a));
   assert.equal(a.openapi, '3.1.0'); assert.equal(at(a, 'info').version, `1.${BOT_API_VERSION}.0`);
-  assert.equal(at(a, 'info', 'license').identifier, 'MIT'); assert.equal(a['x-api-version'], 4);
+  assert.equal(at(a, 'info', 'license').identifier, 'MIT'); assert.equal(a['x-api-version'], BOT_API_VERSION);
   assert.deepEqual(a['x-features'], [...BOT_API_FEATURES]); assert.equal(object((a.servers as api.Json[])[0]).url, '/api');
   const names = Object.keys(at(a, 'components', 'schemas')); assert.deepEqual(names, [...names].sort());
 });

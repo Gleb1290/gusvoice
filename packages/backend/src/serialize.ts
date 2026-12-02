@@ -18,6 +18,7 @@ import type {
   Server,
   User,
   UserBrief,
+  VoiceGuestMode,
 } from '@gusvoice/shared';
 import { normalizeNotifyView, previewAllows } from '@gusvoice/shared';
 import { isSuperAdmin } from './auth.js';
@@ -198,6 +199,8 @@ export function serializeChannel(c: {
   sounds?: Record<string, string>;
   voiceBitrate?: number | null;
   forceMuted?: boolean;
+  voiceGuestsEnabled?: boolean;
+  voiceGuestsMode?: VoiceGuestMode;
 }): Channel {
   return {
     id: c.id,
@@ -213,7 +216,9 @@ export function serializeChannel(c: {
     generalUserId: c.generalUserId ?? null,
     sounds: c.sounds ?? {},
     voiceBitrate: c.voiceBitrate ?? null,
-    ...(c.type === 'text' ? { forceMuted: c.forceMuted ?? false } : {}),
+    ...(c.type === 'voice'
+      ? { voiceGuestsEnabled: c.voiceGuestsEnabled ?? false, voiceGuestsMode: c.voiceGuestsMode ?? 'listen' }
+      : { forceMuted: c.forceMuted ?? false }),
   };
 }
 

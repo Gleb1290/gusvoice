@@ -90,7 +90,7 @@ async function fixture(edit?: Edit) {
       },
     },
   };
-  const files = new Set(['coins', 'coinRules', 'streakRules', 'seasons', 'economyDefaults',
+  const files = new Set(['coins', 'coinRules', 'streakRules', 'seasons', 'levelRules', 'economyDefaults',
     'gameMoney', 'gameMoneyRules', 'gameWheel', 'gameWheelRules', 'routes/gameWheel']);
   const modules = new Map<string, any>();
   function load(name: string): any {

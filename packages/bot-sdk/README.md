@@ -48,7 +48,7 @@ await bot.start(); // WebSocket; bot.start({ mode: 'polling' }) for long polling
 - Command menu: `bot.command('status', handler, { description: 'Server state' })` + `await bot.setCommands()` (e.g. in
   `onStart`) publishes commands that have a description.
 
-## Voice (API 4, optional add-on)
+## Voice (optional add-on)
 
 The bot can join a voice channel and play audio. The core package stays dependency-free: sound lives in the optional
 package `@gusvoice/bot-voice` (native `@livekit/rtc-node` + `ffmpeg`). Without it `bot.voice.join()` throws `VoiceAddonMissing`.
@@ -62,7 +62,9 @@ vc.skip(); vc.pause(); vc.resume(); vc.stop(); vc.volume = 0.5; await vc.leave()
 
 - Network methods in the core: `bot.api.joinVoice(chatId, { bitrate? })`, `leaveVoice(chatId?)`, `getVoiceChatMembers(chatId)`;
   event `voice_state` (`chat.type === 'voice'`, `action: 'joined' | 'left'`, `move_to` when a moderator moved the bot).
-- The bot **does not hear people**: the server issues the voice token without the right to listen.
+- This SDK exposes the HTTP voice methods. The `bot.voice.join()` connection in `@gusvoice/bot-voice` handles playback.
+  On Bot API 5 servers with `voice_listening`, `bot.voice.listen()` receives frames from permitted microphones.
+  [Setup and example](../bot-voice/README.md#receiving-microphone-audio-api-5).
 - Being removed from the room (disconnected by a moderator, removed from the server, alone for 5 minutes) is normal: the
   SDK does not reconnect, emits `disconnected({ kicked: true })` and keeps the queue; `vc.rejoin()` goes back.
   A moderator moving the bot is followed automatically (`followMoves`, default on). A network drop is retried 6 times.
@@ -100,7 +102,8 @@ against a newer server; it just does not know the new methods and fields.
 
 | `@gusvoice/bot` | `SDK_API_VERSION` | Server `api_version` it knows | Notes |
 |---|---|---|---|
-| 0.1.x | 4 | 1 – 4 | buttons and commands (2), servers, reactions, `parse_mode`, webhook batches (3), voice (4) |
+| 0.1.x | 4 | 1 – 4 | buttons and commands (2), servers, reactions, `parse_mode`, webhook batches (3), voice playback (4) |
+| 0.2.x | 5 | 1 – 5 | microphone reception (5), using the matching voice add-on |
 
 - `SDK_API_VERSION` is exported. If the server reports a newer `api_version`, `bot.start()` writes **one** line to the log
   ("server speaks Bot API N, this SDK knows M") and carries on — it is a hint to update, not an error.
@@ -121,7 +124,9 @@ The published `.d.ts` files use Node's `Readable` (voice and file uploads), so T
 
 ## Install
 
-`npm i @gusvoice/bot` (voice: also `npm i @gusvoice/bot-voice`). From the repository instead: `cd packages/bot-sdk && corepack pnpm pack` (builds `dist/`) → `npm i ./gusvoice-bot-0.1.0.tgz`.
+For a local 0.2.0 build, run `corepack pnpm pack` in each of `packages/bot-sdk` and `packages/bot-voice`. Install the core
+archive with `npm install ./gusvoice-bot-0.2.0.tgz`. For voice, put both archives in the bot’s directory and install them
+together with `npm install ./gusvoice-bot-0.2.0.tgz ./gusvoice-bot-voice-0.2.0.tgz`.
 
 ## License
 

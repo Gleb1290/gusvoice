@@ -25,6 +25,16 @@ const ecoServer = (): EconomyRecapServerDto => ({ earned: 1000, spent: 200, spen
   circulation: 900, people: 4, topUserId: null, voiceHours: 17, biggestBet: null, biggestWin: null });
 const ecoMe = (): EconomyRecapPersonalDto => ({ earned: 120, spent: 20, tipsIn: 0, gamesNet: null, place: 2,
   voiceMinutes: 0, waitedMinutes: 0, favoritePurchase: null });
+
+it('высшее звание в закрытых итогах получает и четвёртый участник, заработавший ровно порог', () => {
+  const ctx = { currency: 'монет', topSeasonStage: { at: 90_000, title: 'Тот самый Гусь' } };
+  const slide = (earned: number, preview = false) => actual.recapSlides({
+    ...recap('economy'), preview, me: { ...ecoMe(), earned, place: 4 },
+  }, ctx).find(s => s.key === 'season-rank');
+  assert.equal(slide(90_000)?.title, 'Тот самый Гусь');
+  assert.equal(slide(89_999), undefined);
+  assert.equal(slide(90_000, true), undefined);
+});
 const recap = (kind: 'games' | 'economy' = 'games'): RecapDto => ({ kind, periodId: 'm2026-10', name: 'Октябрь',
   from: '2026-09-30T21:00:00Z', to: '2026-10-31T21:00:00Z', frozenAt: new Date(NOW - 1000).toISOString(), preview: false,
   server: kind === 'games' ? gameServer() : ecoServer(), me: kind === 'games' ? gameMe() : ecoMe() });

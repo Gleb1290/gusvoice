@@ -3,6 +3,8 @@ import { db } from './db/index.js';
 import { auditLog } from './db/schema.js';
 import { id } from './util.js';
 
+export const BOT_LISTENING_AUDIT_ACTION = 'bot.listening.update';
+
 export interface AuditOptions {
   targetType?: string;
   targetId?: string;
@@ -24,16 +26,32 @@ export async function writeAudit(
   opts: AuditOptions = {},
 ): Promise<void> {
   try {
-    await db.insert(auditLog).values({
-      id: id(),
-      serverId,
-      actorId,
-      action,
-      targetType: opts.targetType ?? null,
-      targetId: opts.targetId ?? null,
-      data: opts.data ?? {},
-    });
+    await insertAudit(db, serverId, actorId, action, opts);
   } catch (err) {
     console.error('[audit] failed to write entry', action, err);
   }
+}
+
+type AuditWriter = Pick<typeof db, 'insert'>;
+type InstanceAuditAction = typeof BOT_LISTENING_AUDIT_ACTION;
+
+/** Instance settings and their audit entry are written in the same transaction. */
+export async function writeInstanceAudit(
+  tx: AuditWriter, actorId: string, action: InstanceAuditAction, opts: AuditOptions,
+): Promise<void> {
+  await insertAudit(tx, null, actorId, action, opts);
+}
+
+async function insertAudit(
+  writer: AuditWriter, serverId: string | null, actorId: string, action: AuditAction | InstanceAuditAction, opts: AuditOptions,
+): Promise<void> {
+  await writer.insert(auditLog).values({
+    id: id(),
+    serverId,
+    actorId,
+    action,
+    targetType: opts.targetType ?? null,
+    targetId: opts.targetId ?? null,
+    data: opts.data ?? {},
+  });
 }

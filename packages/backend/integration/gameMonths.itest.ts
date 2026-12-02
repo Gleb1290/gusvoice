@@ -63,7 +63,7 @@ async function fixture(edit?: Edit, seed = true) {
       return member ? { serverPermissions: userId === 'owner' ? shared.Permission.MANAGE_ECONOMY : 0n } : null;
     } },
   };
-  const files = new Set(['gameMonths', 'gameTitlesRules', 'gameTitlesData', 'gameMoneyRules', 'coinRules', 'coins', 'streakRules', 'seasons', 'routes/gameBoard']);
+  const files = new Set(['gameMonths', 'gameTitlesRules', 'gameTitlesData', 'gameMoneyRules', 'coinRules', 'coins', 'streakRules', 'seasons', 'levelRules', 'routes/gameBoard']);
   const cache = new Map<string, any>();
   function load<T>(file: string): T {
     if (Object.hasOwn(values, file)) return values[file] as T;

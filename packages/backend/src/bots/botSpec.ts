@@ -7,7 +7,7 @@
  * Тексты (summary/description) здесь НЕ храним — они в файлах текстов RU+EN (`docs/bot-api/text.*.json`).
  *
  * `since` — `api_version` (`botRules.ts` `BOT_API_VERSION`), с которой метод/событие есть на сервере: 1 — ЛС, 2 — кнопки и
- * команды, 3 — серверы и реакции, 4 — голос. Порядок записей = порядок путей в документе (детерминизм).
+ * команды, 3 — серверы и реакции, 4 — голос, 5 — прослушивание с согласием. Порядок записей = порядок путей в документе (детерминизм).
  */
 import { z } from 'zod';
 import type { BotUpdateType } from './botRules.js';
@@ -42,6 +42,7 @@ import {
   setWebhookParams,
   unbanChatMemberParams,
   unpinChatMessageParams,
+  voiceListeningParams,
   wireBot,
   wireCallbackQuery,
   wireChatFullInfo,
@@ -58,11 +59,12 @@ import {
   wireTrue,
   wireUpdate,
   wireVoiceChatMember,
+  wireVoiceListening,
   wireVoiceState,
   wireWebhookInfo,
 } from './botWire.js';
 
-export type BotApiSince = 1 | 2 | 3 | 4;
+export type BotApiSince = 1 | 2 | 3 | 4 | 5;
 /** Группы методов в документе (порядок — порядок тегов). */
 export const BOT_METHOD_TAGS = ['bot', 'updates', 'messages', 'commands', 'servers', 'moderation', 'voice'] as const;
 export type BotMethodTag = (typeof BOT_METHOD_TAGS)[number];
@@ -137,6 +139,8 @@ export const BOT_METHOD_SPECS: readonly BotMethodSpec[] = [
   m('joinVoice', 4, 'voice', joinVoiceParams, wireJoinVoice),
   m('leaveVoice', 4, 'voice', leaveVoiceParams, wireTrue),
   m('getVoiceChatMembers', 4, 'voice', getVoiceChatMembersParams, z.array(wireVoiceChatMember)),
+  m('listenVoice', 5, 'voice', voiceListeningParams, wireVoiceListening),
+  m('stopListeningVoice', 5, 'voice', voiceListeningParams, wireTrue),
 ];
 
 /** События (`Update`), порядок — `BOT_UPDATE_TYPES`. */

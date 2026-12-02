@@ -35,7 +35,7 @@ export interface Track {
   readonly finished: Promise<TrackEndReason>;
 }
 
-/** Участник комнаты (бот видит, кто в канале, но не слышит их звук). */
+/** Данные об участнике голосового канала для SDK воспроизведения. */
 export interface VoiceMember {
   /** id пользователя GusVoice (то же, что `User.id`). */
   readonly id: string;
@@ -126,9 +126,39 @@ export interface VoiceHost {
   log(message: string): void;
 }
 
+export interface VoiceListenFrame {
+  /** Identity of the consenting speaker. Guest identities are session-scoped. */
+  readonly speakerId: string;
+  /** Publication id in the isolated room. Changes if the track is republished. */
+  readonly trackId: string;
+  /** One frame of signed 16-bit mono PCM. */
+  readonly samples: Int16Array;
+  readonly sampleRate: 48000;
+}
+
+export interface VoiceListenOptions {
+  /** Slow handlers skip new frames from the same track while the prior callback is pending. */
+  onFrame(frame: VoiceListenFrame): void | Promise<void>;
+  signal?: AbortSignal;
+}
+
+export type VoiceListenEnd = { reason: 'closed' | 'disconnected' } | { reason: 'error'; error: unknown };
+
+export interface VoiceListener {
+  readonly channelId: string;
+  readonly room: string;
+  readonly closed: Promise<VoiceListenEnd>;
+  close(): Promise<void>;
+}
+
+export interface VoiceListenHost {
+  readonly api: Pick<Api, 'listenVoice' | 'stopListeningVoice'>;
+}
+
 /** Модуль `@gusvoice/bot-voice`, как его видит основной пакет. */
 export interface VoiceAddon {
   joinVoice(host: VoiceHost, channelId: string, options: VoiceJoinOptions): Promise<VoiceConnection>;
+  listenVoice?(host: VoiceListenHost, channelId: string, options: VoiceListenOptions): Promise<VoiceListener>;
   /** Освободить нативные ресурсы (вызывается из `bot.stop()`). */
   dispose?(): Promise<void> | void;
 }

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import {
+  isVoiceAccountIdentity,
   jackpotCentsOf,
   WHEEL_BET_WINDOW_MS,
   WHEEL_SPIN_MS,
@@ -490,7 +491,9 @@ export async function voiceUsersOfServer(serverId: string): Promise<string[]> {
       try {
         const list = JSON.parse(raw) as VoiceParticipant[];
         if (!Array.isArray(list)) continue;
-        for (const p of list) if (typeof p?.userId === 'string') out.add(p.userId);
+        for (const p of list) {
+          if (typeof p?.userId === 'string' && isVoiceAccountIdentity(p.userId)) out.add(p.userId);
+        }
       } catch {
         /* мусор в ключе — этот канал пропускаем */
       }

@@ -683,6 +683,8 @@ export type GatewayServerMessage =
    */
   | { t: 'self.status'; status: PresenceStatus; statusAuto: boolean }
   | { t: 'self.serverCreation'; userId: string; canCreateServers: boolean }
+  /** An instance administrator changed the listening permission for one of this user's bots. */
+  | { t: 'self.botListening'; botId: string; allowed: boolean }
   /**
    * Сервер закрыт для гостей (#139, F3, §5.3.1) — держатель снял федеративный доступ.
    *
@@ -1000,6 +1002,7 @@ const SERVER_MESSAGE_TYPES: Record<GatewayServerMessage['t'], true> = {
   'user.status': true,
   'self.status': true,
   'self.serverCreation': true,
+  'self.botListening': true,
   'server.access_closed': true,
   'server.access_restored': true,
   'federation.links': true,
@@ -1064,6 +1067,16 @@ export function roomForChannel(channelId: string): string {
 }
 export function channelFromRoom(room: string): string | null {
   return room.startsWith(ROOM_PREFIX) ? room.slice(ROOM_PREFIX.length) : null;
+}
+
+/** Service identities of the bot listening relay. Its publisher belongs to the isolated room. */
+export function isBotListeningRelayIdentity(identity: string): boolean {
+  return identity.startsWith('botlisten:') || identity.startsWith('botlisten-relay:');
+}
+
+/** Whether a public voice roster identity can refer to an account in the database. */
+export function isVoiceAccountIdentity(identity: string): boolean {
+  return !identity.startsWith('voiceguest:') && !isBotListeningRelayIdentity(identity);
 }
 
 /**

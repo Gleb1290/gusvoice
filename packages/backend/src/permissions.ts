@@ -176,11 +176,12 @@ export async function lockServerRoleChanges(tx: Pick<typeof db, 'select'>, serve
 export async function getChannelPermissions(
   channelId: string,
   userId: string,
+  query: Pick<typeof db, 'select'> = db,
 ): Promise<{ serverId: string; permissions: bigint } | null> {
-  const [channel] = await db.select().from(channels).where(eq(channels.id, channelId)).limit(1);
+  const [channel] = await query.select().from(channels).where(eq(channels.id, channelId)).limit(1);
   if (!channel) return null;
 
-  const ctx = await getMemberContext(channel.serverId, userId);
+  const ctx = await getMemberContext(channel.serverId, userId, query);
   if (!ctx) return null;
 
   if (ctx.isOwner || isAdmin(ctx.serverPermissions)) {
@@ -189,7 +190,7 @@ export async function getChannelPermissions(
 
   // Layered: CATEGORY overwrites are the inherited base for every channel in the category; the channel's
   // own overwrites then override them (e.g. a channel marked private wins over a category-wide grant).
-  const [catOws, chanOws] = await loadChannelOverwrites(channel);
+  const [catOws, chanOws] = await loadChannelOverwrites(channel, query);
   const permissions = resolveLayered(ctx, userId, catOws, chanOws);
   return { serverId: channel.serverId, permissions };
 }
@@ -208,12 +209,12 @@ export async function inspectChannelAccess(channelId: string, serverId: string, 
   return describeChannelAccess(channel.type, ctx, userId, catOws, chanOws);
 }
 
-function loadChannelOverwrites(channel: { id: string; categoryId: string | null }) {
+function loadChannelOverwrites(channel: { id: string; categoryId: string | null }, query: Pick<typeof db, 'select'> = db) {
   return Promise.all([
     channel.categoryId
-      ? db.select().from(categoryOverwrites).where(eq(categoryOverwrites.categoryId, channel.categoryId))
+      ? query.select().from(categoryOverwrites).where(eq(categoryOverwrites.categoryId, channel.categoryId))
       : Promise.resolve([] as OverwriteRow[]),
-    db.select().from(channelOverwrites).where(eq(channelOverwrites.channelId, channel.id)),
+    query.select().from(channelOverwrites).where(eq(channelOverwrites.channelId, channel.id)),
   ]);
 }
 

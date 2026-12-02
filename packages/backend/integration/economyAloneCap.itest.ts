@@ -222,6 +222,122 @@ async function snapshotScenario(edit?: Edit) {
 }
 
 test('R317 GET отдаёт aloneCap и aloneEarnedToday: пусто=0, тысячные округлены вниз, вчера виртуально сброшено', () => snapshotScenario());
+
+test('сезонное звание использует текущий заработок и историю закрытий этого кошелька', async () => {
+  const f = await fixture();
+  try {
+    await t.db.insert(schema.coinBalances).values({
+      serverId: 'server', userId: 'human', seasonId: SEASON, seasonEarned: 90_000, earnedTotal: 100_000, balance: 12,
+    });
+    await t.db.insert(schema.seasonResults).values([
+      { serverId: 'server', userId: 'human', seasonId: 'spring-2026', earned: 6_000, place: 2,
+        rankTitle: 'Звание закрытого сезона', frozenAt: new Date('2026-06-01') },
+      { serverId: 'server', userId: 'human', seasonId: 'summer-2026', earned: 90_000, place: 21, frozenAt: new Date('2026-09-01') },
+      { serverId: 'server', userId: 'human', seasonId: SEASON, earned: 20_000, place: 1, frozenAt: new Date('2026-10-01') },
+      { serverId: 'fresh', userId: 'human', seasonId: 'm2026-09', earned: 90_000, place: 1 },
+      { serverId: 'server', userId: 'other', seasonId: 'm2026-09', earned: 90_000, place: 1 },
+    ]);
+
+    const url = '/servers/server/economy';
+    const snapshot = await f.app.inject(url);
+    assert.equal(snapshot.statusCode, 200);
+    const { level, seasonRank } = snapshot.json();
+    assert.equal(level.title, 'Хранитель стаи');
+    assert.equal(seasonRank.title, 'Тот самый Гусь');
+    assert.equal(seasonRank.points, 90_000);
+    assert.deepEqual(seasonRank.stages.at(-1), { at: 90_000, title: 'Тот самый Гусь' });
+    assert.equal(Object.hasOwn(seasonRank, 'legacyLevelTitle'), false);
+    assert.deepEqual(seasonRank.history, [
+      { seasonId: 'summer-2026', seasonName: 'Лето 2026', title: 'Тот самый Гусь' },
+      { seasonId: 'spring-2026', seasonName: 'Весна 2026', title: 'Звание закрытого сезона' },
+    ]);
+
+    const leaderboard = await f.app.inject(`${url}/leaderboard`);
+    assert.equal(leaderboard.statusCode, 200);
+    const [leader] = leaderboard.json().people;
+    assert.equal(leader.userId, 'human');
+    assert.equal(leader.seasonalTitle, seasonRank.title);
+    assert.deepEqual(leader.level, level);
+
+    const updated = await f.app.inject({ method: 'PATCH', url: `${url}/me`, payload: { tipsOptOut: true } });
+    assert.equal(updated.statusCode, 200);
+    assert.equal(Object.hasOwn(updated.json(), 'seasonRank'), false);
+
+    await t.db.update(schema.coinBalances).set({ seasonId: 'summer-2026', seasonEarned: 90_000 });
+    const rolled = await f.app.inject(url);
+    assert.equal(rolled.statusCode, 200);
+    assert.deepEqual(rolled.json().seasonRank, { ...seasonRank, points: 0, title: 'Птенец' });
+  } finally { await f.app.close(); }
+});
+
+test('чужая карточка отдаёт только названия званий и скрывается при отказе от участия', async () => {
+  const f = await fixture();
+  try {
+    await t.db.insert(schema.coinBalances).values({
+      serverId: 'server', userId: 'other', seasonId: SEASON, seasonEarned: 90_314, earnedTotal: 100_000,
+    });
+    await t.db.insert(schema.seasonResults).values({
+      serverId: 'server', userId: 'other', seasonId: 'summer-2026', earned: 20_421, place: 30,
+    });
+    const url = '/servers/server/economy/user/other';
+    const response = await f.app.inject(url);
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json().card.seasonRank, {
+      title: 'Тот самый Гусь',
+      history: [{ seasonId: 'summer-2026', seasonName: 'Лето 2026', title: 'Старейшина' }],
+    });
+
+    await t.db.update(schema.coinBalances).set({ optedOut: true });
+    const hidden = await f.app.inject(url);
+    assert.equal(hidden.statusCode, 200);
+    assert.deepEqual(hidden.json(), { card: null });
+  } finally { await f.app.close(); }
+});
+
+test('карточка сохраняет прежнее звание за 33-й уровень по признаку миграции', async () => {
+  const f = await fixture();
+  try {
+    const wallet = { serverId: 'server', userId: 'other', earnedTotal: 43_560, legacyGooseTitle: true };
+    await t.db.insert(schema.coinBalances).values(wallet);
+    const response = await f.app.inject('/servers/server/economy/user/other');
+    assert.equal(response.statusCode, 200);
+    const { card } = response.json();
+    assert.equal(card.level.level, 33);
+    assert.equal(card.level.title, 'Хранитель стаи');
+    assert.deepEqual(card.seasonRank, { title: 'Птенец', history: [], legacyLevelTitle: 'Тот самый Гусь' });
+  } finally { await f.app.close(); }
+});
+
+test('закрытие сезона записывает текст звания из заработка за завершённое окно', async () => {
+  const f = await fixture();
+  try {
+    await t.db.update(schema.serverEconomy).set({ closedSeasonId: 'summer-2026' });
+    await t.db.insert(schema.coinLedger).values({
+      id: 'summer-voice', serverId: 'server', userId: 'human', amount: 90_000, reason: 'voice',
+      createdAt: new Date('2026-08-15T12:00:00Z'),
+    });
+    await t.db.insert(schema.coinLedger).values({
+      id: 'summer-other', serverId: 'server', userId: 'other', amount: 32_000, reason: 'voice',
+      createdAt: new Date('2026-08-15T12:00:00Z'),
+    });
+    const url = '/servers/server/economy';
+    const leaderboard = await f.app.inject(`${url}/leaderboard`);
+    assert.equal(leaderboard.statusCode, 200);
+    const results = await t.db.select().from(schema.seasonResults);
+    const closed = results.find(row => row.userId === 'human')!;
+    assert.equal(results.find(row => row.userId === 'other')?.rankTitle, 'Легенда стаи');
+    assert.equal(closed.earned, 90_000);
+    assert.equal(closed.rankTitle, 'Тот самый Гусь');
+
+    const snapshot = await f.app.inject(url);
+    assert.equal(snapshot.statusCode, 200);
+    assert.equal(snapshot.json().seasonRank.title, 'Птенец');
+    assert.deepEqual(snapshot.json().seasonRank.history, [
+      { seasonId: 'summer-2026', seasonName: 'Лето 2026', title: 'Тот самый Гусь' },
+    ]);
+  } finally { await f.app.close(); }
+});
+
 const SNAPSHOT_LINE = 'aloneEarnedToday: Math.floor(wallet.aloneEarnedMilli / MILLI),';
 const snapshotEdits: [string, Edit][] = [
   ['поле кошелька потеряно', { file: 'routes/economy', from: SNAPSHOT_LINE, to: '' }],

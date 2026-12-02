@@ -65,9 +65,12 @@ it('R307 HEAD сохраняет заголовки GET и не отправля
   const cached = await app.inject({ method: 'HEAD', url: '/api/bot/v1/openapi.json', headers: { 'if-none-match': String(get.headers.etag) } });
   assert.equal(cached.statusCode, 304); assert.equal(cached.body, ''); assert.equal(api.rates.length, 0);
 }));
-it('R307 настоящий getMe сообщает openapi и api_version 4, а openapi.json не входит в методы', () => run(async ({ app, api }) => {
+it('настоящий getMe объявляет v5 и признаки, а OpenAPI остаётся отдельным маршрутом', () => run(async ({ app, api }) => {
   const reply = await app.inject({ url: '/api/bot/v1/getMe', headers: { authorization: `Bot ${api.token}` } });
-  assert.equal(reply.statusCode, 200); assert.equal(reply.json().result.api_version, 4); assert.ok(reply.json().result.features.includes('openapi'));
+  assert.equal(reply.statusCode, 200);
+  assert.equal(reply.json().result.api_version, 5);
+  assert.ok(reply.json().result.features.includes('openapi'));
+  assert.ok(reply.json().result.features.includes('voice_listening'));
   assert.equal(api.api.botMethodNames().includes('openapi.json'), false);
   const unknown = await app.inject({ url: '/api/bot/v1/notAMethod', headers: { authorization: `Bot ${api.token}` } });
   assert.equal(unknown.statusCode, 404); assert.equal(unknown.json().description, 'Not Found: method not found');

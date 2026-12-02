@@ -1,5 +1,5 @@
-import { type Category, type Channel, has, Permission, permsFromString } from '@gusvoice/shared';
-import { type ReactNode, useState } from 'react';
+import { type Category, type Channel, has, Permission, permsFromString, type VoiceGuestMode } from '@gusvoice/shared';
+import { type ReactNode, useEffect, useId, useState } from 'react';
 import { api } from '../api';
 import {
   isCategoryCollapsed,
@@ -14,6 +14,7 @@ import { setHideNoVideo, useHideNoVideo } from '../stageViewPrefs';
 import { resetStageOrder, useHasStageOrder } from '../stageOrderPrefs';
 import { toast, toastError } from '../toast';
 import { confirmAction } from '../confirm';
+import { useDialogChrome } from '../dialogChrome';
 import { CategoryPermissionsEditor } from './CategoryPermissionsEditor';
 import { ChannelSettingsModal } from './ChannelSettingsModal';
 import { ContextMenu, MenuDivider, MenuItem, MenuSection, type MenuPos } from './ContextMenu';
@@ -23,6 +24,12 @@ import { Icon } from './Icon';
 type Target =
   | { kind: 'channel'; channel: Channel; pos: MenuPos }
   | { kind: 'category'; category: Category; pos: MenuPos };
+
+function allowedGuestMode(channel: Channel | undefined, memberMode: VoiceGuestMode | undefined): VoiceGuestMode | null {
+  if (channel?.type !== 'voice' || channel.voiceGuestsEnabled !== true ||
+    (memberMode !== 'listen' && memberMode !== 'speak')) return null;
+  return channel.voiceGuestsMode === 'speak' && memberMode === 'speak' ? 'speak' : 'listen';
+}
 
 function copyLink(url: string) {
   navigator.clipboard
@@ -51,10 +58,11 @@ export function useChannelContextMenu(): {
   menus: ReactNode;
 } {
   const [target, setTarget] = useState<Target | null>(null);
-  const [editChannel, setEditChannel] = useState<{ channel: Channel; tab: 'main' | 'access' } | null>(null);
+  const [editChannel, setEditChannel] = useState<{ channel: Channel; tab: 'main' | 'access' | 'voice-guests' } | null>(null);
   const [createInCat, setCreateInCat] = useState<string | null>(null);
   const [renameCat, setRenameCat] = useState<Category | null>(null);
   const [permCat, setPermCat] = useState<Category | null>(null);
+  const [guestInviteTarget, setGuestInviteTarget] = useState<{ serverId: string; id: string } | null>(null);
 
   const bootstrap = useStore((s) => s.bootstrap);
   const openChannel = useStore((s) => s.openChannel);
@@ -130,8 +138,16 @@ export function useChannelContextMenu(): {
 
   // Capture the narrowed target into a local const so the discriminated-union narrowing flows
   // into the onClick closures below (it would not flow through `target?.kind === ...` alone).
-  const c = target?.kind === 'channel'
-    ? bootstrap?.channels.find((channel) => channel.id === target.channel.id) ?? target.channel
+  const liveChannel = target?.kind === 'channel'
+    ? bootstrap?.channels.find((channel) => channel.id === target.channel.id && channel.serverId === target.channel.serverId)
+    : undefined;
+  const c = liveChannel ?? (target?.kind === 'channel' ? target.channel : null);
+  const guestMode = liveChannel && allowedGuestMode(liveChannel, bootstrap?.voiceGuestInviteModes?.[liveChannel.id]);
+  const inviteChannel = guestInviteTarget && guestInviteTarget.serverId === bootstrap?.server?.id
+    ? bootstrap.channels.find((channel) => channel.id === guestInviteTarget.id)
+    : undefined;
+  const inviteMode = inviteChannel
+    ? allowedGuestMode(inviteChannel, bootstrap?.voiceGuestInviteModes?.[inviteChannel.id])
     : null;
   const cat = target?.kind === 'category' ? target.category : null;
   // Пункт «Сбросить раскладку плиток» — только когда есть что сбрасывать (как прочие пункты по условию).
@@ -211,6 +227,16 @@ export function useChannelContextMenu(): {
           close();
         }}
       />
+      {guestMode && (
+        <MenuItem
+          icon="link"
+          label="Пригласить гостя"
+          onClick={() => {
+            setGuestInviteTarget({ id: c.id, serverId: c.serverId });
+            close();
+          }}
+        />
+      )}
       {canManage && (
         <>
           <MenuDivider />
@@ -230,6 +256,16 @@ export function useChannelContextMenu(): {
               close();
             }}
           />
+          {c.type === 'voice' && c.serverId === bootstrap?.server.id && (
+            <MenuItem
+              icon="link"
+              label="Гостевой доступ"
+              onClick={() => {
+                setEditChannel({ channel: c, tab: 'voice-guests' });
+                close();
+              }}
+            />
+          )}
           <MenuDivider />
           <MenuItem
             icon="trash"
@@ -339,6 +375,14 @@ export function useChannelContextMenu(): {
     <>
       {channelMenu}
       {categoryMenu}
+      {guestInviteTarget && (
+        <VoiceGuestInviteDialog
+          key={guestInviteTarget.id}
+          channelId={guestInviteTarget.id}
+          maxMode={inviteMode}
+          onClose={() => setGuestInviteTarget(null)}
+        />
+      )}
       {editChannel && bootstrap && (
         <ChannelSettingsModal
           channel={editChannel.channel}
@@ -377,6 +421,107 @@ export function useChannelContextMenu(): {
   );
 
   return { openChannelMenu, openCategoryMenu, menus };
+}
+
+function VoiceGuestInviteDialog({ channelId, maxMode, onClose }: {
+  channelId: string;
+  maxMode: VoiceGuestMode | null;
+  onClose: () => void;
+}) {
+  const titleId = useId();
+  const [choice, setChoice] = useState<VoiceGuestMode>('listen');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [fresh, setFresh] = useState<{ url: string; mode: VoiceGuestMode; expiresAt: string } | null>(null);
+  const mode = maxMode === 'speak' ? choice : 'listen';
+  const link = maxMode && (fresh?.mode === 'listen' || maxMode === 'speak') ? fresh : null;
+  const close = () => { if (!busy) onClose(); };
+  const dialog = useDialogChrome<HTMLFormElement>(close);
+
+  useEffect(() => {
+    if (fresh && !link) setFresh(null);
+    if (maxMode !== 'speak') setChoice('listen');
+  }, [fresh, link, maxMode]);
+
+  async function create(e: React.FormEvent) {
+    e.preventDefault();
+    if (!maxMode || busy || link) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { url, expiresAt } = await api.createVoiceGuestInvite(channelId, mode);
+      setFresh({ url, mode, expiresAt });
+    } catch (err) {
+      const status = (err as { status?: number })?.status;
+      setError(status === 403 || status === 404 ? 'Гостевое приглашение больше недоступно для этого канала.'
+        : status === 409 ? 'Настройки канала изменились или исчерпан лимит приглашений.'
+          : status === 503 ? 'Гостевой голос временно недоступен.'
+            : 'Не удалось создать гостевую ссылку. Попробуйте ещё раз.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy() {
+    if (!link) return;
+    if (Date.parse(link.expiresAt) <= Date.now()) {
+      setFresh(null);
+      setError('Срок ссылки истёк. Создайте новую.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(link.url);
+      setError('');
+      toast('success', 'Гостевая ссылка скопирована');
+    } catch {
+      setError('Не удалось скопировать. Выделите ссылку и скопируйте её вручную.');
+    }
+  }
+
+  return (
+    <div className="modal-overlay" onClick={close}>
+      <form
+        className="modal"
+        ref={dialog}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-busy={busy}
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={create}
+      >
+        <div className="admin-head"><h2 id={titleId}>Пригласить гостя</h2></div>
+        {!maxMode ? (
+          <p role="status">Гостевые приглашения сейчас недоступны для этого канала.</p>
+        ) : link ? (
+          <label className="field">
+            Гостевая ссылка
+            <input type="url" value={link.url} readOnly onFocus={(e) => e.target.select()} />
+          </label>
+        ) : (
+          <label className="field">
+            Доступ гостя
+            <select disabled={busy} value={mode} onChange={(e) => setChoice(e.target.value === 'speak' ? 'speak' : 'listen')}>
+              <option value="listen">Только слушать</option>
+              {maxMode === 'speak' && <option value="speak">Слушать и говорить</option>}
+            </select>
+          </label>
+        )}
+        {error && <div className="error" role="alert">{error}</div>}
+        <div className="modal-actions">
+          <button type="button" className="link" onClick={close} disabled={busy}>
+            {link || !maxMode ? 'Закрыть' : 'Отмена'}
+          </button>
+          {link ? (
+            <button type="button" onClick={() => void copy()}>Копировать ссылку</button>
+          ) : maxMode && (
+            <button type="submit" disabled={busy}>{busy ? 'Создаём…' : 'Создать ссылку'}</button>
+          )}
+        </div>
+      </form>
+    </div>
+  );
 }
 
 function CategoryRenameModal({ category, onClose }: { category: Category; onClose: () => void }) {

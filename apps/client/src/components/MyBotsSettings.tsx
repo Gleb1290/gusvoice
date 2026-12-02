@@ -26,6 +26,7 @@ import { confirmAction } from '../confirm';
 import { openLink } from '../linkGuard';
 import { useDialogChrome } from '../dialogChrome';
 import { useStore } from '../store';
+import { OwnerBotListeningStatus } from '../ownerBotListening';
 import { toast, toastError } from '../toast';
 import { Avatar } from './Avatar';
 import { Icon } from './Icon';
@@ -442,6 +443,7 @@ function BotEditor({
           {st.text}
         </div>
       )}
+      {useStore.getState().user && <OwnerBotListeningStatus botId={bot.id} />}
 
       <label className="field">
         Имя

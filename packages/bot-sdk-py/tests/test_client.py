@@ -28,6 +28,22 @@ def retry_contract(module):
 
 
 class ClientTests(unittest.TestCase):
+    def test_билет_голоса_продлевается_и_отзывается_в_той_же_комнате(self):
+        room = "botlisten_" + "a" * 43
+        ticket = {"url": "wss://rtc.invalid", "token": "synthetic", "room": room, "expires_in": 30, "renew_in": 15}
+        client, opener, _ = client_for(success(ticket), success(ticket), success(True))
+        self.assertEqual(client.listen_voice("channel"), ticket)
+        self.assertEqual(client.listen_voice("channel", room=room), ticket)
+        self.assertIs(client.stop_listening_voice("channel", room=room), True)
+        self.assertEqual(
+            [(req.full_url.rsplit("/", 1)[-1], json.loads(req.data)) for req, _ in opener.requests],
+            [
+                ("listenVoice", {"chat_id": "channel"}),
+                ("listenVoice", {"chat_id": "channel", "room": room}),
+                ("stopListeningVoice", {"chat_id": "channel", "room": room}),
+            ],
+        )
+
     def test_json_сохраняет_utf8_false_и_клавиатуру_но_не_отправляет_none(self):
         reply = {"message_id": "m1"}
         client, opener, pauses = client_for(success(reply))

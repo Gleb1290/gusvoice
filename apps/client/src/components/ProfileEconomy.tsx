@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { isMockEconomy, mockUserCard } from '../benchMock';
 import coinDefaultIcon from '../assets/guscoin.svg';
-import { gamesView, type UserEconomyCard } from '../economy';
+import { economyNumber, gamesView, type UserEconomyCard } from '../economy';
 import { ensureEconomy } from '../economyClient';
 import { ensureGameTitles } from '../gameBoardClient';
 import { useStore } from '../store';
@@ -10,24 +10,16 @@ import { toast, toastError } from '../toast';
 import { titlesOf } from './GameBoard';
 import { GameTitleChip } from './GameTitleChip';
 
-/**
- * Экономический блок в карточке ЧУЖОГО профиля: уровень, баланс и кнопка «типнуть».
- *
- * 🔴 **Одним компонентом на обе поверхности** — меню на десктопе и нижняя шторка на мобиле. Ровно
- * та же причина, что у короны: две копии разойдутся, и где-то останется кнопка без проверки или
- * баланс без уровня.
- *
- * ⚠️ Ничего не показывает, если карточки нет. `null` приходит И когда экономика выключена, И когда
- * человек в ней не участвует — намеренно неразличимо, чтобы его выключатель не стал поводом для
- * подколок (та же логика, что у безликих текстов отказа в переводе).
- */
+/** Общий экономический блок для карточек профиля. Чужие данные определяет ответ API. */
 export function ProfileEconomy({
   userId,
   name,
+  isSelf = false,
   onDone,
 }: {
   userId: string;
   name: string;
+  isSelf?: boolean;
   /** Дать хозяину карточки закрыться после удачного жеста; необязательно. */
   onDone?: () => void;
 }) {
@@ -44,14 +36,14 @@ export function ProfileEconomy({
   const together = useStore(
     (s) => !!myChannel && !!s.presence[myChannel]?.some((p) => p.userId === userId),
   );
-  const [card, setCard] = useState<UserEconomyCard | null | undefined>(undefined);
+  const [loaded, setLoaded] = useState<{ serverId: string; userId: string; card: UserEconomyCard | null }>();
   const [busy, setBusy] = useState(false);
   /**
    * Звания прошлого месяца (этап 6) — чипами под уровнем, как корона у ника: одно место, не у каждого сообщения. Берём из
    * общего списка званий сервера (`games/titles`, кэш на 10 мин), отдельного поля в карточке нет; отказавшийся от игр в
    * носителях не значится — и тут пусто.
    */
-  const gamesOn = !!economy && !!gamesView(economy);
+  const gamesOn = !!economy && (!isSelf || !!economy.seasonRank) && !!gamesView(economy);
   const titleDto = useStore((s) => (serverId ? s.gameTitles[serverId] : undefined));
   useEffect(() => {
     if (gamesOn && serverId) ensureGameTitles(serverId);
@@ -59,19 +51,19 @@ export function ProfileEconomy({
   const titles = gamesOn ? titlesOf(titleDto, userId) : [];
 
   useEffect(() => {
-    if (!serverId || !economy?.enabled) return;
+    if (isSelf || !serverId || !economy?.enabled) return;
     let alive = true;
     api
       .userEconomy(serverId, userId)
-      .then((r) => alive && setCard(r.card))
+      .then((r) => alive && setLoaded({ serverId, userId, card: r.card }))
       // Молчим: карточка профиля не должна ругаться из-за украшения. Нет данных — нет блока.
       // ⚠️ На стенде подставляем макет: настоящий запрос при выключенной экономике честно вернёт
       // «нечего показывать», и блок было бы не проверить.
-      .catch(() => alive && setCard(isMockEconomy() ? mockUserCard() : null));
+      .catch(() => alive && setLoaded({ serverId, userId, card: isMockEconomy() ? mockUserCard() : null }));
     return () => {
       alive = false;
     };
-  }, [serverId, userId, economy?.enabled]);
+  }, [isSelf, serverId, userId, economy?.enabled]);
 
   async function tip() {
     if (!serverId || !myChannel) return;
@@ -91,21 +83,45 @@ export function ProfileEconomy({
     }
   }
 
-  if (!economy?.enabled || !card) return null;
+  if (!economy?.enabled) return null;
+
+  const card: UserEconomyCard | null | undefined = isSelf
+    ? economy.seasonRank && { balance: economy.wallet.balance, level: economy.level, seasonRank: economy.seasonRank }
+    : loaded?.serverId === serverId && loaded?.userId === userId ? loaded.card : null;
+  if (!card) return null;
+
+  const rank = card.seasonRank;
 
   return (
     <div className="pe">
       <div className="pe-row">
-        <span className="pe-level" title={`Уровень ${card.level.level}`}>
-          <span className="pe-level-num">{card.level.level}</span>
+        <span className="pe-level" title={`Постоянный уровень ${economyNumber.format(card.level.level)}`}>
+          <span className="pe-level-num">{economyNumber.format(card.level.level)}</span>
           {card.level.title}
         </span>
         <span className="pe-balance">
           {/* Иконка валюты сервера, с откатом на нашу монетку — как в чипе шапки. */}
           <img className="pe-coin" src={economy.iconUrl || coinDefaultIcon} alt="" />
-          {card.balance}
+          {economyNumber.format(card.balance)}
         </span>
       </div>
+      {rank && (
+        <div className="pe-season">
+          <div className="level-hint">Звание сезона</div>
+          <strong>{rank.title}</strong>
+          {rank.legacyLevelTitle && <div className="level-hint">«{rank.legacyLevelTitle}» · за 33-й уровень</div>}
+          {rank.history.length > 0 && (
+            <details className="level-details">
+              <summary>История званий</summary>
+              <ul className="level-history">
+                {rank.history.map((entry) => (
+                  <li key={entry.seasonId}><span>{entry.seasonName}</span><strong>{entry.title}</strong></li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      )}
       {titles.length > 0 && (
         <div className="pe-titles">
           {titles.slice(0, 3).map((t) => (
@@ -113,21 +129,18 @@ export function ProfileEconomy({
           ))}
         </div>
       )}
-      {/*
-        🔴 Кнопка не прячется, когда типнуть нельзя, — становится серой с причиной. Исчезнувшая
-        кнопка читается как поломка, а серая объясняет правило: тип живёт в голосовом канале, это и
-        есть жест «за хорошую шутку», а не перевод денег через весь сервер.
-      */}
-      <button
-        type="button"
-        className="pe-tip"
-        disabled={!together || busy}
-        title={together ? `Типнуть · ${name}` : 'Типнуть можно тому, кто сидит с тобой в голосовом канале'}
-        onClick={() => void tip()}
-      >
-        <img className="pe-coin" src={economy.iconUrl || coinDefaultIcon} alt="" />
-        Типнуть
-      </button>
+      {!isSelf && (
+        <button
+          type="button"
+          className="pe-tip"
+          disabled={!together || busy}
+          title={together ? `Типнуть · ${name}` : 'Типнуть можно тому, кто сидит с тобой в голосовом канале'}
+          onClick={() => void tip()}
+        >
+          <img className="pe-coin" src={economy.iconUrl || coinDefaultIcon} alt="" />
+          Типнуть
+        </button>
+      )}
     </div>
   );
 }

@@ -89,12 +89,15 @@ import { economyRoutes } from './routes/economy.js';
 import { gameWheelRoutes } from './routes/gameWheel.js';
 import { diagRoutes } from './routes/diag.js';
 import { inviteRoutes } from './routes/invites.js';
+import { voiceGuestRoutes } from './routes/voiceGuests.js';
+import { voiceGuestMediaRoutes } from './voiceGuestMedia.js';
 import { linkPreviewRoutes } from './routes/linkPreview.js';
 import { mapsStaticRoutes } from './routes/mapsStatic.js';
 import { mapsTilesRoutes } from './routes/mapsTiles.js';
 import { messageRoutes } from './routes/messages.js';
 import { webhookRoutes } from './routes/webhooks.js';
 import { botRoutes } from './routes/bots.js';
+import { botListeningRoutes } from './routes/botListening.js';
 import { botApiRoutes } from './routes/botApi.js';
 import { botDocsRoutes } from './bots/botDocs.js';
 import { botOpenApiRoutes } from './bots/botOpenApiRoute.js';
@@ -143,7 +146,7 @@ app.setNotFoundHandler((_req, reply) => reply.code(404).send({ statusCode: 404, 
 // exposedHeaders обязателен: клиент живёт на voice.*, API на api.*, и кросс-доменный ответ отдаёт
 // скрипту только «безопасные» заголовки. Без этой строки продление сессии (x-refresh-token) тихо
 // не работает, а выглядит как прежний баг «выкидывает раз в неделю».
-await app.register(cors, { origin: corsOriginCheck, exposedHeaders: ['x-refresh-token'] });
+await app.register(cors, { origin: corsOriginCheck, exposedHeaders: ['x-refresh-token', 'Retry-After'] });
 // Тот же входной предел, что у /gateway, до сборки сообщения в ws (в том числе из фрагментов).
 await app.register(websocket, { options: { maxPayload: 16 * 1024 } });
 await app.register(multipart, { limits: { fileSize: 25 * 1024 * 1024, files: 1 } });
@@ -198,6 +201,7 @@ await app.register(
     await api.register(webhookRoutes);
     // Боты (#229): «Мои боты» + админка и Bot API v1 (`/api/bot/v1/*`, свой вход `Authorization: Bot …`; фон — по `onListen`).
     await api.register(botRoutes);
+    await api.register(botListeningRoutes);
     await api.register(botApiRoutes);
     // Справка для нейронки `GET /api/bot/v1/llms.txt` без токена (`bots/botDocs.ts`, план §6).
     await api.register(botDocsRoutes);
@@ -222,6 +226,8 @@ await app.register(
     await api.register(roleRoutes);
     await api.register(voiceRoutes);
     await api.register(inviteRoutes);
+    await api.register(voiceGuestRoutes);
+    await api.register(voiceGuestMediaRoutes);
     await api.register(adminRoutes);
     await api.register(adminSoundboardRoutes);
     await api.register(adminStorageRoutes);

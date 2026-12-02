@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { DEFAULT_GAME_TITLE_NAMES, GAME_TITLE_ABOUT, GAME_TITLE_KEYS, GAME_TITLE_UNIT, greedyHide } from '@gusvoice/shared';
-import type { EconomyView, Leaderboard, UserEconomyCard } from './economy';
+import { seasonStageAt, type EconomyView, type Leaderboard, type LevelStage, type UserEconomyCard } from './economy';
 
 /**
  * Отладочный тумблер «макет чипа» из стенда эффектов (#120).
@@ -91,8 +91,27 @@ export function isMockEconomy(): boolean {
  * перепутанные местами «мой» и «чужой» источники прошли бы проверку незамеченными.
  */
 export function mockUserCard(): UserEconomyCard {
-  return { balance: 412, level: { level: 6, title: 'Свой в стае', points: 3240, nextAt: 4410, progress: 0.61 } };
+  return {
+    balance: 412,
+    level: { level: 33, title: 'Хранитель стаи', points: 45_640, nextAt: 46_240, progress: 0.72 },
+    seasonRank: {
+      title: 'Матёрый гусь',
+      history: [{ seasonId: 'spring-2026', seasonName: 'Весна 2026', title: 'Легенда стаи' }],
+      legacyLevelTitle: 'Тот самый Гусь',
+    },
+  };
 }
+
+const MOCK_SEASON_STAGES: LevelStage[] = [
+  { title: 'Птенец', at: 0 },
+  { title: 'Гусёнок', at: 1_000 },
+  { title: 'Свой в стае', at: 3_000 },
+  { title: 'Матёрый гусь', at: 10_000 },
+  { title: 'Вожак', at: 20_000 },
+  { title: 'Старейшина', at: 40_000 },
+  { title: 'Легенда стаи', at: 65_000 },
+  { title: 'Тот самый Гусь', at: 90_000 },
+];
 
 /**
  * Синтетический снимок экономики.
@@ -146,23 +165,19 @@ export function mockEconomyView(currencyName = 'ГусКоины', crownUserId?:
     gamesDailyLossMax: 3000,
     // Баланс подобран так, чтобы в макете жили ОБЕ ветки витрины: щипка и саундборда хватает,
     // на аватар — заведомо нет. Иначе состояние «не хватает» не отрисовывается вовсе.
-    wallet: { balance: 620, earnedTotal: 3480, seasonEarned: 1730, optedOut: false, tipsOptOut: false, aloneEarnedToday: 30,
+    wallet: { balance: 620, earnedTotal: 3480, seasonEarned: 1960, optedOut: false, tipsOptOut: false, aloneEarnedToday: 30,
       // Предел ниже потолка и отложенное повышение — видны обе строки подсказки.
       games: { optOut: false, lossLimit: 1000, lossLimitRaise: { value: 2000, from: '2026-07-02T21:00:00.000Z' }, lossToday: 240, effectiveLimit: 1000 } },
     season: { id: 'summer-2026', name: 'Лето 2026' },
     // Середина ступени: видно и полоску прогресса, и звание, и оба числа рядом.
-    level: { level: 9, title: 'Свой в стае', points: 3076, nextAt: 3600, progress: 0.42 },
-    // Та же лестница, что отдаёт сервер (`levelStages`): три ступени пройдены, «Матёрый гусь» — следующая.
-    levelStages: [
-      { title: 'Птенец', at: 0 },
-      { title: 'Гусёнок', at: 360 },
-      { title: 'Свой в стае', at: 1440 },
-      { title: 'Матёрый гусь', at: 4000 },
-      { title: 'Вожак', at: 9000 },
-      { title: 'Старейшина', at: 16_000 },
-      { title: 'Легенда стаи', at: 27_040 },
-      { title: 'Тот самый Гусь', at: 43_560 },
-    ],
+    level: { level: 9, title: 'Свой в стае', points: 3480, nextAt: 3600, progress: 0.87 },
+    levelStages: [],
+    seasonRank: {
+      title: 'Гусёнок',
+      points: 1960,
+      stages: MOCK_SEASON_STAGES,
+      history: [{ seasonId: 'spring-2026', seasonName: 'Весна 2026', title: 'Свой в стае' }],
+    },
     // Серия: четвёртый день подряд, сегодня уже засчитан — видно и залитые точки, и «сегодня +N».
     streak: { enabled: true, today: '2026-09-03', days: 4, todayCounted: true, todayReward: 12, nextReward: 15, bonus: 3, maxDays: 7 },
     /**
@@ -235,6 +250,7 @@ export function mockLeaderboard(meId: string, meName: string): Leaderboard {
     displayName,
     avatarUrl: null,
     earned,
+    seasonalTitle: MOCK_SEASON_STAGES[seasonStageAt(earned, MOCK_SEASON_STAGES)].title,
     level: { level, title, points: level * level * 90 + 40, nextAt: (level + 1) * (level + 1) * 90, progress: 0.35 },
   });
   return {

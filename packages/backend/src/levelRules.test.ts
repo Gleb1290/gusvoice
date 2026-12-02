@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { LEVEL_TITLES, levelFor, levelOf, levelStages, pointsForLevel, titleFor } from './levelRules.js';
+import { LEVEL_TITLES, SEASON_RANK_STAGES, levelFor, levelOf, levelStages, pointsForLevel, seasonTitleFor, titleFor } from './levelRules.js';
 
 /**
  * Уровни считаются от ЗАРАБОТАННЫХ МОНЕТ, одной шкалой без коэффициентов (решение 03.09).
@@ -85,6 +85,33 @@ describe('titleFor', () => {
   it('выше последнего порога звание не сбрасывается', () => {
     const last = LEVEL_TITLES[LEVEL_TITLES.length - 1];
     assert.equal(titleFor(last.from + 50), last.title);
+  });
+
+  it('за 43 560 монет сохраняется 33-й уровень со званием «Хранитель стаи»', () => {
+    assert.equal(levelFor(43_559).level, 32);
+    assert.equal(levelFor(43_560).level, 33);
+    assert.equal(levelFor(43_560).title, 'Хранитель стаи');
+  });
+});
+
+describe('seasonTitleFor', () => {
+  it('показывает все сезонные ступени и выдаёт звание ровно на пороге', () => {
+    const stages = [
+      { at: 0, title: 'Птенец' },
+      { at: 1_000, title: 'Гусёнок' },
+      { at: 3_000, title: 'Свой в стае' },
+      { at: 10_000, title: 'Матёрый гусь' },
+      { at: 20_000, title: 'Вожак' },
+      { at: 40_000, title: 'Старейшина' },
+      { at: 65_000, title: 'Легенда стаи' },
+      { at: 90_000, title: 'Тот самый Гусь' },
+    ];
+    assert.deepEqual(SEASON_RANK_STAGES, stages);
+    for (const [i, stage] of stages.entries()) {
+      assert.equal(seasonTitleFor(stage.at), stage.title);
+      if (i > 0) assert.equal(seasonTitleFor(stage.at - 1), stages[i - 1].title);
+    }
+    assert.equal(seasonTitleFor(90_001), 'Тот самый Гусь');
   });
 });
 

@@ -7,7 +7,8 @@
  * `botChannel.ts`, `webhookDelivery.ts` — через `import()`), поэтому LiveKit-клиент поднимается только там, где боты нужны.
  *
  * Правила:
- * - личность в LiveKit — обычный id пользователя бота; бот людей НЕ слышит (`canSubscribe: false`, `livekit.ts`);
+ * - личность в LiveKit — id пользователя бота. В основном канале `canSubscribe: false`.
+ *   Приём согласованных микрофонов выполняется в изолированной комнате по `listenVoice`;
  * - на сервере у бота один голосовой канал: вход в другой канал того же сервера — переход (старая комната закрывается);
  * - кто где сидит — по срезу presence (`presence:ch:*`, тот же источник, что видит клиент) плюс отметки «заходит» (вебхук
  *   LiveKit до presence доходит с задержкой): `bot:vc:pend:ch:<канал>` / `bot:vc:pend:bot:<бот>` — множества с оценкой
@@ -15,7 +16,7 @@
  * - бот один в канале (людей нет) дольше `BOT_VOICE_ALONE_S` — выкидывается (решение владельца 27.10). Начало одиночества —
  *   `bot:vc:alone:<канал>` (unix с), ставит подписка presence (`botVoiceEvents.ts`) и обход (если подписка пропустила).
  */
-import { has, Permission, roomForChannel, type VoiceParticipant } from '@gusvoice/shared';
+import { has, isVoiceAccountIdentity, Permission, roomForChannel, type VoiceParticipant } from '@gusvoice/shared';
 import { eq, inArray } from 'drizzle-orm';
 import { rateHit } from '../authGuard.js';
 import { db } from '../db/index.js';
@@ -35,6 +36,7 @@ import {
   type BotVoiceInput,
   botAloneExpired,
   botAloneSince,
+  botListeningStamp,
   botVoiceDecision,
   botVoiceEnabled,
   unixSeconds,
@@ -63,7 +65,8 @@ function parseRoster(raw: unknown): VoiceParticipant[] {
   if (typeof raw !== 'string') return [];
   try {
     const list = JSON.parse(raw) as unknown;
-    return Array.isArray(list) ? (list as VoiceParticipant[]).filter((p) => p && typeof p.userId === 'string') : [];
+    return Array.isArray(list) ? (list as VoiceParticipant[]).filter((p) =>
+      p && typeof p.userId === 'string' && isVoiceAccountIdentity(p.userId)) : [];
   } catch {
     return [];
   }
@@ -193,7 +196,7 @@ export async function voiceJoin(ctx: BotVoiceCtx, p: Params) {
     permissions: perms,
     avatarUrl: ctx.user.avatarUrl,
     serverMuted,
-  });
+  }, botListeningStamp(ctx.bot.tokenHash, room, botId));
   return {
     url: env.livekit.urlExternal,
     token,

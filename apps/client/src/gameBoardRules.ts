@@ -138,7 +138,7 @@ export function recapAutoQueue(
 // ——— «Итоги»: слайды ————————————————————————————————————————————————————————————————————————————————————————
 
 /** Сцена слайда: по ней `RecapScene` берёт картинку `assets/recap/<art>.png` (Codex) или рисует заглушку формами. */
-export type RecapArt = 'cover' | 'number' | 'wheel' | 'duels' | 'predictions' | 'voice' | 'titles' | 'podium' | 'burned' | 'final';
+export type RecapArt = 'cover' | 'number' | 'wheel' | 'duels' | 'predictions' | 'voice' | 'titles' | 'podium' | 'burned' | 'final' | 'season-rank';
 
 export interface RecapStat {
   label: string;
@@ -171,6 +171,7 @@ export interface RecapSlide {
 
 export interface RecapSlideCtx {
   currency: string;
+  topSeasonStage?: { title: string; at: number };
 }
 
 function placeNote(place: number | null, people: number): string | undefined {
@@ -330,6 +331,16 @@ function economySlides(recap: RecapDto, server: EconomyRecapServerDto, me: Econo
       bigNote: placeNote(me.place, server.people),
       text: me.place === 1 ? 'Корона уже примеряется к твоей голове.' : 'Каждая монета — это минута с друзьями. Неплохо посидели.',
     });
+    if (!recap.preview && ctx.topSeasonStage && me.earned >= ctx.topSeasonStage.at) {
+      slides.push({
+        key: 'season-rank',
+        art: 'season-rank',
+        title: ctx.topSeasonStage.title,
+        big: coins(me.earned, c),
+        bigNote: recap.name,
+        text: 'Ты достиг высшего звания сезона. Оно сохранено в истории твоего профиля.',
+      });
+    }
     if (me.voiceMinutes > 0) {
       slides.push({
         key: 'voice',

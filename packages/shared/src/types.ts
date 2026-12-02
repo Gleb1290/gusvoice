@@ -8,6 +8,7 @@ import type { ConvCallService } from './calls';
 import type { ConvMediaMark } from './convMedia';
 
 export type ChannelType = 'text' | 'voice';
+export type VoiceGuestMode = 'listen' | 'speak';
 
 /**
  * User-chosen presence state (orthogonal to connection-based online/offline):
@@ -377,6 +378,9 @@ export interface Channel {
   voiceBitrate: number | null;
   /** Принудительное отключение уведомлений текстового канала. Если поля нет, политика выключена. */
   forceMuted?: boolean;
+  /** Политика гостевого входа голосового канала. У старого сервера поля отсутствуют. */
+  voiceGuestsEnabled?: boolean;
+  voiceGuestsMode?: VoiceGuestMode;
   /**
    * Могу ли Я писать в этот канал (с переопределениями канала). Есть ТОЛЬКО в ответе `GET /servers/:id` (bootstrap) —
    * в рассылках о канале (`channel.*`) его нет; нет поля (старый сервер) — клиент судит по правам сервера.
@@ -2033,11 +2037,22 @@ export interface BackupCodesResponse {
   user?: User;
 }
 
+/** Opt-in for a client which can show and confirm individual bot listening choices. */
+export const BOT_LISTENING_VERSION = 1;
+
+export interface BotListeningChoice {
+  id: string;
+  name: string;
+  allowed: boolean | null;
+}
+
 /** Returned by POST /channels/:id/voice/token — everything the client needs to join. */
 export interface VoiceTokenResponse {
   url: string; // external LiveKit wss:// URL
   token: string; // LiveKit access JWT
   room: string; // room name = channel_<channelId>
+  /** Private proof for this join, returned only to clients requesting botListening: 1. */
+  botListeningProof?: string;
   /** Разовый перенос. Имя нужно для экрана голосовой сессии, даже если канал скрыт в списке. */
   temporary?: true;
   channelName?: string;
@@ -2138,6 +2153,8 @@ export interface ServerBootstrap {
   member: Member;
   /** Effective permission bitfield (decimal string) of the requesting member. */
   permissions: string;
+  /** Верхняя граница по правам смотрящего с учётом переопределений. Политика канала применяется отдельно. */
+  voiceGuestInviteModes?: Record<string, VoiceGuestMode>;
   /** Custom per-server sound URLs, keyed by SoundEvent. Absent key = synthesized default. */
   sounds: Record<string, string>;
   /**

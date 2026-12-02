@@ -341,7 +341,10 @@ export async function botRoutes(app: FastifyInstance): Promise<void> {
       const { disabled } = z.object({ disabled: z.boolean() }).parse(req.body);
       const [row] = await db.select({ bot: bots, user: users }).from(bots).innerJoin(users, eq(users.id, bots.userId)).where(eq(bots.userId, id)).limit(1);
       if (!row || row.user.deletedAt) return reply.code(404).send({ error: 'not found' });
-      await db.update(bots).set({ disabledAt: disabled ? (row.bot.disabledAt ?? new Date()) : null }).where(eq(bots.userId, id));
+      await db.update(bots).set({
+        disabledAt: disabled ? (row.bot.disabledAt ?? new Date()) : null,
+        ...(disabled ? { listeningGeneration: randomUUID() } : {}),
+      }).where(eq(bots.userId, id));
       if (disabled) {
         closeBotSockets(id, 4001, 'bot disabled');
         await dropBotVoiceSoon(id);

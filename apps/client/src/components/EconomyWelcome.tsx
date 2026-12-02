@@ -4,6 +4,7 @@ import coinIcon from '../assets/guscoin.svg';
 import featherLong from '../assets/confetti/feather-cobalt-long.png';
 import featherCrown from '../assets/confetti/feather-ivory-crown.png';
 import featherShaft from '../assets/confetti/feather-ivory-shaft.png';
+import { economyNumber, type LevelStage } from '../economy';
 import { useStore } from '../store';
 import { Goose } from './Goose';
 import { Icon } from './Icon';
@@ -24,6 +25,19 @@ import { Icon } from './Icon';
  * закрытии — любым способом, включая Esc. Закрыл сразу — значит не хотел; повторно открывается
  * кнопкой «Как это работает» в кошельке и со стенда эффектов.
  */
+
+function RankPreview({ stages }: { stages: LevelStage[] }) {
+  const preview = stages.length > 4 ? [...stages.slice(0, 3), stages[stages.length - 1]] : stages;
+  return (
+    <ol className="level-stages ew-stages" aria-hidden>
+      {preview.map((stage, index) => (
+        <li key={stage.at} className={index === 0 ? 'level-stage-now' : undefined}>
+          <span>{stage.title}</span><b>{economyNumber.format(stage.at)}</b>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 interface Slide {
   key: string;
@@ -101,22 +115,14 @@ const SLIDES: Slide[] = [
   },
   {
     key: 'levels',
-    title: 'Звания',
-    text: 'Заработанные монеты складываются в уровень и звание — от Птенца до Того самого Гуся. Пороги в монетах видны в кошельке. Тратишь монеты — звание не падает: считается заработанное, а не остаток.',
-    art: (
-      <ol className="level-stages ew-stages" aria-hidden>
-        <li className="level-stage-done"><span>Птенец</span><b>0</b></li>
-        <li className="level-stage-now"><span>Гусёнок</span><b>360</b></li>
-        <li><span>Свой в стае</span><b>1440</b></li>
-        <li><span>Матёрый гусь</span><b>4000</b></li>
-        <li><span>…</span><b>Тот самый Гусь</b></li>
-      </ol>
-    ),
+    title: 'Уровень и звание',
+    text: 'Твой уровень растёт с общим заработком. Пороги званий видны в кошельке. Траты на уровень и звание не влияют.',
+    art: <Goose pose="wave" size={84} />,
   },
   {
     key: 'season',
     title: 'Сезон и корона',
-    text: 'У каждого сезона своя таблица лидеров — она в кошельке. Кто заработал больше всех, весь следующий сезон носит корону над аватаркой и светится в списках.',
+    text: 'У каждого сезона своя таблица лидеров — она в кошельке. Победитель по заработку носит корону над аватаркой весь следующий сезон.',
     art: (
       <div className="ew-art-row">
         <span className="ew-crowned">
@@ -149,10 +155,11 @@ const SLIDES: Slide[] = [
 
 export function EconomyWelcome({ onClose }: { onClose: () => void }) {
   const [step, setStep] = useState(0);
-  const currency = useStore((s) => {
+  const economy = useStore((s) => {
     const id = s.bootstrap?.server.id;
-    return (id && s.economy[id]?.currencyName) || 'монеты';
+    return id ? s.economy[id] : undefined;
   });
+  const currency = economy?.currencyName || 'монеты';
   const setAuth = useStore((s) => s.setAuth);
   const last = step === SLIDES.length - 1;
 
@@ -180,6 +187,9 @@ export function EconomyWelcome({ onClose }: { onClose: () => void }) {
   }, []);
 
   const slide = SLIDES[step];
+  const rank = economy?.seasonRank;
+  const showSeason = slide.key === 'levels' && !!rank;
+  const preview = slide.key === 'levels' ? rank?.stages ?? economy?.levelStages : undefined;
   return (
     <div className="modal-overlay" onClick={close}>
       <section
@@ -201,12 +211,16 @@ export function EconomyWelcome({ onClose }: { onClose: () => void }) {
 
         {/* Ключ на слайде — чтобы смена перерисовывала картинку с входной анимацией, а не морфила. */}
         <div className="ew-art" key={slide.key}>
-          {slide.art}
+          {preview?.length ? <RankPreview stages={preview} /> : slide.art}
         </div>
         <h2 id="ew-title" className="ew-title">
-          {slide.title}
+          {showSeason ? 'Сезонные звания' : slide.title}
         </h2>
-        <p className="ew-text">{slide.text}</p>
+        <p className="ew-text">
+          {showSeason
+            ? 'Звание растёт с заработком за сезон. Получить высшее звание может каждый, кто достиг нужного порога. Ступени видны в кошельке. В новом сезоне заработок для звания начинается с нуля, а полученное звание остаётся в истории. Постоянный уровень растёт с общим заработком.'
+            : slide.text}
+        </p>
         {last && (
           <p className="ew-foot">
             Не хочешь участвовать — в кошельке есть выключатели. Это окно снова откроется по кнопке «Как это работает»
@@ -231,7 +245,7 @@ export function EconomyWelcome({ onClose }: { onClose: () => void }) {
                 key={s.key}
                 type="button"
                 className={i === step ? 'ew-dot ew-dot-on' : 'ew-dot'}
-                aria-label={s.title}
+                aria-label={s.key === 'levels' && rank ? 'Сезонные звания' : s.title}
                 onClick={() => setStep(i)}
               />
             ))}

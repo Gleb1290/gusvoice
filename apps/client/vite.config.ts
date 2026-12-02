@@ -11,11 +11,14 @@ export default defineConfig({
     react(),
     offlineShell(),
     {
-      name: 'download-landing-dev',
+      name: 'public-landing-dev',
       configureServer({ middlewares }) {
         // В веб-образе nginx раздаёт эту папку по /download/. Нативные сборки её не вшивают.
         middlewares.use((req, _res, next) => {
-          if (req.url?.startsWith('/download/')) req.url = req.url.replace('/download/', '/landing/');
+          const path = req.url?.split('?')[0];
+          if (path && /^\/g(?:\/|$)/.test(path)) req.url = '/landing/index.html';
+          else if (path === '/voice-guest.js') req.url = '/src/voiceGuest/landing.ts';
+          else if (req.url?.startsWith('/download/')) req.url = req.url.replace('/download/', '/landing/');
           next();
         });
       },
@@ -33,6 +36,16 @@ export default defineConfig({
     port: 5173,
   },
   build: {
+    rollupOptions: {
+      input: {
+        index: fileURLToPath(new URL('./index.html', import.meta.url)),
+        'voice-guest': fileURLToPath(new URL('./src/voiceGuest/landing.ts', import.meta.url)),
+      },
+      output: {
+        // The statically served landing loads this entry. Its room is a separate lazy chunk.
+        entryFileNames: ({ name }) => name === 'voice-guest' ? 'voice-guest.js' : 'assets/[name]-[hash].js',
+      },
+    },
     // Never inline fonts as data: URIs — the CSP in nginx.conf is `font-src 'self'`, so an inlined face is
     // blocked (console errors, and the tiny fontsource subsets — Cyrillic-ext: ґ є қ ә ү ₴…, Vietnamese —
     // silently fall back to a system font). Other small assets keep Vite's default 4 KiB rule.

@@ -45,12 +45,18 @@ export function publishGrant(
  * Метаданные голосового токена — уезжают в LiveKit-вебхуки: аватар забирает presence, `priority`
  * влияет на порядок говорящих.
  */
-export function voiceTokenMetadata(permissions: bigint, avatarUrl?: string | null, opts?: { bot?: boolean }): string {
+export function voiceTokenMetadata(
+  permissions: bigint, avatarUrl?: string | null,
+  opts?: { bot?: boolean; botListeningProof?: string; botListeningStamp?: string },
+): string {
   // Бот (#232): метка `bot: true` — по ней presence ставит `VoiceParticipant.bot`; приоритет говорящего боту не положен.
-  if (opts?.bot) return JSON.stringify({ avatarUrl: avatarUrl ?? null, priority: false, bot: true });
+  if (opts?.bot) return JSON.stringify({
+    avatarUrl: avatarUrl ?? null, priority: false, bot: true, botListeningStamp: opts.botListeningStamp,
+  });
   return JSON.stringify({
     avatarUrl: avatarUrl ?? null,
     priority: has(permissions, Permission.PRIORITY_SPEAKER),
+    botListeningProof: opts?.botListeningProof,
   });
 }
 

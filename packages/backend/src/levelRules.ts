@@ -39,7 +39,7 @@
  * не за сезон, а за 274 дня — то есть до неё не дошёл бы никто и никогда.
  *
  * При 40 замысел восстановлен: «Матёрый гусь» ≈ 16 дней, «Легенда стаи» ≈ 110 дней (сезон с
- * небольшим), «Тот самый Гусь» ≈ полгода.
+ * небольшим), «Хранитель стаи» ≈ полгода.
  * ⚠️ Числа остаются круглыми НАМЕРЕННО: «Матёрый гусь — 4000 монет» читается и запоминается.
  * ⚠️ Понижение порогов безопасно в любой момент: `earnedTotal` не меняется, звания только РАСТУТ.
  * Обратное движение — нет: у людей отобрались бы уже показанные звания.
@@ -63,7 +63,7 @@ export const LEVEL_TITLES: { from: number; title: string }[] = [
   { from: 15, title: 'Вожак' },
   { from: 20, title: 'Старейшина' },
   { from: 26, title: 'Легенда стаи' },
-  { from: 33, title: 'Тот самый Гусь' },
+  { from: 33, title: 'Хранитель стаи' },
 ];
 
 export function titleFor(level: number): string {
@@ -76,6 +76,39 @@ export function titleFor(level: number): string {
 export interface LevelStage {
   title: string;
   at: number;
+}
+
+/** Прежнее звание за 33-й уровень, сохранённое за достигшими его до миграции. */
+export const LEGACY_LEVEL_TITLE = 'Тот самый Гусь';
+
+/** Шкала для итогов, сохранённых без текста звания. */
+export const INITIAL_SEASON_RANK_STAGES: readonly LevelStage[] = [
+  { at: 0, title: 'Птенец' },
+  { at: 500, title: 'Гусёнок' },
+  { at: 2_500, title: 'Свой в стае' },
+  { at: 6_000, title: 'Матёрый гусь' },
+  { at: 12_000, title: 'Вожак' },
+  { at: 20_000, title: 'Старейшина' },
+  { at: 32_000, title: 'Легенда стаи' },
+  { at: 90_000, title: 'Тот самый Гусь' },
+];
+
+/** Действующая шкала. Для истории без текста звания сохранена первоначальная. */
+export const SEASON_RANK_STAGES: readonly LevelStage[] = [
+  { at: 0, title: 'Птенец' },
+  { at: 1_000, title: 'Гусёнок' },
+  { at: 3_000, title: 'Свой в стае' },
+  { at: 10_000, title: 'Матёрый гусь' },
+  { at: 20_000, title: 'Вожак' },
+  { at: 40_000, title: 'Старейшина' },
+  { at: 65_000, title: 'Легенда стаи' },
+  { at: 90_000, title: 'Тот самый Гусь' },
+];
+
+export function seasonTitleFor(earned: number, stages = SEASON_RANK_STAGES): string {
+  let title = stages[0].title;
+  for (const stage of stages) if (earned >= stage.at) title = stage.title;
+  return title;
 }
 
 /**

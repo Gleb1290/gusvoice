@@ -72,9 +72,13 @@ export async function buildBootstrap(serverId: string, userId: string): Promise<
     db.select().from(channels).where(eq(channels.serverId, serverId)),
     db.select().from(roles).where(eq(roles.serverId, serverId)),
     db
-      .select()
-      .from(serverMembers)
-      .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.userId, userId)))
+      .select({
+        nickname: serverMembers.nickname, joinedAt: serverMembers.joinedAt,
+        homeInstanceId: users.homeInstanceId, bot: users.bot, deletedAt: users.deletedAt,
+      })
+      .from(users)
+      .leftJoin(serverMembers, and(eq(serverMembers.serverId, serverId), eq(serverMembers.userId, users.id)))
+      .where(eq(users.id, userId))
       .limit(1),
     db
       .select({ roleId: memberRoles.roleId })
@@ -92,6 +96,17 @@ export async function buildBootstrap(serverId: string, userId: string): Promise<
   const visibleChans = seesEverything
     ? chans
     : chans.filter((c) => has(chanPerms?.get(c.id) ?? 0n, Permission.VIEW_CHANNEL));
+  const voiceGuestInviteModes: NonNullable<ServerBootstrap['voiceGuestInviteModes']> = Object.create(null);
+  const viewer = member[0];
+  if (viewer && !viewer.bot && viewer.homeInstanceId === null && viewer.deletedAt === null) {
+    const invitePermissions = Permission.VIEW_CHANNEL | Permission.CONNECT | Permission.CREATE_INVITE;
+    for (const c of visibleChans) {
+      const effective = chanPerms?.get(c.id) ?? 0n;
+      if (c.type === 'voice' && has(effective, invitePermissions)) {
+        voiceGuestInviteModes[c.id] = has(effective, Permission.SPEAK) ? 'speak' : 'listen';
+      }
+    }
+  }
   const visibleCatIds = new Set(visibleChans.map((c) => c.categoryId).filter((x): x is string => !!x));
   const catVisible = (id: string) => seesEverything || visibleCatIds.has(id);
 
@@ -165,6 +180,7 @@ export async function buildBootstrap(serverId: string, userId: string): Promise<
       joinedAt: (member[0]?.joinedAt ?? new Date()).toISOString(),
     },
     permissions: permsToString(ctx.serverPermissions),
+    voiceGuestInviteModes,
     sounds,
     emojis: emojiRows.map((e) => ({ id: e.id, name: e.name, url: e.url })),
     stickerPacks: packRows.map((p) => ({

@@ -1,10 +1,9 @@
 /**
  * Подключение к голосовому каналу: комната LiveKit (`@livekit/rtc-node`) + очередь + ffmpeg → PCM → дорожка.
- * Единственный модуль пакета, который импортирует нативный `@livekit/rtc-node`; вся логика решений — в чистых модулях
- * `queue.ts` / `pcm.ts` / `ffmpeg.ts` / `reconnect.ts` / `grants.ts`.
+ * Логика воспроизведения — в чистых модулях `queue.ts` / `pcm.ts` / `ffmpeg.ts` / `reconnect.ts` / `grants.ts`.
  *
- * Бот ЛЮДЕЙ НЕ СЛЫШИТ: токен выдан без права слушать (`canSubscribe: false`) — это держит сервер LiveKit, а не SDK.
- * Поэтому `autoSubscribe: false`, приём звука в пакете не реализован. Звук публикуется как микрофон (`SOURCE_MICROPHONE`):
+ * У токена основной комнаты `canSubscribe: false`, эту границу держит LiveKit. Приём подключается отдельно к комнате relay.
+ * Звук публикуется как микрофон (`SOURCE_MICROPHONE`):
  * так у слушателя работает ползунок громкости именно этого бота.
  */
 import { EventEmitter } from 'node:events';

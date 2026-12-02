@@ -202,7 +202,10 @@ the systemd option; Docker suits notification bots, reminders and bots that only
 - The bot does not see other bots' messages — the assistant does not need to write "protection from itself", but waiting
   for an answer from another bot is pointless.
 - The code must check `chat.type`: `dm` (direct messages), `channel` (a server channel), `server` (join/leave events),
-  `voice` (voice channel, for bots that play audio).
+  `voice` (voice channel).
+- For a music bot, use the SDK’s playback add-on. If a bot needs access to a participant’s microphone, see
+  [bot listening and consent](bots.md#bot-listening-and-consent). The participant’s consent is required even with both admin
+  permissions.
 
 ## Typical errors and what to tell the assistant
 

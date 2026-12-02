@@ -1,4 +1,5 @@
 import {
+  BOT_LISTENING_VERSION,
   canPublishScreen,
   checkStreamPreview,
   has,
@@ -122,7 +123,10 @@ export async function voiceRoutes(app: FastifyInstance): Promise<void> {
   // Issue a LiveKit access token to join a voice channel's room.
   app.post('/channels/:id/voice/token', async (req, reply) => {
     const { id: channelId } = z.object({ id: z.string() }).parse(req.params);
-    const { moveTicket } = z.object({ moveTicket: z.string().uuid().optional() }).parse(req.body ?? {});
+    const { moveTicket, botListening } = z.object({
+      moveTicket: z.string().uuid().optional(),
+      botListening: z.unknown().optional(),
+    }).parse(req.body ?? {});
     const userId = req.user!.sub;
 
     const [channel] = await db.select().from(channels).where(eq(channels.id, channelId)).limit(1);
@@ -136,10 +140,10 @@ export async function voiceRoutes(app: FastifyInstance): Promise<void> {
     if (!canJoin && !moveTicket) return reply.code(403).send({ error: NO_VOICE_ACCESS });
 
     const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-    if (!user) return reply.code(404).send({ error: 'Участник не найден' });
+    if (!user || user.deletedAt || user.bot) return reply.code(404).send({ error: 'Участник не найден' });
     let move = false;
     if (!canJoin) {
-      if (moveTicket && !user.bot) move = await consumeVoiceMove(userId, channelId, moveTicket);
+      if (moveTicket) move = await consumeVoiceMove(userId, channelId, moveTicket);
       if (!move) return reply.code(403).send({ error: 'Допуск к переносу истёк или больше не действует' });
     }
 
@@ -150,6 +154,10 @@ export async function voiceRoutes(app: FastifyInstance): Promise<void> {
     // Carry an active server-mute into the token so it survives reconnects / token refreshes
     // (otherwise a re-mint would hand the muted user a fresh mic grant).
     const serverMuted = (await redisPub.sismember(voiceServerMuteKey(channelId), user.id)) === 1;
+    // The marker is visible to the room. Only the authenticated client receives its preimage.
+    const listening = botListening === BOT_LISTENING_VERSION
+      ? await import('../bots/listeningStore.js').then((mod) => mod.issueHumanListeningProof(room, userId))
+      : undefined;
     const token = await createVoiceToken({
       identity: user.id,
       name: user.displayName,
@@ -157,13 +165,16 @@ export async function voiceRoutes(app: FastifyInstance): Promise<void> {
       permissions: move ? perms.permissions & TEMPORARY_PUBLISH : perms.permissions,
       avatarUrl: user.avatarUrl,
       serverMuted,
+      ...(listening ? { botListeningMarker: listening.marker } : {}),
       // Bound the validity of the initial JWT; self-hosted LiveKit does not revoke it on leave.
       // The SFU can refresh the JWT for reconnects. The API itself won't issue a second move token.
       ...(move ? { ttl: '30s' } : {}),
     });
 
+    if (listening) reply.header('Cache-Control', 'no-store');
     const res: VoiceTokenResponse = {
       url: env.livekit.urlExternal, token, room,
+      ...(listening ? { botListeningProof: listening.proof } : {}),
       ...(move ? { temporary: true, channelName: channel.name } : {}),
     };
     return res;

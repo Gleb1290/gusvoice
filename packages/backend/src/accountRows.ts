@@ -28,6 +28,7 @@ import {
   userSavedGifs,
   userRecentStickers,
   userSync,
+  voiceGuestInvites,
   users,
 } from './db/schema.js';
 
@@ -134,6 +135,8 @@ export async function anonymizeAccountRows(tx: PgDatabase<any, any, any>, userId
   // Поручительства перед хостами (аудит 19.09, F-04): аккаунта нет — ручаться больше не за кого, и
   // запоздавшее «членство» от хоста про обезличенную строку приниматься не должно.
   await tx.delete(federationGuestGrants).where(eq(federationGuestGrants.userId, userId));
+  // Account deletion retains the users row. Delete issued invites explicitly so their guest sessions cascade.
+  await tx.delete(voiceGuestInvites).where(eq(voiceGuestInvites.issuerId, userId));
   await tx.update(users).set(anonymizedUserFields(userId, unusablePasswordHash, now)).where(eq(users.id, userId));
   return memberOf.map((s) => s.serverId);
 }

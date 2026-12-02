@@ -34,8 +34,8 @@
   "object.BotUser.description": "description (up to 512 characters)",
   "object.BotUser.about": "short \"about\" (up to 120 characters)",
   "object.BotUser.public": "whether everyone may message the bot",
-  "object.BotUser.api_version": "server Bot API version: 2 — buttons and commands, 3 — servers, 4 — voice",
-  "object.BotUser.features": "what the server supports: `polling`, `ws`, `webhook`, `keyboards`, `commands`, `client_id`, `servers`, `reactions`, `parse_mode`, `webhook_batch`, `voice`, …; new ones are appended",
+  "object.BotUser.api_version": "server Bot API version: 2 — buttons and commands, 3 — servers, 4 — voice playback, 5 — microphone reception",
+  "object.BotUser.features": "what the server supports: `polling`, `ws`, `webhook`, `keyboards`, `commands`, `client_id`, `servers`, `reactions`, `parse_mode`, `webhook_batch`, `voice`, `voice_listening`, …; new ones are appended",
 
   "object.CallbackQuery": "A button with `callback_data` was pressed. Answer it with `answerCallbackQuery`.",
   "object.CallbackQuery.id": "pass it to `answerCallbackQuery`",
@@ -184,6 +184,13 @@
   "object.VoiceJoinResult.expires_in": "token lifetime in seconds",
   "object.VoiceJoinResult.audio": "what to publish: PCM `sample_rate` 48000, `channels` 2, `bitrate` as requested",
 
+  "object.VoiceListeningResult": "Ticket for a separate, subscribe-only LiveKit connection.",
+  "object.VoiceListeningResult.url": "LiveKit WebSocket URL",
+  "object.VoiceListeningResult.token": "ticket for this listening room",
+  "object.VoiceListeningResult.room": "listening room identifier to pass when renewing or stopping",
+  "object.VoiceListeningResult.expires_in": "ticket lifetime in seconds",
+  "object.VoiceListeningResult.renew_in": "seconds to wait before renewing the listening connection",
+
   "object.VoiceStateUpdated": "Someone joined or left a voice channel of the server (`voice_state`).",
   "object.VoiceStateUpdated.chat": "the voice channel",
   "object.VoiceStateUpdated.user": "who (may be the bot itself)",
@@ -331,13 +338,22 @@
   "method.leaveChat.summary": "The bot leaves a server; its role goes with it.",
   "param.leaveChat.chat_id": "a server or a channel of it",
 
-  "method.joinVoice.summary": "Join a voice channel to play audio (see [Voice](#voice-api-4)). The bot never hears people.",
+  "method.joinVoice.summary": "Join a voice channel to play audio (see [Voice](#voice-api-4)). Joining alone does not grant access to participants’ microphones.",
   "method.joinVoice.notes": "Connect to LiveKit at `url` with `token` and publish PCM 48 kHz stereo as a `MICROPHONE` track. One voice channel per server: joining another channel of the same server moves the bot. Errors, in this order: `403 voice is disabled for bots on this server`, `400 chat not found`, `400 chat is a server; use a channel id`, `400 chat is not a voice channel`, `403 not enough rights to connect to the voice chat`, `403 not enough rights to speak in the voice chat`, `429`, `400 too many bots in the voice chat`, `400 too many active voice chats`.",
   "param.joinVoice.chat_id": "voice channel id",
   "param.joinVoice.bitrate": "bits per second, default 64000",
 
   "method.leaveVoice.summary": "Leave a voice channel, or all of them. Idempotent: always `true`.",
   "param.leaveVoice.chat_id": "voice channel id; omitted — leave all",
+
+  "method.listenVoice.summary": "Start or renew reception of permitted microphone audio.",
+  "method.listenVoice.notes": "Already be connected to the voice channel. Use the returned ticket in a separate connection to LiveKit. A stale `room` returns `409`. See [Receiving microphone audio](#receiving-microphone-audio-api-5).",
+  "param.listenVoice.chat_id": "voice channel ID",
+  "param.listenVoice.room": "when renewing, the `room` from the current listening ticket",
+  "method.stopListeningVoice.summary": "Stop a listening connection. Repeating the request is safe.",
+  "method.stopListeningVoice.notes": "With `room`, a stale room leaves the newer connection in place. Without it, stop the current listening connection in this channel.",
+  "param.stopListeningVoice.chat_id": "voice channel ID",
+  "param.stopListeningVoice.room": "the `room` of the specific listening connection to stop",
 
   "method.getVoiceChatMembers.summary": "Who is in a voice channel now.",
   "param.getVoiceChatMembers.chat_id": "voice channel id",

@@ -19,12 +19,13 @@ import { confirmAction } from '../confirm';
 import { ChannelPermissionsEditor } from './ChannelPermissionsEditor';
 import { ChannelMuteSetting } from './ChannelMuteSetting';
 import { ChannelSoundsPanel } from './ChannelSoundsPanel';
+import { ChannelVoiceGuestsPanel } from './ChannelVoiceGuestsPanel';
 import { ChannelWebhooksPanel } from './ChannelWebhooksPanel';
 import { ChannelGlyph, Icon, isCustomIcon, type IconName } from './Icon';
 import { Select } from './Select';
 import { RailItem, SettingsHead, SettingsRail, SettingsWindow } from './SettingsShell';
 
-type ChannelTab = 'main' | 'access' | 'general' | 'webhooks';
+type ChannelTab = 'main' | 'access' | 'general' | 'webhooks' | 'voice-guests';
 
 export function ChannelSettingsModal({
   channel,
@@ -35,12 +36,14 @@ export function ChannelSettingsModal({
   channel: Channel;
   categories: Category[];
   onClose: () => void;
-  initialTab?: 'main' | 'access';
+  initialTab?: 'main' | 'access' | 'voice-guests';
 }) {
   const serverPerms = permsFromString(useStore((s) => s.bootstrap?.permissions));
   const canManageServer = has(serverPerms, Permission.MANAGE_SERVER);
   const canManageSounds = has(serverPerms, Permission.MANAGE_SOUNDS);
   const canManageChannels = has(serverPerms, Permission.MANAGE_CHANNELS);
+  const isCurrentServer = useStore((s) => s.bootstrap?.server.id === channel.serverId);
+  const canManageVoiceGuests = channel.type === 'voice' && isCurrentServer && canManageChannels;
   // ⚠️ Вкладка «Доступ» правит ОВЕРРАЙДЫ, а их роуты требуют MANAGE_ROLES, не MANAGE_CHANNELS.
   // Пока вкладка висела на MANAGE_CHANNELS, ломалось в обе стороны: у одного она была и отвечала
   // 403 на загрузку, у другого право было, а вкладки не было.
@@ -75,6 +78,9 @@ export function ChannelSettingsModal({
     ...(canEditOverwrites
       ? [{ key: 'access' as const, label: 'Доступ', sub: 'Кто видит канал и что в нём можно', icon: 'lock' as const }]
       : []),
+    ...(canManageVoiceGuests
+      ? [{ key: 'voice-guests' as const, label: 'Гостевой доступ', sub: 'Приглашения в голосовой канал', icon: 'link' as const }]
+      : []),
     ...(canManageWebhooks
       ? [{ key: 'webhooks' as const, label: 'Вебхуки', sub: 'Адреса, по которым внешние программы пишут в канал', icon: 'link' as const }]
       : []),
@@ -87,21 +93,11 @@ export function ChannelSettingsModal({
       : []),
   ];
   const [tab, setTab] = useState<ChannelTab>(
-    canManageChannels && initialTab === 'main'
-      ? 'main'
-      : canEditOverwrites && initialTab === 'access'
-        ? 'access'
-        : canManageChannels
-          ? 'main'
-          : canEditOverwrites
-            ? 'access'
-            : showGeneralTab || !canManageWebhooks
-              ? 'general'
-              : 'webhooks',
+    sections.find((section) => section.key === initialTab)?.key ?? sections[0]?.key ?? 'general',
   );
   // Телефон: список разделов, потом раздел. Раздел один или его попросили явно («Доступ» из меню
   // канала) — список пропускаем, он был бы лишним касанием.
-  const [picked, setPicked] = useState(sections.length === 1 || initialTab === 'access');
+  const [picked, setPicked] = useState(sections.length === 1 || initialTab === 'access' || (initialTab === 'voice-guests' && canManageVoiceGuests));
   const current = sections.find((x) => x.key === tab);
   const dialogRef = useDialogChrome<HTMLDivElement>(onClose);
   const onTabsKey = tabListKeyDown(
@@ -372,6 +368,8 @@ export function ChannelSettingsModal({
               </button>
             </div>
           </form>
+        ) : tab === 'voice-guests' ? (
+          canManageVoiceGuests && <ChannelVoiceGuestsPanel key={channel.id} channelId={channel.id} />
         ) : tab === 'webhooks' ? (
           <ChannelWebhooksPanel channel={channel} />
         ) : tab === 'general' ? (

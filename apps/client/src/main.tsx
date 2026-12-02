@@ -21,6 +21,8 @@ import { WindowTitleBar } from './components/WindowTitleBar';
 import { hasOwnTitleBar } from './titleBar';
 // Телефонный профиль собеседника (#218): подставляет экран в `UserContextMenu` (`providePhoneProfile`) — без него на телефоне карточка ПК.
 import './components/PhoneProfile';
+import { BotListeningProfile } from './components/BotListening';
+import { provideBotListeningProfile } from './components/UserContextMenu';
 import './styles.css';
 import { applyTheme, getTheme } from './theme';
 import { applyUiPrefs, applyUiScale, getUiScale } from './uiPrefs';
@@ -50,6 +52,7 @@ import { installAttLinkRenewal } from './attLinks';
 // Записи звуков игр (`assets/sounds/*.mp3`) подменяют синтез — регистрация побочным импортом до первого звука.
 import './builtinSounds';
 import { installPredictionOpenSound } from './predictionSounds';
+import { installOwnerBotListeningNotifications } from './ownerBotListening';
 import { installExternalLinks } from './externalLinks';
 import { registerOfflineShell } from './registerOfflineShell';
 
@@ -72,8 +75,13 @@ installViewerRotation();
 installAttLinkRenewal();
 // Ставки на события: чайка вместе с тостом «Новое событие» (predictionSounds.ts).
 installPredictionOpenSound();
+installOwnerBotListeningNotifications();
 // Десктоп: ссылки «в новой вкладке» и на чужие адреса — в системный браузер (в WebView2 они молча не работали, externalLinks.ts).
 installExternalLinks();
+provideBotListeningProfile((target, menu) => (
+  <BotListeningProfile botId={target.userId} name={target.name} channelId={target.voiceChannelId}
+    voiceParticipant={!!target.participant} menu={menu} />
+));
 
 const root = createRoot(document.getElementById('root')!);
 

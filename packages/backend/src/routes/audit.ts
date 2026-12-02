@@ -43,7 +43,7 @@ export async function auditRoutes(app: FastifyInstance): Promise<void> {
 
     return rows.map(({ a, u, t }) => ({
       id: a.id,
-      serverId: a.serverId,
+      serverId,
       actor: u ? serializeUserBrief(u) : null,
       action: a.action,
       targetType: a.targetType,

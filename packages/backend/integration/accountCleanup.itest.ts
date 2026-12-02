@@ -30,6 +30,12 @@ test('транзакционное обезличивание сохраняет
     INSERT INTO categories (id, server_id, name) VALUES ('cat', 's', 'Category');
     INSERT INTO channels (id, server_id, category_id, name, type) VALUES ('ch', 's', 'cat', 'chat', 'text');
     INSERT INTO server_members (server_id, user_id) VALUES ('s', 'victim');
+    INSERT INTO channels (id, server_id, category_id, name, type) VALUES ('voice', 's', 'cat', 'Voice', 'voice');
+    INSERT INTO voice_guest_invites (id, channel_id, issuer_id, code_hash, mode, expires_at) VALUES
+      ('a', 'voice', 'victim', 'a-hash', 'listen', now() + interval '1 hour'),
+      ('b', 'voice', 'keeper', 'b-hash', 'listen', now() + interval '1 hour');
+    INSERT INTO voice_guest_sessions (id, invite_id, token_hash, token_nonce, nickname) VALUES
+      ('ga', 'a', 'a-session', 'a-nonce', 'Guest A'), ('gb', 'b', 'b-session', 'b-nonce', 'Guest B');
     INSERT INTO messages (id, channel_id, author_id, content) VALUES ('m', 'ch', 'victim', 'kept channel history');
     INSERT INTO conversations (id, kind, direct_key, created_by) VALUES ('conv', 'direct', 'keeper:victim', 'victim');
     INSERT INTO conversation_members (conversation_id, user_id) VALUES ('conv', 'keeper'), ('conv', 'victim');
@@ -57,6 +63,8 @@ test('транзакционное обезличивание сохраняет
 
   const [victim] = await t.db.select().from(users).where(eq(users.id, 'victim'));
   assert.deepEqual(memberOf, ['s']);
+  assert.deepEqual((await t.raw.query('SELECT id FROM voice_guest_invites')).rows, [{ id: 'b' }]);
+  assert.deepEqual((await t.raw.query('SELECT id FROM voice_guest_sessions')).rows, [{ id: 'gb' }]);
   assert.equal(victim?.username, 'deleted-victim');
   assert.equal(victim?.email, null);
   assert.equal(victim?.verified, false);

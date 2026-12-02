@@ -52,6 +52,8 @@ import type {
   wireVoiceChatMember,
   joinVoiceParams,
   leaveVoiceParams,
+  voiceListeningParams,
+  wireVoiceListening,
   getVoiceChatMembersParams,
   setMessageReactionParams,
   pinChatMessageParams,
@@ -134,6 +136,8 @@ export type BotWireSdkChecks = [
   Assert<Accepts<typeof joinVoiceParams, Sdk.JoinVoiceParams>>,
   Assert<Accepts<typeof leaveVoiceParams, Sdk.LeaveVoiceParams>>,
   Assert<Accepts<typeof getVoiceChatMembersParams, Sdk.GetVoiceChatMembersParams>>,
+  Assert<Accepts<typeof voiceListeningParams, Sdk.VoiceListeningParams>>,
+  Assert<Mirror<Sdk.VoiceListeningResult, z.infer<typeof wireVoiceListening>>>,
   // Этап 5 (#233): версия Bot API, которую знает SDK (`SDK_API_VERSION`), = версия сервера (`BOT_API_VERSION`).
   Assert<Same<typeof SDK_API_VERSION, typeof BOT_API_VERSION>>,
 ];

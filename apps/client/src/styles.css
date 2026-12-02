@@ -64,7 +64,7 @@
   --media-meta-bg: rgba(0, 0, 0, 0.54); /* время поверх фото; 0.54 — белое время на белом снимке 4.59:1 (было 0.45 — 3.35) */
   --media-meta-ink: #ffffff;
   --bubble-ava: 34px; /* аватар ленты «все слева»; им же меряются миниатюра цитаты и отступ «Не отправлено» */
-  --bubble-max-w: 430px; /* предел ширины пузыря ЛС на ПК (tdesktop `st::msgMaxWidth` 430 px, `ui/chat/chat.style`) */
+  --bubble-max-w: 600px; /* предел длины строки в широкой ленте ЛС */
   --dm-row-h: 62px; /* строка списка бесед на ПК (tdesktop `dialogsRowHeight` 62; аватар 46 — `DM_ROW_AVA` в `dmListView.ts`) */
   --r-bubble: 15px; /* угол пузыря ЛС (tweb `$bubble-border-radius-big`) */
   --r-bubble-near: 5px; /* угол к соседу по серии и со стороны автора (tweb `$bubble-border-radius-medium`) */
@@ -17310,6 +17310,11 @@ input[type='radio']:disabled {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+.pe-season {
+  display: grid;
+  gap: var(--sp-1);
+  font-size: 13px;
+}
 .pe-balance {
   display: inline-flex;
   align-items: center;
@@ -17661,6 +17666,61 @@ input[type='radio']:disabled {
   align-items: baseline;
   justify-content: space-between;
   gap: var(--sp-4);
+}
+.level-head-season,
+.level-goal {
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-4);
+}
+.level-goal {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 13px;
+}
+.level-achievement {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--accent);
+  font-size: 13px;
+}
+.level-achievement svg {
+  flex-shrink: 0;
+}
+.level-details {
+  font-size: 13px;
+}
+.level-details summary {
+  width: fit-content;
+  padding: var(--sp-1) 0;
+  color: var(--accent);
+  cursor: pointer;
+}
+.level-details > :not(summary) {
+  margin-top: var(--sp-2);
+}
+.level-history {
+  display: grid;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.level-history li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-3);
+}
+.level-history li span,
+.level-permanent {
+  color: var(--muted);
+}
+.level-permanent {
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+  font-size: 12px;
 }
 .level-points {
   color: var(--muted);
@@ -20605,6 +20665,10 @@ input[type='radio']:disabled {
 .board-name small {
   color: var(--muted);
 }
+.board-rank {
+  display: block;
+  white-space: normal;
+}
 .board-crown {
   margin-right: 4px;
 }
@@ -21559,7 +21623,8 @@ input[type='radio']:disabled {
 }
 .wallet-summary {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: var(--sp-3);
   margin: 4px 0 20px;
 }
@@ -21634,7 +21699,7 @@ input[type='radio']:disabled {
 .wallet-opt-out input { margin-top: 3px; }
 .wallet-opt-out span { display: grid; gap: var(--sp-1); }
 @media (max-width: 420px) {
-  .wallet-summary { grid-template-columns: 1fr; }
+  .wallet-summary { grid-auto-flow: row; }
 }
 
 /* ===== Стенд эффектов (#120) — только супер-админу, Ctrl+Alt+E ===== */

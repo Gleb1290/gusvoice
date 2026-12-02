@@ -107,3 +107,66 @@ video { display: block; width: 100%; height: auto }
 #invite-peers ul { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 0; margin: 8px 0 0; list-style: none }
 #invite-peers li { min-width: 0; overflow-wrap: anywhere }
 #invite-peers a { text-decoration: underline }
+
+
+.guest-route .hero { display: none }
+.guest-landing { max-width: 590px; padding-block: clamp(24px, 7vw, 76px) }
+.guest-landing [hidden] { display: none }
+.guest-card {
+  display: grid;
+  gap: 16px;
+  padding: clamp(20px, 5vw, 42px);
+  border: 1px solid #d8d2c8;
+  border-radius: 26px;
+  background: #fffdf7;
+  box-shadow: 0 15px 40px #3c251e0c;
+}
+.guest-card h1 { font-size: clamp(2.15rem, 7vw, 3.35rem); overflow-wrap: anywhere; text-wrap: wrap }
+.guest-badge {
+  justify-self: start;
+  border-radius: 20px;
+  padding: 5px 12px;
+  background: var(--honey);
+  color: #3c251e;
+  font-size: .85rem;
+  font-weight: 750;
+}
+.guest-server { color: var(--rust); font-weight: 700; overflow-wrap: anywhere }
+.guest-details, .guest-status { color: #594f48; line-height: 1.45 }
+.guest-form, .guest-form label { display: grid; gap: 8px }
+.guest-form { gap: 14px }
+.guest-form label { font-weight: 650 }
+.guest-form input {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #928577;
+  border-radius: 10px;
+  color: var(--ink);
+  background: #fff;
+  font: inherit;
+  font-size: max(16px, 1rem);
+}
+.guest-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px }
+.guest-card button {
+  min-height: 44px;
+  padding: 9px 15px;
+  border: 1px solid #bcb4a8;
+  border-radius: 22px;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 650;
+}
+.guest-card button.primary { border-color: var(--ink); background: var(--ink); color: #fff }
+.guest-card button:disabled { opacity: .68; cursor: wait }
+#guest-leave { border-color: var(--rust); color: #933d1d }
+.guest-people { border-block: 1px solid #d8d2c8; padding-block: 14px }
+.guest-people h2 { font-size: 1.05rem; letter-spacing: 0 }
+.guest-people ul { display: grid; gap: 6px; padding: 0; margin: 10px 0 0; list-style: none }
+.guest-people li { overflow-wrap: anywhere }
+.guest-self { font-weight: 650 }
+.guest-bot-listening { border-block: 1px solid #d8d2c8; padding-block: 14px }
+.guest-bot-listening h2 { font-size: 1.05rem; letter-spacing: 0 }
+.guest-bot-listening p, .guest-bot-choice-state { color: #594f48; line-height: 1.45 }
+.guest-bot-listening ul { display: grid; gap: 12px; padding: 0; list-style: none }
+.guest-bot-listening li { display: grid; gap: 6px; overflow-wrap: anywhere }
+.guest-bot-listening [role="status"]:empty { margin: 0 }

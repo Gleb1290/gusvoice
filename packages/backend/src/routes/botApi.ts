@@ -72,6 +72,7 @@ import {
   deleteWebhookParams,
   toWireMessage,
   toWireUser,
+  voiceListeningParams,
 } from '../bots/botWire.js';
 import {
   type ConvAccess,
@@ -190,6 +191,25 @@ function voiceMethod(name: 'voiceJoin' | 'voiceLeave' | 'voiceMembers'): Handler
   return async (ctx, p) => {
     const mod = await import('../bots/botVoice.js');
     return mod[name](ctx, p);
+  };
+}
+
+function voiceListeningMethod(stop: boolean): Handler {
+  return async (ctx, params, { reply }) => {
+    reply?.header('Cache-Control', 'no-store');
+    const { chat_id: channelId, room } = voiceListeningParams.parse(params);
+    const botId = ctx.bot.userId;
+    await limit(`botlisten:ticket:${botId}`, { max: 30, windowS: 60 });
+    const listening = await import('../bots/listeningLease.js');
+    if (stop) {
+      await listening.stopBotListening(channelId, botId, ctx.bot.tokenHash, room);
+      return true;
+    }
+    const result = await listening.requestBotListening(channelId, botId, ctx.bot.tokenHash, room);
+    if (result.status === 200) return result.ticket;
+    if (result.status === 409) throw new BotApiError(409, 'Conflict: listening room has changed or ended');
+    if (result.status === 503) throw new BotApiError(503, 'Service Unavailable: listening relay is unavailable');
+    throw new BotApiError(403, 'Forbidden: listening is unavailable in this voice channel');
   };
 }
 
@@ -626,6 +646,8 @@ const methods: Record<string, Handler> = {
   joinvoice: voiceMethod('voiceJoin'),
   leavevoice: voiceMethod('voiceLeave'),
   getvoicechatmembers: voiceMethod('voiceMembers'),
+  listenvoice: voiceListeningMethod(false),
+  stoplisteningvoice: voiceListeningMethod(true),
 };
 
 /** Имена методов (нижний регистр) — страж реестра `bots/botSpec.ts` сверяет с ними `BOT_METHOD_SPECS` (этап 5, #233). */

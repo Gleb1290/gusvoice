@@ -34,8 +34,8 @@
   "object.BotUser.description": "описание (до 512 знаков)",
   "object.BotUser.about": "коротко «о боте» (до 120 знаков)",
   "object.BotUser.public": "можно ли писать боту всем",
-  "object.BotUser.api_version": "версия Bot API сервера: 2 — кнопки и команды, 3 — серверы, 4 — голос",
-  "object.BotUser.features": "что умеет сервер: `polling`, `ws`, `webhook`, `keyboards`, `commands`, `client_id`, `servers`, `reactions`, `parse_mode`, `webhook_batch`, `voice`, …; новые дописываются в конец",
+  "object.BotUser.api_version": "версия Bot API сервера: 2 — кнопки и команды, 3 — серверы, 4 — воспроизведение, 5 — приём звука микрофонов",
+  "object.BotUser.features": "что умеет сервер: `polling`, `ws`, `webhook`, `keyboards`, `commands`, `client_id`, `servers`, `reactions`, `parse_mode`, `webhook_batch`, `voice`, `voice_listening`, …; новые дописываются в конец",
 
   "object.CallbackQuery": "Нажата кнопка с `callback_data`. Ответьте на неё `answerCallbackQuery`.",
   "object.CallbackQuery.id": "его передают в `answerCallbackQuery`",
@@ -184,6 +184,13 @@
   "object.VoiceJoinResult.expires_in": "срок жизни токена в секундах",
   "object.VoiceJoinResult.audio": "что публиковать: PCM `sample_rate` 48000, `channels` 2, `bitrate` — как просили",
 
+  "object.VoiceListeningResult": "Билет для отдельного подключения к LiveKit с правом приёма звука.",
+  "object.VoiceListeningResult.url": "WebSocket-адрес LiveKit",
+  "object.VoiceListeningResult.token": "билет для этой комнаты приёма звука",
+  "object.VoiceListeningResult.room": "идентификатор комнаты для продления или остановки приёма",
+  "object.VoiceListeningResult.expires_in": "время жизни билета в секундах",
+  "object.VoiceListeningResult.renew_in": "через сколько секунд продлить приём звука",
+
   "object.VoiceStateUpdated": "Кто-то вошёл в голосовой канал сервера или вышел (`voice_state`).",
   "object.VoiceStateUpdated.chat": "голосовой канал",
   "object.VoiceStateUpdated.user": "кто (может быть и сам бот)",
@@ -331,13 +338,22 @@
   "method.leaveChat.summary": "Бот уходит с сервера; его роль уходит вместе с ним.",
   "param.leaveChat.chat_id": "сервер или его канал",
 
-  "method.joinVoice.summary": "Войти в голосовой канал, чтобы играть звук (см. [Голос](#голос-api-4)). Людей бот не слышит никогда.",
+  "method.joinVoice.summary": "Войти в голосовой канал, чтобы играть звук (см. [Голос](#голос-api-4)). Сам по себе вход не даёт боту доступ к микрофонам участников.",
   "method.joinVoice.notes": "Подключитесь к LiveKit по `url` с `token` и публикуйте PCM 48 кГц стерео дорожкой `MICROPHONE`. Один голосовой канал на сервер: вход в другой канал того же сервера переносит бота. Ошибки в таком порядке: `403 voice is disabled for bots on this server`, `400 chat not found`, `400 chat is a server; use a channel id`, `400 chat is not a voice channel`, `403 not enough rights to connect to the voice chat`, `403 not enough rights to speak in the voice chat`, `429`, `400 too many bots in the voice chat`, `400 too many active voice chats`.",
   "param.joinVoice.chat_id": "id голосового канала",
   "param.joinVoice.bitrate": "бит в секунду, по умолчанию 64000",
 
   "method.leaveVoice.summary": "Выйти из голосового канала или из всех сразу. Повтор безопасен: всегда `true`.",
   "param.leaveVoice.chat_id": "id голосового канала; нет — выйти из всех",
+
+  "method.listenVoice.summary": "Начать или продлить приём звука разрешённых микрофонов.",
+  "method.listenVoice.notes": "Сначала бот подключается к голосовому каналу. Используйте билет для отдельного подключения к LiveKit. Устаревший `room` приводит к ошибке `409`. См. [Приём звука микрофонов](#приём-звука-микрофонов-api-5).",
+  "param.listenVoice.chat_id": "идентификатор голосового канала",
+  "param.listenVoice.room": "при продлении — `room` из текущего билета",
+  "method.stopListeningVoice.summary": "Остановить приём звука. Повторный запрос безопасен.",
+  "method.stopListeningVoice.notes": "С устаревшим `room` новое подключение продолжает работать. Без `room` метод останавливает текущий приём звука в этом канале.",
+  "param.stopListeningVoice.chat_id": "идентификатор голосового канала",
+  "param.stopListeningVoice.room": "`room` подключения, приём звука в котором нужно остановить",
 
   "method.getVoiceChatMembers.summary": "Кто сейчас в голосовом канале.",
   "param.getVoiceChatMembers.chat_id": "id голосового канала",

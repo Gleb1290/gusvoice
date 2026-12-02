@@ -348,7 +348,8 @@ function PhoneProfile(p: PhoneProfileProps) {
               <div className="tgp-row-label">{dmBlocked}</div>
             </div>
           )}
-          {!isSelf && !target.bot && <ProfileEconomy userId={target.userId} name={target.name} />}
+          {!target.bot && <ProfileEconomy userId={target.userId} name={target.name} isSelf={isSelf} />}
+          {p.botListeningChoice}
         </section>
 
         {mediaConv && <SharedMediaPanel convId={mediaConv} scroller={scroller} onLeave={p.onClose} />}

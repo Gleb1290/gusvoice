@@ -377,9 +377,37 @@ export const channels = pgTable('channels', {
   // Качество звука голосового канала в кбит/с (#101). NULL = умолчание из shared/voiceQuality.ts.
   voiceBitrate: integer('voice_bitrate'),
   forceMuted: boolean('force_muted').notNull().default(false),
+  voiceGuestsEnabled: boolean('voice_guests_enabled').notNull().default(false),
+  voiceGuestsMode: text('voice_guests_mode', { enum: ['listen', 'speak'] }).notNull().default('listen'),
 }, (t) => ({
+  voiceGuestsModeCheck: check('channels_voice_guests_mode_check', sql`${t.voiceGuestsMode} IN ('listen', 'speak')`),
+  voiceGuestsVoiceOnly: check('channels_voice_guests_voice_only', sql`NOT ${t.voiceGuestsEnabled} OR ${t.type} = 'voice'`),
   forceMutedTextOnly: check('channels_force_muted_text_only', sql`NOT ${t.forceMuted} OR ${t.type} = 'text'`),
 }));
+
+// Browser voice guests have their own capability records, with no account or membership.
+export const voiceGuestInvites = pgTable('voice_guest_invites', {
+  id: text('id').primaryKey(),
+  channelId: text('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  issuerId: text('issuer_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  codeHash: text('code_hash').notNull().unique(),
+  mode: text('mode', { enum: ['listen', 'speak'] }).notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  closedAt: timestamp('closed_at', { withTimezone: true }),
+}, (t) => ({
+  modeCheck: check('voice_guest_invites_mode_check', sql`${t.mode} IN ('listen', 'speak')`),
+  channelExpiryIdx: index('voice_guest_invites_channel_expiry_idx').on(t.channelId, t.expiresAt),
+  issuerIdx: index('voice_guest_invites_issuer_idx').on(t.issuerId),
+}));
+
+export const voiceGuestSessions = pgTable('voice_guest_sessions', {
+  id: text('id').primaryKey(),
+  inviteId: text('invite_id').notNull().unique().references(() => voiceGuestInvites.id, { onDelete: 'cascade' }),
+  tokenHash: text('token_hash').notNull().unique(),
+  tokenNonce: text('token_nonce').notNull(),
+  nickname: text('nickname').notNull(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+});
 
 // Per-channel custom sound overrides — same shape as server_sounds; resolved channel -> server -> synth.
 export const channelSounds = pgTable(
@@ -516,12 +544,10 @@ export const categoryOverwrites = pgTable(
   (t) => ({ pk: primaryKey({ columns: [t.categoryId, t.targetId] }) }),
 );
 
-// Server moderation audit trail (read gated by VIEW_AUDIT_LOG).
+// Server actions are gated by VIEW_AUDIT_LOG. Instance actions have no serverId and are super-admin only.
 export const auditLog = pgTable('audit_log', {
   id: text('id').primaryKey(),
-  serverId: text('server_id')
-    .notNull()
-    .references(() => servers.id, { onDelete: 'cascade' }),
+  serverId: text('server_id').references(() => servers.id, { onDelete: 'cascade' }),
   actorId: text('actor_id')
     .notNull()
     .references(() => users.id, { onDelete: 'cascade' }),
@@ -1369,6 +1395,8 @@ export const bots = pgTable('bots', {
   ownerId: text('owner_id').notNull(),
   tokenHash: text('token_hash').notNull(),
   tokenCreatedAt: timestamp('token_created_at', { withTimezone: true }).notNull().defaultNow(),
+  listeningAllowed: boolean('listening_allowed').notNull().default(false),
+  listeningGeneration: text('listening_generation').notNull().default(sql`gen_random_uuid()::text`),
   description: text('description').notNull().default(''),
   about: text('about').notNull().default(''),
   public: boolean('public').notNull().default(false),
@@ -1392,6 +1420,31 @@ export const bots = pgTable('bots', {
   /** Физический размер журнала, поддерживается триггерами БД (0170). */
   journalSize: integer('journal_size').notNull().default(0),
 });
+
+export const botListeningChannels = pgTable('bot_listening_channels', {
+  serverId: text('server_id').notNull(),
+  botId: text('bot_id').notNull(),
+  channelId: text('channel_id').notNull().references(() => channels.id, { onDelete: 'cascade' }),
+  generation: text('generation').notNull().default(sql`gen_random_uuid()::text`),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.serverId, t.botId, t.channelId] }),
+  serverBot: foreignKey({
+    name: 'bot_listening_channels_server_bot_fk',
+    columns: [t.serverId, t.botId],
+    foreignColumns: [serverBots.serverId, serverBots.botId],
+  }).onDelete('cascade'),
+  byChannel: index('bot_listening_channels_channel_idx').on(t.channelId),
+}));
+
+/** Migration 0176 owns the user FK and cleanup on account anonymization. */
+export const botListeningConsents = pgTable('bot_listening_consents', {
+  userId: text('user_id').notNull(),
+  botId: text('bot_id').notNull().references(() => bots.userId, { onDelete: 'cascade' }),
+  allowed: boolean('allowed').notNull(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.userId, t.botId] }),
+  byBot: index('bot_listening_consents_bot_idx').on(t.botId),
+}));
 
 /** Журнал событий бота (0154): `updateId` растёт на весь инстанс; подтверждённое удаляется, хранение 24 ч. */
 export const botUpdates = pgTable('bot_updates', {
@@ -1702,6 +1755,7 @@ export const coinBalances = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     balance: integer('balance').notNull().default(0),
     earnedTotal: integer('earned_total').notNull().default(0),
+    legacyGooseTitle: boolean('legacy_goose_title').notNull().default(false),
     seasonEarned: integer('season_earned').notNull().default(0),
     seasonId: text('season_id').notNull().default(''),
     /**
@@ -1888,11 +1942,13 @@ export const seasonResults = pgTable(
     earned: integer('earned').notNull(),
     /** 1 — победитель, он носит корону следующий сезон. */
     place: integer('place').notNull(),
+    rankTitle: text('rank_title'),
     frozenAt: timestamp('frozen_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({
     pk: primaryKey({ columns: [t.serverId, t.seasonId, t.userId] }),
     place: index('season_results_place_idx').on(t.serverId, t.seasonId, t.place),
+    userHistory: index('season_results_user_history_idx').on(t.serverId, t.userId, t.frozenAt),
   }),
 );
 

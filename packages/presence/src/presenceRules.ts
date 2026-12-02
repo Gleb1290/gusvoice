@@ -1,4 +1,4 @@
-import { realClientIp, type PresenceMap, type VoiceParticipant } from '@gusvoice/shared';
+import { channelFromRoom, isBotListeningRelayIdentity, realClientIp, type PresenceMap, type VoiceParticipant } from '@gusvoice/shared';
 import { TrackSource } from 'livekit-server-sdk';
 
 /**
@@ -124,6 +124,29 @@ export function visibleSnapshot(map: PresenceMap, visible: Set<string>): Presenc
   return out;
 }
 
+/** Route signed room events. A service participant's departure must not reset the occupancy timer. */
+export function channelForPresenceEvent(room?: string, identity?: string): string | null {
+  if (!room || (identity && isBotListeningRelayIdentity(identity))) return null;
+  return channelFromRoom(room);
+}
+
+/** A cached roster can predate reconciliation during a rolling update. */
+export function cachedPresenceParticipants(raw: string | null): VoiceParticipant[] {
+  if (!raw) return [];
+  try {
+    const list = JSON.parse(raw) as VoiceParticipant[];
+    return Array.isArray(list) ? list.filter((p) => typeof p?.userId === 'string' && !isBotListeningRelayIdentity(p.userId)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function occupiedForSnapshot(all: Record<string, number>, channels: PresenceMap): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [id, ms] of Object.entries(all)) if (channels[id]?.length) out[id] = ms;
+  return out;
+}
+
 export function mapParticipant(p: PresenceParticipant, serverMutedIds: Set<string>): VoiceParticipant {
   let avatarUrl: string | null = null;
   // Бот (#232): метка `bot: true` в метаданных токена (`createBotVoiceToken`) — только строгое `true`; битый JSON — не бот.
@@ -169,14 +192,16 @@ export function buildParticipantList(
   parts: PresenceParticipant[],
   serverMutedIds: Set<string>,
 ): { list: VoiceParticipant[]; staleMutedIds: string[] } {
+  // RoomService can include the hidden subscriber. Drop it before roster and occupancy reconciliation.
+  const visible = parts.filter((p) => !isBotListeningRelayIdentity(p.identity));
   // Native screen-share companions ("<id>#screen") are publish-only ghosts: credit their screen
   // to the owner, then drop them from the roster so they don't show as a second member.
   const screenOwners = new Set(
-    parts
+    visible
       .filter((p) => p.identity.endsWith(SCREEN_SUFFIX) && p.tracks.some((t) => t.source === TrackSource.SCREEN_SHARE))
       .map((p) => p.identity.slice(0, -SCREEN_SUFFIX.length)),
   );
-  const real = parts.filter((p) => !p.identity.endsWith(SCREEN_SUFFIX));
+  const real = visible.filter((p) => !p.identity.endsWith(SCREEN_SUFFIX));
   // Drop server-mute entries for anyone no longer in the room (they leave/rejoin un-muted).
   const present = new Set(real.map((p) => p.identity));
   const staleMutedIds = [...serverMutedIds].filter((id) => !present.has(id));

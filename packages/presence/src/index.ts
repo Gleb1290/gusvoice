@@ -1,11 +1,9 @@
 import {
-  channelFromRoom,
   PRESENCE_WEBHOOK_PATH,
   roomForChannel,
   type PresenceClientMessage,
   type PresenceMap,
   type PresenceServerMessage,
-  type VoiceParticipant,
 } from '@gusvoice/shared';
 import websocket from '@fastify/websocket';
 import Fastify, { type FastifyRequest } from 'fastify';
@@ -17,8 +15,11 @@ import {
   admitFrame,
   admitSocket,
   buildParticipantList,
+  cachedPresenceParticipants,
+  channelForPresenceEvent,
   clientIpFrom,
   newSocketBudget,
+  occupiedForSnapshot,
   PRESENCE_WS_LIMITS,
   visibleSnapshot,
 } from './presenceRules.js';
@@ -128,10 +129,11 @@ async function fetchVisible(token: string): Promise<VisibilityFetch> {
 
 /** Снимок под конкретный набор видимых каналов — то, что сессия шлёт при identify и при изменении. */
 async function snapshotFor(visible: Set<string>): Promise<PresenceServerMessage> {
+  const channels = visibleSnapshot(await snapshot(), visible);
   return {
     t: 'presence.snapshot',
-    channels: visibleSnapshot(await snapshot(), visible),
-    occupied: visibleOccupied(await occupiedSnapshot(), visible),
+    channels,
+    occupied: occupiedForSnapshot(await occupiedSnapshot(), channels),
   };
 }
 
@@ -208,7 +210,9 @@ async function snapshot(): Promise<PresenceMap> {
   for (const id of ids) pipeline.get(channelKey(id));
   const res = await pipeline.exec();
   res?.forEach(([err, val], i) => {
-    if (!err && typeof val === 'string') map[ids[i]] = JSON.parse(val) as VoiceParticipant[];
+    if (err || typeof val !== 'string') return;
+    const participants = cachedPresenceParticipants(val);
+    if (participants.length) map[ids[i]] = participants;
   });
   return map;
 }
@@ -230,13 +234,6 @@ async function occupiedSnapshot(): Promise<Record<string, number>> {
   return out;
 }
 
-/** Тот же отсев по видимости, что и у состава: занятость чужого канала — тоже утечка. */
-function visibleOccupied(all: Record<string, number>, visible: Set<string>): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const [id, ms] of Object.entries(all)) if (visible.has(id)) out[id] = ms;
-  return out;
-}
-
 function send(socket: WsLike, msg: PresenceServerMessage): void {
   socket.send(JSON.stringify(msg));
 }
@@ -246,7 +243,7 @@ sub.subscribe(UPDATE_CHANNEL);
 sub.on('message', async (_channel, message) => {
   const { channelId } = JSON.parse(message) as { channelId: string };
   const val = await redis.get(channelKey(channelId));
-  const participants = val ? (JSON.parse(val) as VoiceParticipant[]) : [];
+  const participants = cachedPresenceParticipants(val);
   const occupiedMs = participants.length ? await occupiedMsOf(channelId) : null;
   const data = JSON.stringify({ t: 'presence.channel', channelId, participants, occupiedMs });
   for (const c of clients) if (c.session.visible.has(channelId)) c.socket.send(data);
@@ -300,7 +297,7 @@ app.post(PRESENCE_WEBHOOK_PATH, async (req, reply) => {
   }
 
   const room = event.room?.name;
-  const channelId = room ? channelFromRoom(room) : null;
+  const channelId = channelForPresenceEvent(room, event.participant?.identity);
   if (channelId && room) {
     if (event.event === 'room_finished') {
       await clearChannel(channelId);

@@ -157,13 +157,14 @@ Node, anything. The API follows Telegram's Bot API, so code and habits carry ove
 
 - **Where a bot works.** In **direct messages** (it never writes first — a person presses **Start**), on **servers** (posts to
   text channels, answers commands, reacts, moderates; gets its own role whose permissions never exceed the admin who added it)
-  and in **voice channels**, where it **plays audio and never hears people** — the server issues it a LiveKit token without
-  subscribe rights.
+  and in **voice channels**, where it can play audio. On instances that support bot listening, a bot can receive your
+  microphone audio only if the instance superadmin enables it for that bot, a server admin allows it in the channel, and you consent.
+  [How voice access and consent work](docs/bots.md#bot-listening-and-consent).
 - **Buttons and menus.** Inline buttons under messages (`reply_markup` → `callback_query`), a command menu on `/` with
   separate lists for DMs and servers, cards (`embeds`), reactions, HTML text formatting.
 - **How events arrive.** Long polling (`getUpdates`), a WebSocket, or signed delivery to your URL (HMAC-SHA256, optional
   batches of up to 100 updates). One consumer per token, as in Telegram.
-- **API versions.** The current server reports `api_version` 4: 2 — buttons and commands, 3 — servers, 4 — voice.
+- **API versions.** Bot API 4 added voice playback. Bot API 5 adds microphone reception.
   `getMe.features` lists what the instance supports, so a bot can check capabilities instead of guessing. Every instance
   serves its schema at `/api/bot/v1/openapi.json` and an AI-ready reference at `/api/bot/v1/llms.txt`.
 - **Off by default.** The super-administrator turns bots on in the admin panel; until then tokens are rejected and nobody

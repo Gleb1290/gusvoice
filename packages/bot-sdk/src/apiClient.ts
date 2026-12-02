@@ -20,6 +20,7 @@ import type {
   Update,
   VoiceChatMember,
   VoiceJoinResult,
+  VoiceListeningResult,
   WebhookInfo,
 } from './wire.js';
 
@@ -418,6 +419,15 @@ export class Api {
   /** Кто сейчас в голосовом канале (срез presence — то же, что видят люди). */
   getVoiceChatMembers(chatId: string): Promise<VoiceChatMember[]> {
     return this.call('getVoiceChatMembers', { chat_id: chatId });
+  }
+
+  /** Request a subscribe-only ticket for a single isolated listening room. */
+  listenVoice(chatId: string, room?: string, signal?: AbortSignal): Promise<VoiceListeningResult> {
+    return this.call('listenVoice', { chat_id: chatId, room }, { signal });
+  }
+
+  stopListeningVoice(chatId: string, room?: string): Promise<true> {
+    return this.call('stopListeningVoice', { chat_id: chatId, room });
   }
 }
 

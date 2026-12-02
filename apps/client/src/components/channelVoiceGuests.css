@@ -1,0 +1,78 @@
+.voice-guest-panel {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.voice-guest-panel :is(h3, p, ul) {
+  margin: 0;
+}
+
+.voice-guest-panel .field {
+  margin: 0;
+}
+
+.voice-guest-invites {
+  display: grid;
+  gap: var(--sp-3);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+
+.voice-guest-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.voice-guest-copy,
+.voice-guest-list > li {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--bg-2);
+}
+
+.voice-guest-copy input {
+  flex: 1 1 13rem;
+  width: 100%;
+  min-width: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  background: var(--bg-3);
+  color: var(--text);
+}
+
+.voice-guest-copy input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.voice-guest-list {
+  display: grid;
+  gap: var(--sp-2);
+  list-style: none;
+  padding: 0;
+}
+
+.voice-guest-summary {
+  display: grid;
+  gap: var(--sp-1);
+  overflow-wrap: anywhere;
+}
+
+.voice-guest-badge {
+  display: inline-block;
+  flex: none;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--bg-3);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.55;
+  white-space: nowrap;
+}

@@ -92,6 +92,10 @@ function checkWs(file: Doc, text: string, expected: number): void {
   const number = /^(\d+)(?:\b|$)/.exec(cell)?.[1];
   assert.equal(number === undefined ? null : Number(number), expected, `R371/WS/${file}`);
 }
+function sdkArchiveParts(pkg: Package, index: number): { prefix: string; suffix: string } {
+  if (index === 2) return { prefix: `./${pkg.name.replaceAll('-', '_')}-`, suffix: '-py3-none-any.whl' };
+  return { prefix: `./${pkg.name.replace(/^@/, '').replace('/', '-')}-`, suffix: '.tgz' };
+}
 function checkSdk(file: Doc, text: string, expected: Package[]): void {
   const section = sdkSection(text);
   const listed: string[] = [];
@@ -102,15 +106,25 @@ function checkSdk(file: Doc, text: string, expected: Package[]): void {
     if (bullet) listed.push(`${bullet[1]}:${bullet[2]}`);
   }
   assert.deepEqual(listed.sort(), expected.map((pkg, index) => `${index < 2 ? 'npm' : 'PyPI'}:${pkg.name}`).sort(), `R371/SDK_NAMES/${file}`);
-  const shared = only(lines(section).filter(line => /^(?:Первая версия всех трёх|The first version of all three|Published, MIT, version)/.test(line)), 'общая версия SDK');
-  const documented = /(?:Первая версия всех трёх — `|The first version of all three is `|Published, MIT, version )(\d+\.\d+\.\d+)/.exec(shared)?.[1];
-  setup(documented !== undefined, 'число в общей версии SDK');
+  const release = /^(?:Official SDK packages \(MIT\)\. )?SDK `(\d+\.\d+\.\d+)` /;
+  const documented = only(lines(section).flatMap(line => {
+    const version = release.exec(line)?.[1];
+    return version === undefined ? [] : [version];
+  }), 'общая версия SDK');
   for (const pkg of expected) assert.equal(documented, pkg.version, `R371/SDK_VERSION/${file}/${pkg.name}`);
-  // В краткой справке дополнительно есть конкретный pin Python: он не должен отстать от общей версии.
+  // Краткая справка показывает установку из локальных архивов. Каждый пример должен совпадать со своим манифестом.
   if (file === 'docs/bots-llm.md') {
-    const pin = only(lines(section).filter(line => /^- Install:/.test(line)), 'установка SDK').match(/==(\d+\.\d+\.\d+)/)?.[1];
-    setup(pin !== undefined, 'pin Python');
-    assert.equal(pin, expected[2]!.version, `R371/SDK_PIN/${file}`);
+    for (const [index, pkg] of expected.entries()) {
+      const command = index === 2 ? /`python -m pip install ([^`\n]+)`/g : /`npm install ([^`\n]+)`/g;
+      const args = [...section.matchAll(command)].flatMap(match => match[1]!.split(/\s+/));
+      const { prefix, suffix } = sdkArchiveParts(pkg, index);
+      const pins = args.flatMap(arg => {
+        if (!arg.startsWith(prefix) || !arg.endsWith(suffix)) return [];
+        const version = arg.slice(prefix.length, -suffix.length);
+        return /^\d+\.\d+\.\d+$/.test(version) ? [version] : [];
+      });
+      assert.equal(only(pins, `архив ${pkg.name}`), pkg.version, `R371/SDK_PIN/${file}/${pkg.name}`);
+    }
   }
 }
 function checkReady(file: Doc, text: string): void {
@@ -171,6 +185,11 @@ for (let index = 0; index < MANIFESTS.length; index++) {
     const changed = manifestTexts.map((text, at) => at === index ? bumpManifest(text, index, old.version, version) : text);
     const expected = packages(changed);
     for (const file of DOCS) killed(() => checkSdk(file, docTexts[file], expected), `R371/SDK_VERSION/${file}/${old.name}`, old.version, version);
+
+    const file = 'docs/bots-llm.md';
+    const { prefix, suffix } = sdkArchiveParts(old, index);
+    const changedArchive = replaceOnce(docTexts[file], `${prefix}${old.version}${suffix}`, `${prefix}${version}${suffix}`);
+    killed(() => checkSdk(file, changedArchive, currentPackages), `R371/SDK_PIN/${file}/${old.name}`, version, old.version);
   });
 }
 // Класс ошибки: жёстко зашитая единица даёт ложную тревогу при согласованной смене контракта.
@@ -183,7 +202,7 @@ it('R371 согласованное изменение лимита в коде 
     checkWs(file, replaceOnce(docTexts[file], row, cells.join('|')), wsLimit(changedRules));
   }
 });
-// Класс ошибки: фиксация 0.1.0 в тесте вместо сверки с настоящими манифестами.
+// Класс ошибки: фиксация номера релиза в тесте вместо сверки с настоящими манифестами.
 it('R371 согласованное повышение версии всех трёх SDK и документации принимается', () => {
   const old = currentPackages[0]!.version, next = nextVersion(old);
   setup(currentPackages.every(pkg => pkg.version === old), 'общая версия всех трёх SDK');
@@ -191,7 +210,7 @@ it('R371 согласованное повышение версии всех т�
   for (const file of DOCS) {
     const section = sdkSection(docTexts[file]);
     const occurrences = section.split(old).length - 1;
-    budget(occurrences > 0 && occurrences <= 4, 'замены версии в SDK');
+    budget(occurrences > 0 && occurrences <= 5, 'замены версии в SDK');
     checkSdk(file, replaceOnce(docTexts[file], section, section.replaceAll(old, next)), expected);
   }
 });

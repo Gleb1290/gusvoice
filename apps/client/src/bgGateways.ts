@@ -58,6 +58,28 @@ export type BgVoiceEvent = {
 };
 const voiceListeners = new Set<(e: BgVoiceEvent) => void>();
 
+export interface OwnerBotListeningEvent {
+  instanceId: string | null;
+  userId: string;
+  botId: string;
+  allowed: boolean;
+}
+
+const ownerBotListeningListeners = new Set<(event: OwnerBotListeningEvent) => void>();
+
+export function onOwnerBotListening(fn: (event: OwnerBotListeningEvent) => void): () => void {
+  ownerBotListeningListeners.add(fn);
+  return () => { ownerBotListeningListeners.delete(fn); };
+}
+
+export function deliverOwnerBotListening(instanceId: string | null, userId: string | null, payload: unknown): void {
+  if (!userId || !payload || typeof payload !== 'object') return;
+  const { t, botId, allowed } = payload as { t?: unknown; botId?: unknown; allowed?: unknown };
+  if (t !== 'self.botListening' || typeof botId !== 'string' || !botId.trim() || botId.length > 128 ||
+      typeof allowed !== 'boolean') return;
+  for (const listener of ownerBotListeningListeners) listener({ instanceId, userId, botId, allowed });
+}
+
 /**
  * Событие `federation.guest_links` с ФОНОВОГО шлюза (15.10): дом этой записи сообщает, что связка с инстансом, где человек
  * гость, сменилась. Подписчик — `guestGone.ts` (перечитать «Где я гость» у этого дома); модуль сам стор не трогает.
@@ -324,6 +346,8 @@ async function open(inst: Instance, link: BgLink): Promise<void> {
         for (const l of guestLinksListeners) l(link.instanceId);
         return;
       }
+      case 'self.botListening':
+        return deliverOwnerBotListening(link.instanceId, link.userId, msg);
       case 'voice.move':
       case 'server.access_closed': {
         for (const l of voiceListeners) l({ instanceId: link.instanceId, msg });

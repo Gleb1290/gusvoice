@@ -492,6 +492,15 @@ export const joinVoiceParams = z.object({
 /** `leaveVoice`: с `chat_id` — из этого канала, без — из всех. */
 export const leaveVoiceParams = z.object({ chat_id: id.optional() });
 export const getVoiceChatMembersParams = z.object({ chat_id: id });
+export const voiceListeningParams = z.object({
+  chat_id: id,
+  room: z.string().regex(/^botlisten_[A-Za-z0-9_-]{43}$/).optional(),
+});
+
+export const wireVoiceListening = z.object({
+  url: z.string(), token: z.string(), room: z.string(), expires_in: z.number(), renew_in: z.number(),
+}).meta({ id: 'VoiceListeningResult' });
+export type WireVoiceListening = z.infer<typeof wireVoiceListening>;
 
 /** Ответ `joinVoice`: куда и с чем подключаться к LiveKit (токен живёт `expires_in` с, дальше его продлевает сам LiveKit). */
 export const wireJoinVoice = z.object({

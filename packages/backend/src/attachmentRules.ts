@@ -212,6 +212,8 @@ export function parseRange(header: string | undefined, size: number): { start: n
  * ссылка — ключ на предъявителя. id вложения оставляем — по нему разбирают жалобы.
  */
 export function redactLogUrl(url: string, route?: string): string {
+  if (route?.includes('/voice-guest/invites/:code')) return route;
+  if (/\/voice-guest\/invites\//i.test(url)) return '/api/voice-guest/invites/…';
   // Fastify уже сопоставил путь (в том числе с URL-кодированием) с шаблоном.
   if (route?.endsWith('/webhooks/:id/:token') || route?.includes('/bot/v1/')) return route;
   // У Bot API параметры GET содержат текст сообщений. У входящего вебхука сам путь даёт право отправки.

@@ -183,7 +183,7 @@ export interface Update {
  * (`packages/backend/src/bots/botRules.ts`); равенство держит `packages/backend/src/bots/botWireSdk.ts`. Провод меняется
  * только добавлениями: сервер новее SDK — работает, но новых методов и полей SDK ещё не знает (`bot.start()` скажет в лог).
  */
-export const SDK_API_VERSION = 4;
+export const SDK_API_VERSION = 5;
 export const UPDATE_TYPES = ['message', 'edited_message', 'message_deleted', 'my_chat_member', 'callback_query', 'message_reaction', 'chat_member', 'voice_state'] as const;
 export type UpdateType = (typeof UPDATE_TYPES)[number];
 
@@ -454,4 +454,19 @@ export interface LeaveVoiceParams {
 }
 export interface GetVoiceChatMembersParams {
   chat_id: string;
+}
+
+/** Separate receive-only LiveKit room for one listening lease. */
+export interface VoiceListeningResult {
+  url: string;
+  token: string;
+  room: string;
+  expires_in: number;
+  renew_in: number;
+}
+
+export interface VoiceListeningParams {
+  chat_id: string;
+  /** Existing isolated room when renewing or stopping one specific generation. */
+  room?: string;
 }

@@ -45,6 +45,27 @@ function connection(leave: () => Promise<void> = async () => {}): VoiceConnectio
   // BotVoice использует только state/leave; отсутствие аудиометодов намеренно ловит расширение границы.
   return { state: 'connected', leave } as VoiceConnection;
 }
+
+it('приём подключается через отдельное дополнение один раз на канал и закрывается при остановке бота', async () => {
+  let listening = 0;
+  let closes = 0;
+  let close!: () => void;
+  const closed = new Promise<{ reason: 'closed' }>((resolve) => { close = () => resolve({ reason: 'closed' }); });
+  const h = harness(source, {
+    joinVoice: async () => { throw new Error('В основную комнату автоматически не входим'); },
+    listenVoice: async (host, channelId, options) => {
+      ++listening;
+      assert.equal(typeof host.api.listenVoice, 'function');
+      assert.equal(typeof options.onFrame, 'function');
+      return { channelId, room: 'isolated', closed, async close() { ++closes; close(); } };
+    },
+  });
+  assert.equal((await h.bot.voice.listen('channel', { onFrame() {} })).channelId, 'channel');
+  await assert.rejects(h.bot.voice.listen('channel', { onFrame() {} }), /already has a listener/);
+  await h.bot.stop();
+  assert.equal(listening, 1);
+  assert.equal(closes, 1);
+});
 function notFound(name: string, code = 'ERR_MODULE_NOT_FOUND'): Error & { code: string } {
   return Object.assign(new Error(`Cannot find package '${name}' imported from synthetic/bot.js`), { code });
 }

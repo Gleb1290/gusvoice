@@ -22,6 +22,39 @@
   </nav>
 </header>
 <main id="start">
+<section id="voice-guest" class="wrap guest-landing" hidden>
+  <section class="guest-card" aria-labelledby="guest-title">
+    <span class="guest-badge">Гость</span>
+    <p id="guest-server" class="guest-server" hidden></p>
+    <h1 id="guest-title">Гостевой голос</h1>
+    <p id="guest-details" class="guest-details" hidden></p>
+    <form id="guest-join" class="guest-form" hidden>
+      <label id="guest-nickname-field">Имя в голосе
+        <input id="guest-nickname" name="nickname" type="text" required maxlength="64" autocomplete="nickname" enterkeyhint="go">
+      </label>
+      <button class="primary" type="submit">Войти гостем</button>
+    </form>
+    <p id="guest-status" class="guest-status" role="status" tabindex="-1">Проверяем приглашение…</p>
+    <section id="guest-people" class="guest-people" aria-labelledby="guest-people-title" hidden>
+      <h2 id="guest-people-title">В голосе</h2>
+      <ul></ul>
+    </section>
+    <section id="guest-bot-listening" class="guest-bot-listening" aria-labelledby="guest-bot-listening-title" hidden>
+      <h2 id="guest-bot-listening-title"><span aria-hidden="true">👂</span> Доступ ботов к микрофону</h2>
+      <p>Если разрешить, бот сможет получать и записывать звук твоего микрофона в этом канале. Этот браузер запомнит выбор для каждого бота и применит его при новом гостевом подключении, когда бот появится. Отозвать разрешение можно здесь.</p>
+      <p role="status"></p>
+      <ul aria-live="polite"></ul>
+    </section>
+    <div id="guest-controls" class="guest-actions" hidden>
+      <button id="guest-audio" class="primary" type="button" hidden>Включить звук</button>
+      <button id="guest-mic" type="button" hidden>Включить микрофон</button>
+      <button id="guest-leave" type="button" hidden>Выйти окончательно</button>
+    </div>
+    <button id="guest-retry" class="primary" type="button" hidden>Повторить проверку</button>
+    <div id="guest-tracks" hidden></div>
+  </section>
+  <noscript>Для голосового канала нужно включить JavaScript.</noscript>
+</section>
   <section class="hero wrap">
     <div class="intro">
       <div id="invite-intro" hidden>
@@ -77,6 +110,7 @@
     </div>
   </section>
 </main>
+
 <footer><div class="wrap foot"><span class="brand"><img src="/download/media/head.png" width="32" height="32" alt="">GusVoice</span>
   <a href="https://github.com/Gleb1290/gusvoice" rel="noreferrer"><span data-en="Source & self-hosting">Исходники и свой сервер</span> ↗</a></div></footer>
 </body>

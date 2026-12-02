@@ -15,6 +15,7 @@ import type { BOT_API_VERSION } from '../../backend/src/bots/botRules.js';
 // Только тип сервера: импорт не выполняется и не поднимает backend/env/LiveKit.
 const serverVersion: typeof BOT_API_VERSION = wireModule.SDK_API_VERSION;
 const sdkVersion: typeof wireModule.SDK_API_VERSION = serverVersion;
+const futureVersion = sdkVersion + 1;
 const source = readFileSync(new URL('./bot.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const me: BotUser = { id: 'bot', username: 'VersionBot', display_name: 'Версии', bot: true, description: '', about: '', public: true };
 const flush = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -87,37 +88,38 @@ function harness(raw = source, version?: unknown, features = ['unrecognized-futu
   }
   return { bot, cycle, warnings, repeatVersionSignal, counts: () => ({ getMeCalls, polls }) };
 }
-it('R307 SDK и сервер знают один Bot API 4 — двусторонний типовой контракт', () => assert.equal(sdkVersion, 4));
+it('SDK и сервер знают Bot API 5 с изолированным голосовым приёмом', () => assert.equal(sdkVersion, 5));
 async function once(raw = source, mode: Mode = 'polling') {
-  const h = harness(raw, 5);
+  const h = harness(raw, futureVersion);
   await h.cycle(mode, async () => {
     assert.equal(h.warnings().length, 1, 'R307 старт предупреждает о новом сервере');
     await h.repeatVersionSignal();
     assert.equal(h.warnings().length, 1, 'R307 версия предупреждается один раз');
-    assert.match(h.warnings()[0], /Bot API 5, this SDK knows 4:.*keeps working.*update @gusvoice\/bot/);
+    assert.ok(h.warnings()[0].includes(`Bot API ${futureVersion}, this SDK knows ${sdkVersion}:`));
+    assert.match(h.warnings()[0], /keeps working.*update @gusvoice\/bot/);
   });
 }
 for (const mode of ['polling', 'ws'] as const) {
-  it(`R307 ${mode}: сервер 5 продолжает работу, повтор getMe/hello не дублирует предупреждение`, () => once(source, mode));
-  for (const [name, version] of [['равная', 4], ['меньшая', 3], ['нет поля', undefined], ['строка', '5'], ['null', null], ['NaN', NaN]] as const) {
+  it(`R307 ${mode}: более новый сервер продолжает работу, повтор getMe/hello не дублирует предупреждение`, () => once(source, mode));
+  for (const [name, version] of [['равная', sdkVersion], ['меньшая', sdkVersion - 1], ['нет поля', undefined], ['строка', String(futureVersion)], ['null', null], ['NaN', NaN]] as const) {
     it(`R307 ${mode}: ${name} версия и неизвестные features не вызывают предупреждение`, async () => {
       const h = harness(source, version);
       await h.cycle(mode, async () => { await h.repeatVersionSignal(); assert.equal(h.warnings().length, 0, 'R307 равная и старая версии молчат'); });
     });
   }
-  it(`R307 ${mode}: после stop новый start снова предупреждает о сервере 5`, async () => {
-    const h = harness(source, 5);
+  it(`R307 ${mode}: после stop новый start снова предупреждает о более новом сервере`, async () => {
+    const h = harness(source, futureVersion);
     for (const expected of [1, 2]) await h.cycle(mode, async () => {
       await h.repeatVersionSignal(); assert.equal(h.warnings().length, expected, 'R307 новый start сбрасывает предупреждение');
     });
   });
 }
 async function restart(raw = source) {
-  const h = harness(raw, 5);
+  const h = harness(raw, futureVersion);
   for (const expected of [1, 2]) await h.cycle('polling', async () => assert.equal(h.warnings().length, expected, 'R307 новый start сбрасывает предупреждение'));
 }
 async function equal(raw = source) {
-  const h = harness(raw, 4);
+  const h = harness(raw, sdkVersion);
   await h.cycle('polling', async () => assert.equal(h.warnings().length, 0, 'R307 равная и старая версии молчат'));
 }
 for (const c of [

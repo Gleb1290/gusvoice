@@ -3,6 +3,7 @@ import { counterfact } from '../../shared/test/counterfacts.js';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { isVoiceAccountIdentity } from '@gusvoice/shared';
 import ts from 'typescript';
 import {
   gooseCooldownKey,
@@ -12,14 +13,16 @@ import {
   gooseTokenKey,
   gooseTokenTtlMs,
 } from './gooseRules.js';
+import { planSamples, type ChannelSnapshot } from './voiceActivityRules.js';
 
 type OfferGoose = (serverId: string, userId: string, economy: object, at: { peers: number }) => Promise<void>;
-type GooseModule = { __testOfferGoose: OfferGoose };
+type GooseModule = { __testOfferGoose: OfferGoose; __testReadSnapshot: () => Promise<ChannelSnapshot[]> };
 
 type HarnessOptions = {
   claimResult?: string | null;
   currentOfferId?: string | null;
   cooldownActive?: boolean;
+  rosters?: Record<string, string[]>;
 };
 
 function makeHarness(options: HarnessOptions = {}, rawSource?: string) {
@@ -30,6 +33,16 @@ function makeHarness(options: HarnessOptions = {}, rawSource?: string) {
   const curKey = gooseCurrentKey('server', 'user');
   const cooldownKey = gooseCooldownKey('server', 'user');
   const redis = {
+    async smembers() { return Object.keys(options.rosters ?? {}); },
+    pipeline() {
+      const channelIds: string[] = [];
+      return {
+        get(key: string) { channelIds.push(key.slice('presence:ch:'.length)); },
+        async exec() {
+          return channelIds.map((id) => [null, JSON.stringify(options.rosters?.[id]?.map((userId) => ({ userId })))]);
+        },
+      };
+    },
     async exists(key: string) {
       operations.push({ op: 'exists', key });
       return key === cooldownKey && options.cooldownActive ? 1 : 0;
@@ -46,12 +59,14 @@ function makeHarness(options: HarnessOptions = {}, rawSource?: string) {
     },
   };
   const deps: Record<string, unknown> = {
-    '@gusvoice/shared': { previewAllows: () => true },
-    'drizzle-orm': { inArray: () => ({}) },
+    '@gusvoice/shared': { isVoiceAccountIdentity, previewAllows: () => true },
+    'drizzle-orm': { inArray: (_field: unknown, ids: string[]) => ids },
     './coins.js': { creditVoice: async () => {}, economyFor: async () => new Map() },
     './gooseRules.js': { gooseCooldownKey, gooseCurrentKey, gooseEnabled, gooseOfferAllowed, gooseTokenKey, gooseTokenTtlMs },
     './seasons.js': { closeSeasonIfNeeded: async () => {} },
-    './db/index.js': { db: {} },
+    './db/index.js': { db: {
+      select: () => ({ from: () => ({ where: async (ids: string[]) => ids.map((id) => ({ id, serverId: 'server' })) }) }),
+    } },
     './db/schema.js': { channels: {}, users: {}, voiceActivity: {} },
     './env.js': { env: { economyPreviewUsers: [] } },
     './realtime.js': {
@@ -65,7 +80,7 @@ function makeHarness(options: HarnessOptions = {}, rawSource?: string) {
   const source = rawSource ?? readFileSync(new URL('./voiceActivity.ts', import.meta.url), 'utf8');
   // Транспилируем весь модуль и только добавляем доступ к его локальной функции для теста.
   // Тело offerGoose остаётся исходным: это ловит ошибки в реальных ветках, не в копии функции.
-  const withTestExport = `${source}\nexport { offerGoose as __testOfferGoose };\n`;
+  const withTestExport = `${source}\nexport { offerGoose as __testOfferGoose, readSnapshot as __testReadSnapshot };\n`;
   const compiled = ts.transpileModule(withTestExport, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -80,8 +95,26 @@ function makeHarness(options: HarnessOptions = {}, rawSource?: string) {
     console: { error: (...args: unknown[]) => { errors.push(args); } },
     Date: class extends Date { static now() { return 1_000; } },
   });
-  return { offerGoose: module.exports.__testOfferGoose, operations, pushes, errors, curKey, cooldownKey };
+  return {
+    offerGoose: module.exports.__testOfferGoose, readSnapshot: module.exports.__testReadSnapshot,
+    operations, pushes, errors, curKey, cooldownKey,
+  };
 }
+
+it('служебные участники в кэше presence не дают курсоров, голосовой статистики или множителя компании', async () => {
+  const h = makeHarness({ rosters: {
+    mixed: ['person', 'botlisten:lease', 'voiceguest:session'],
+    technical: ['botlisten:other', 'botlisten-relay:other'],
+  } });
+  const snapshot = await h.readSnapshot();
+  assert.deepEqual(Array.from(snapshot, ({ channelId, participants }) =>
+    [channelId, Array.from(participants, ({ userId }) => userId)]), [['mixed', ['person']]]);
+  const result = planSamples(snapshot, new Map([
+    ['person', 1000], ['botlisten:lease', 1000], ['botlisten:other', 1000],
+  ]), 61_000);
+  assert.deepEqual(result.samples.map(({ userId, seconds, peers }) => [userId, seconds, peers]), [['person', 60, 0]]);
+  assert.deepEqual([...result.cursors.keys()], ['person']);
+});
 
 function changeOnce(source: string, from: string, to: string): string {
   assert.equal(source.split(from).length, 2, `якорь мутанта должен встретиться ровно один раз: ${from}`);

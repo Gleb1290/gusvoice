@@ -36,7 +36,7 @@ import { usePhoneLayout } from '../phoneLayout';
 import type { DropHint } from '../channelSidebarRules';
 import { computeReorder, dropHintForRow, rowClickOpensCard } from '../channelSidebarRules';
 import { economyVisible } from '../economyVisible';
-import { botAcceptsSocial, botsAfterHumans, showDeafened, showMicOff } from '../voiceRules';
+import { botAcceptsSocial, botsAfterHumans, isVoiceGuest, showDeafened, showMicOff } from '../voiceRules';
 
 export function ChannelSidebar() {
   const bootstrap = useStore((s) => s.bootstrap);
@@ -64,6 +64,7 @@ export function ChannelSidebar() {
   const openChannel = useStore((s) => s.openChannel);
   const enterVoiceChannel = useStore((s) => s.enterVoiceChannel);
   const voice = useStore((s) => s.voice);
+  const voiceBotEars = useStore((s) => s.voiceBotEars);
   const presence = useStore((s) => s.presence);
   const nameOf = useNameResolver();
   const liveVoice = useStore((s) => s.liveVoice);
@@ -376,8 +377,12 @@ export function ChannelSidebar() {
               const isMe = p.userId === user?.id;
               // Presence приходит от отдельного сервиса и про ники не знает — подставляем из
               // ростера здесь же, иначе сайдбар остаётся с обычным именем (#73).
-              const pname = nameOf(p.userId, p.displayName);
-              const isBot = p.bot === true;
+              const isGuest = isVoiceGuest(p.userId);
+              const pname = isGuest ? p.displayName || 'Гость' : nameOf(p.userId, p.displayName);
+              const isBot = !isGuest && p.bot === true;
+              const ear = voiceBotEars?.channelId === c.id && voiceBotEars.token === voice?.token && voiceIsHere(voice)
+                ? voiceBotEars.labels.get(p.userId)
+                : undefined;
               const speaking = live?.speaking ?? false;
               const muted = isMe ? selfMuted : live ? live.muted : p.muted;
               const deafened = isMe ? selfDeafened : live ? live.deafened : p.deafened;
@@ -385,15 +390,15 @@ export function ChannelSidebar() {
               // 🔴 Рамку даём только тем, кого ДЕЙСТВИТЕЛЬНО можно типнуть: сервер требует, чтобы
               // оба сидели в ЭТОМ канале (`tipRules`), поэтому обводка на человеке из соседнего
               // канала или на себе была бы обещанием отказа. Рамка = «сюда попадёшь».
-              const canTip = botAcceptsSocial(isBot) && canTipRow(tipAlt, isMe, voice?.channelId ?? null, c.id);
+              const canTip = !isGuest && botAcceptsSocial(isBot) && canTipRow(tipAlt, isMe, voice?.channelId ?? null, c.id);
               return (
                 <li
                   key={p.userId}
                   // Метка для карточки: по ней слушатель «нажали мимо» узнаёт строку того же
                   // человека и не гасит закреплённую карточку раньше её собственного onClick.
                   data-pp={p.userId}
-                  className={`${canMoveMembers ? 'pp-draggable' : ''} ${pdrag?.userId === p.userId ? 'pp-dragging' : ''}`}
-                  onContextMenu={(e) =>
+                  className={`${canMoveMembers && !isGuest ? 'pp-draggable' : ''} ${pdrag?.userId === p.userId ? 'pp-dragging' : ''}`}
+                  onContextMenu={isGuest ? undefined : (e) =>
                     openUserMenu(e, {
                       userId: p.userId,
                       name: pname,
@@ -404,7 +409,7 @@ export function ChannelSidebar() {
                       bot: isBot || undefined,
                     })
                   }
-                  onPointerDown={(e) => canMoveMembers && onPpDown(e, p.userId, pname, c.id)}
+                  onPointerDown={(e) => !isGuest && canMoveMembers && onPpDown(e, p.userId, pname, c.id)}
                   onPointerMove={onPpMove}
                   onPointerUp={onPpUp}
                   onPointerCancel={onPpCancel}
@@ -412,7 +417,7 @@ export function ChannelSidebar() {
                   // Превью показа (#115). Вешаем на ВСЮ строку, а не на иконку: попасть мышкой в
                   // значок 14 px труднее, чем навести на человека, а смысл наводки тот же.
                   onMouseEnter={
-                    screensharing
+                    screensharing && !isGuest
                       ? (e) =>
                           previewEnter(e.currentTarget, {
                             channelId: c.id,
@@ -423,11 +428,11 @@ export function ChannelSidebar() {
                           })
                       : undefined
                   }
-                  onMouseLeave={screensharing ? previewLeave : undefined}
+                  onMouseLeave={screensharing && !isGuest ? previewLeave : undefined}
                   // ЛКМ открывает ту же карточку закреплённой — и у показывающего, и у обычного
                   // человека (наведением она по-прежнему всплывает только у показывающих: иначе
                   // карточка выскакивала бы на каждого, мимо кого провели мышкой).
-                  onClick={(e) => {
+                  onClick={isGuest ? undefined : (e) => {
                     const afterDrag = pClickAfterDrag.current;
                     pClickAfterDrag.current = false;
                     if (!rowClickOpensCard({ altKey: e.altKey, afterDrag })) return;
@@ -441,15 +446,15 @@ export function ChannelSidebar() {
                   }}
                 >
                   <span className={`pava ${speaking ? 'speaking' : ''}`}>
-                    <Avatar url={p.avatarUrl} animatedUrl={animatedOf(p.userId)} name={pname} size={22} fallback="icon" />
-                    {p.userId === crownId && <CrownMark size={12} />}
+                    <Avatar url={isGuest ? null : p.avatarUrl} animatedUrl={isGuest ? undefined : animatedOf(p.userId)} name={pname} size={22} fallback="icon" />
+                    {!isGuest && p.userId === crownId && <CrownMark size={12} />}
                   </span>
                   {/* 🔴 Рамка живёт на ВНУТРЕННЕМ спане, а не на `.pname`. Тот растянут (`flex: 1`)
                       до самых значков, и обводка по нему обвела бы половину пустой строки, а не
                       ник. Внутренний спан обнимает ровно текст — и рамка совпадает с тем, куда
                       можно попасть мышью. ⚠️ `outline`, а не `border`: рамка не занимает места,
                       поэтому нажатие Alt не дёргает строку. */}
-                  <span className={`pname${crownGlow(p.userId === crownId)}`}>
+                  <span className={`pname${crownGlow(!isGuest && p.userId === crownId)}`}>
                     {canTip ? (
                       <span
                         className={`pname-tip${tipBusyId === p.userId ? ' pname-tip-busy' : ''}`}
@@ -466,7 +471,7 @@ export function ChannelSidebar() {
                     ) : (
                       pname
                     )}
-                    <GuestMark home={guestHomeOf(p.userId)} size={10} />
+                    {!isGuest && <GuestMark home={guestHomeOf(p.userId)} size={10} />}
                     {/* Текст значка — как `botRules.BOT_TAG_TEXT` (импорт не тянем: проверка держит закрытый перечень импортов). */}
                     {isBot && (
                       <span className="bot-tag" title="Это бот: им управляет программа его владельца">
@@ -478,6 +483,7 @@ export function ChannelSidebar() {
                       всегда стоит там, где ник кончается и начинаются значки — «справа от ника, до
                       генерала канала». Нулевая ширина обязательна: подсказка приходит и уходит, а
                       строка от этого дёргаться не должна. */}
+                  {isGuest && <span className="voice-guest-badge">Гость</span>}
                   <span className="tip-hint-slot">
                     {hintsFor(tipHints, p.userId).map((h, i) => (
                       <span
@@ -496,7 +502,7 @@ export function ChannelSidebar() {
                       чужим продуктам показал то же самое — Telegram пишет Owner/Admin текстом,
                       Discourse и Reddit отдали щит модератору, корону Discord держит за владельцем.
                       ⚠️ И корона у нас УЖЕ занята победителем сезона, на этих же строках. */}
-                  {c.generalUserId === p.userId ? <span className="vp-general">Генерал</span> : null}
+                  {!isGuest && c.generalUserId === p.userId ? <span className="vp-general">Генерал</span> : null}
                   {screensharing ? (
                     <span className="vp-flag" title="Показывает экран">
                       <Icon name="screen-share" size={14} />
@@ -515,6 +521,7 @@ export function ChannelSidebar() {
                       <Icon name="music" size={14} />
                     </span>
                   ) : null}
+                  {ear && <span className="vp-flag bot-ear" role="img" aria-label={ear} title={ear}><Icon name="ear" size={14} /></span>}
                 </li>
               );
             })}

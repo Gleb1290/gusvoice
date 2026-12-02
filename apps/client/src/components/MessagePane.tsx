@@ -6923,6 +6923,8 @@ export function MessagePane({
     const t = e.target as Element;
     // Порталы строк (окно «Открыть ссылку?» у ссылки) всплывают сюда по дереву React, а в ленте их нет.
     if (!list.contains(t)) return;
+    // Плеер захватил указатель для перемотки. Нативный drag строки отменил бы этот захват.
+    if (!selecting && t.closest('.voice-wave, .att-audio-seek')) return;
     armMsgDrag(e, t);
     const kind = selectPress({
       mouse: e.pointerType === 'mouse' && e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey,

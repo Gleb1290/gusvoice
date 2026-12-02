@@ -7,7 +7,7 @@ import { useStore } from '../store';
 import { Avatar } from './Avatar';
 import { Icon } from './Icon';
 import { useUserMenu, type UserMenuTarget } from './UserContextMenu';
-import { botsAfterHumans, isVoiceBot, showDeafened, showMicOff } from '../voiceRules';
+import { botsAfterHumans, isVoiceBot, isVoiceGuest, showDeafened, showMicOff } from '../voiceRules';
 
 export function avatarFromMetadata(metadata?: string): string | null {
   if (!metadata) return null;
@@ -32,13 +32,15 @@ export function useParticipantFlags(p: Participant) {
       .on(ParticipantEvent.TrackUnmuted, rerender)
       .on(ParticipantEvent.TrackPublished, rerender)
       .on(ParticipantEvent.TrackUnpublished, rerender)
-      .on(ParticipantEvent.AttributesChanged, rerender);
+      .on(ParticipantEvent.AttributesChanged, rerender)
+      .on(ParticipantEvent.ParticipantMetadataChanged, rerender);
     return () => {
       p.off(ParticipantEvent.TrackMuted, rerender)
         .off(ParticipantEvent.TrackUnmuted, rerender)
         .off(ParticipantEvent.TrackPublished, rerender)
         .off(ParticipantEvent.TrackUnpublished, rerender)
-        .off(ParticipantEvent.AttributesChanged, rerender);
+        .off(ParticipantEvent.AttributesChanged, rerender)
+        .off(ParticipantEvent.ParticipantMetadataChanged, rerender);
     };
   }, [p]);
 
@@ -76,12 +78,17 @@ function ParticipantRow({
   const serverMuted = useStore(
     (s) => (channelId ? s.presence[channelId]?.find((x) => x.userId === p.identity)?.serverMuted : false) ?? false,
   );
-  const isBot = useStore((s) => isVoiceBot(p.identity, channelId ? s.presence[channelId] : undefined, p.metadata));
+  const isGuest = isVoiceGuest(p.identity);
+  const isBot = useStore((s) => !isGuest && isVoiceBot(p.identity, channelId ? s.presence[channelId] : undefined, p.metadata));
+  const ear = useStore((s) => {
+    const ears = s.voiceBotEars;
+    return ears && ears.channelId === channelId && ears.token === s.voice?.token ? ears.labels.get(p.identity) : undefined;
+  });
   const voiceNameOf = useVoiceName();
 
   // Имя в токене LiveKit вшито на 4 часа, поэтому ник подставляем из ростера на отрисовке (#73).
-  const name = voiceNameOf(p);
-  const target: UserMenuTarget = {
+  const name = isGuest ? p.name || 'Гость' : voiceNameOf(p);
+  const target: UserMenuTarget | null = isGuest ? null : {
     userId: p.identity,
     name,
     avatarUrl: avatarFromMetadata(p.metadata),
@@ -95,9 +102,9 @@ function ParticipantRow({
   return (
     <li
       className={`vp-row ${speaking ? 'speaking' : ''}`}
-      onContextMenu={p.isLocal ? undefined : (e) => openMenu(e, target)}
+      onContextMenu={p.isLocal || !target ? undefined : (e) => openMenu(e, target)}
     >
-      <Avatar url={avatarFromMetadata(p.metadata)} name={name} size={30} />
+      <Avatar url={isGuest ? null : avatarFromMetadata(p.metadata)} name={name} size={30} />
       <span className="vp-name">
         {name}
         {p.isLocal ? ' (вы)' : ''}
@@ -108,6 +115,7 @@ function ParticipantRow({
           </span>
         )}
       </span>
+      {isGuest && <span className="voice-guest-badge">Гость</span>}
       <span className="vp-icons">
         {screenSharing ? (
           <span className="vp-flag" title="Показывает экран">
@@ -127,13 +135,14 @@ function ParticipantRow({
             <Icon name="music" size={15} />
           </span>
         ) : null}
+        {ear && <span className="vp-flag bot-ear" role="img" aria-label={ear} title={ear}><Icon name="ear" size={15} /></span>}
         {!p.isLocal && locallyMuted ? (
           <span className="vp-flag off" title="Заглушён только для вас">
             <Icon name="volume-off" size={15} />
           </span>
         ) : null}
       </span>
-      {!p.isLocal && (
+      {!p.isLocal && target && (
         <button type="button" className="vp-menu-btn" title="Действия" onClick={(e) => openMenu(e, target)}>
           <Icon name="more" size={16} />
         </button>

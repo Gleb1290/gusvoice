@@ -1,3 +1,4 @@
+import { AdminBotListening } from './BotListeningAdmin';
 import {
   AVATAR_RENTAL_DAYS,
   AVATAR_RENTAL_MAX_DAYS,
@@ -467,6 +468,7 @@ const BOT_CREATOR_CARDS: { value: BotCreators; title: string; text: string }[] =
 ];
 
 function BotsTab() {
+  const [listeningBotId, setListeningBotId] = useState<string | null>(null);
   const [settings, setSettings] = useState<BotSettings | null>(null);
   const [bots, setBots] = useState<AdminBotInfo[] | null>(null);
   const [limit, setLimit] = useState('');
@@ -724,6 +726,11 @@ function BotsTab() {
                   ) : (
                     'Работает'
                   )}
+                  <div>
+                    <button type="button" className="link" aria-expanded={listeningBotId === b.id}
+                      onClick={() => setListeningBotId((id) => id === b.id ? null : b.id)}>Доступ к микрофонам</button>
+                    {listeningBotId === b.id && <AdminBotListening botId={b.id} name={b.displayName || b.username} />}
+                  </div>
                 </td>
                 <td className="cell-act">
                   <button type="button" className="link" onClick={() => void setDisabled(b, !b.disabledAt)}>
