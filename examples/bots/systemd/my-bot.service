@@ -4,7 +4,8 @@
 #   useradd --system --home /opt/my-bot --shell /usr/sbin/nologin my-bot
 #   mkdir -p /opt/my-bot /etc/my-bot && cd /opt/my-bot
 #   npm init -y >/dev/null && npm pkg set type=module
-#   npm install @gusvoice/bot@0.1.0 tsx@4.22.4       # точные версии; пока пакет не опубликован — из tarball (packages/bot-sdk/README.md)
+#   # Скопируйте gusvoice-bot-0.3.0.tgz из локальной сборки в /opt/my-bot.
+#   npm install ./gusvoice-bot-0.3.0.tgz tsx@4.22.4
 #   cp /путь/к/echo.ts bot.ts && chown -R my-bot: /opt/my-bot
 #   cp docker/bot.env.example /etc/my-bot/env && chmod 600 /etc/my-bot/env && chown root: /etc/my-bot/env
 #   # впишите токен в /etc/my-bot/env, затем:

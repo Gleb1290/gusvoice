@@ -866,6 +866,7 @@ export async function convRoutes(app: FastifyInstance): Promise<void> {
         ? { withheld: false, notifyRecipient: true }
         : dmDeliveryPlan(await isBlockedBy(access.peerId!, me));
     const res = await sendMessage(me, access, {
+      playGameEmoji: !via,
       clientId: body.clientId,
       content,
       attachments: body.attachments,
@@ -901,7 +902,7 @@ export async function convRoutes(app: FastifyInstance): Promise<void> {
       row: res.row,
       delivery: res.delivery,
       notifyRecipient: plan.notifyRecipient,
-      content,
+      content: res.row.content,
       // Вложения строки, а не число: пуш назовёт их словами (05.10, `pushRules.contentPreview`).
       attachments: res.row.attachments,
       silent,

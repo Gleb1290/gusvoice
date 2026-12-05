@@ -19,15 +19,17 @@ const TTL_MS = 6000;
  */
 export const TYPING_SEND_MS = 4000;
 /** Запись о человеке: до когда держится и что он делает (G21: «печатает» / «записывает голосовое» / «отправляет …»). */
+type DisplayAction = TypingAction | 'audio_upload';
+
 interface Entry {
   exp: number;
-  action: TypingAction;
+  action: DisplayAction;
 }
 /**
  * Что главнее (копия `typingActionRank` из `@gusvoice/shared`: этот модуль в тесте грузится отдельно, из зависимостей ему
  * разрешён один `react`, поэтому значение — а не импорт; таблицы обязаны совпадать).
  */
-const RANK: Record<TypingAction, number> = { typing: 1, sticker: 1, photo: 2, video: 2, file: 2, voice: 3, voice_upload: 3, round: 3, round_upload: 3 };
+const RANK: Record<DisplayAction, number> = { typing: 1, sticker: 1, photo: 2, video: 2, file: 2, audio_upload: 2, voice: 3, voice_upload: 3, round: 3, round_upload: 3 };
 const typing = new Map<string, Map<string, Entry>>(); // key -> userId -> запись
 const listeners = new Set<() => void>();
 let version = 0;
@@ -73,16 +75,17 @@ function ensureTimer() {
  * грузится, а человек печатает следующее, подпись мигала бы между двумя (набор шлётся каждые `TYPING_SEND_MS`, как и загрузка).
  * Слабый сигнал при этом всё равно ничего не продлевает: сильное гаснет в свой срок.
  */
-export function noteTyping(key: string, userId: string, next: TypingAction = 'typing'): void {
+export function noteTyping(key: string, userId: string, next: DisplayAction = 'typing', bot = false): void {
   let m = typing.get(key);
   if (!m) typing.set(key, (m = new Map()));
   const now = Date.now();
   const cur = m.get(userId);
-  if (cur && cur.exp > now && RANK[next] < RANK[cur.action]) {
+  if (!bot && cur && cur.exp > now && RANK[next] < RANK[cur.action]) {
     ensureTimer();
     return;
   }
-  m.set(userId, { exp: now + TTL_MS, action: next });
+  if (bot) m.set(userId, { exp: now + 5000, action: next });
+  else m.set(userId, { exp: now + TTL_MS, action: next });
   ensureTimer();
   emit();
 }
@@ -107,12 +110,13 @@ function typingUsers(key: string): string[] {
   return [...m.entries()].filter(([, e]) => e.exp > now).map(([uid]) => uid);
 }
 
-const LABELS: Record<TypingAction, string> = {
+const LABELS: Record<DisplayAction, string> = {
   typing: 'печатает',
   voice: 'записывает голосовое',
   photo: 'отправляет фото',
   video: 'отправляет видео',
   file: 'отправляет файл',
+  audio_upload: 'отправляет аудио',
   voice_upload: 'отправляет голосовое',
   sticker: 'выбирает стикер',
   // Кружок (09.10): tdesktop `lng_send_action_record_round` / Android `RecordingRound` — «записывает видеосообщение»; в ЛС и группах одинаково.
@@ -121,15 +125,19 @@ const LABELS: Record<TypingAction, string> = {
 };
 
 /** Подпись вида действия для шапки беседы и строки списка (без многоточия: его рисуют точки `.typing-dots`). */
-export function typingActionLabel(action: TypingAction): string {
+export function typingActionLabel(action: DisplayAction): string {
   return LABELS[action];
 }
 
 /** Что сейчас делает `userId` в `key` (нет живой записи — `'typing'`, хотя звать имеет смысл при `useTyping(key).includes`). */
-export function useTypingAction(key: string, userId: string): TypingAction {
-  useTyping(key);
+export function currentTypingAction(key: string, userId: string): DisplayAction {
   const e = typing.get(key)?.get(userId);
   return e && e.exp > Date.now() ? e.action : 'typing';
+}
+
+export function useTypingAction(key: string, userId: string): DisplayAction {
+  useTyping(key);
+  return currentTypingAction(key, userId);
 }
 
 /** Currently-typing userIds for a channel/dm key. Re-renders on changes; prune handled internally. */

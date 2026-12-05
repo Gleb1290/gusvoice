@@ -1,13 +1,24 @@
 # gusvoice-bot — GusVoice Bot API for Python
 
-A thin client of the [GusVoice](../../README.md) Bot API on the **standard library only** (Python 3.9+, no
-dependencies): every API method, long polling, webhook deliveries with signature check, inline buttons, retry on 429.
-The full API reference is [`docs/bots.md`](../../docs/bots.md); the machine-readable schema is
-[`docs/bot-api/openapi.json`](../../docs/bot-api/openapi.json) — the method wrappers here are generated from it.
+A Python 3.9+ client for the [GusVoice](https://github.com/Gleb1290/gusvoice) Bot API. It uses only the standard
+library and supports long polling, signed webhooks, inline buttons and retries on HTTP 429.
 
-For Bot API 5, install SDK 0.2.0 from this source tree with `python -m pip install ./packages/bot-sdk-py` or install
-the local `gusvoice_bot-0.2.0-py3-none-any.whl`. You can also copy the `gusvoice_bot/` folder next to your bot. There
-are no runtime dependencies.
+## Installation
+
+For Bot API 5, install SDK 0.2.0 from PyPI:
+
+```sh
+python -m pip install gusvoice-bot==0.2.0
+```
+
+For development with Bot API 6 and SDK 0.3.0, run this command from the root of your GusVoice repository clone:
+
+```sh
+python -m pip install ./packages/bot-sdk-py
+```
+
+See the [Bot API reference](https://github.com/Gleb1290/gusvoice/blob/main/docs/bots.md) for methods and examples.
+The SDK generates its method wrappers from the [OpenAPI schema](https://github.com/Gleb1290/gusvoice/blob/main/docs/bot-api/openapi.json).
 
 ## Quick start
 
@@ -44,8 +55,45 @@ environment, never in the code.
 
 Use polling or a webhook for updates. The SDK includes HTTP voice calls such as `join_voice()` and `leave_voice()`.
 Bot API 5 adds `listen_voice()` and `stop_listening_voice()`. These calls manage the server’s ticket for audio reception.
-A separate LiveKit integration handles media. See the [HTTP examples](../../docs/bots.md#receiving-microphone-audio-api-5)
-and [consent rules](../../docs/bots.md#bot-listening-and-consent).
+A separate LiveKit integration receives the audio. Each user must consent before the bot can receive their microphone audio.
+See the [HTTP examples for microphone audio](https://github.com/Gleb1290/gusvoice/blob/main/docs/bots.md#receiving-microphone-audio-api-5)
+and [consent rules](https://github.com/Gleb1290/gusvoice/blob/main/docs/bots.md#bot-listening-and-consent).
+
+## Activity
+
+Check the 'activity' feature before using Bot API 6 methods. This example assumes `voice_channel_id` is the target voice
+channel and `play_audio()` is your playback routine.
+
+```python
+import os
+import time
+from gusvoice_bot import Client
+
+client = Client(os.environ["GUSVOICE_BOT_TOKEN"], "https://voice.example.com")
+supports_activity = client.supports_feature("activity")
+try:
+    if supports_activity:
+        started_at = int(time.time())
+        client.set_my_activity(
+            "Playing audio", chat_id=voice_channel_id, kind="playing",
+            started_at=started_at, ends_at=started_at + 180, expires_in=180,
+        )
+    play_audio()
+finally:
+    try:
+        if supports_activity:
+            client.clear_my_activity(chat_id=voice_channel_id)
+    finally:
+        client.close()
+```
+
+The client sends heartbeat_my_activity about every 30 seconds while status is active. After a restart, call
+`get_my_activity()` to recover live statuses and resume renewals. The same methods are available on `AsyncClient` with await, including close(). A status can
+expire before a heartbeat if its expires_in is short. Use generic wording and keep names, quotes, and transcripts
+out of statuses. Keep server or voice-channel context out of global status.
+
+On Bot API 6, send_chat_action(chat_id, "record_voice") can show a short indicator while preparing an audio reply.
+upload_audio, upload_document and the original typing action are also supported.
 
 ## Webhook
 

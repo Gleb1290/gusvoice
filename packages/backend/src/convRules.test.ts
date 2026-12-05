@@ -2,7 +2,7 @@ import { counterfact } from '../../shared/test/counterfacts.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { bigReactionTargets, convPinOrderPlan, convPinOrderStamps, resolveReplyQuote, searchPattern } from './convRules.js';
+import { bigReactionTargets, convPinOrderPlan, convPinOrderStamps, gameEmojiFallback, resolveReplyQuote, searchPattern } from './convRules.js';
 import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 describe('перестановка закреплённых бесед', () => {
@@ -632,4 +632,20 @@ describe('порядок списка бесед с закрепами', () => {
       assert.notEqual(pinLast(pinnedNew, recent) < 0, true, 'мутант с закрепами внизу ставит активную беседу выше закрепа');
     });
   });
+});
+
+it('текст результата различает барабаны автомата и каждый вариант баскетбола', () => {
+  assert.equal(gameEmojiFallback({ emoji: '🎰', value: 1 }), '🎰 BAR · BAR · BAR');
+  assert.equal(gameEmojiFallback({ emoji: '🎰', value: 37 }), '🎰 BAR · ягоды · лимон');
+  assert.equal(gameEmojiFallback({ emoji: '🎰', value: 64 }), '🎰 7 · 7 · 7');
+  assert.equal(new Set(Array.from({ length: 64 }, (_, i) =>
+    gameEmojiFallback({ emoji: '🎰', value: i + 1 }),
+  )).size, 64);
+  assert.deepEqual([1, 2, 3, 4, 5].map((value) => gameEmojiFallback({ emoji: '🏀', value })), [
+    '🏀 Промах (исход 1)',
+    '🏀 Промах (исход 2)',
+    '🏀 Промах (исход 3)',
+    '🏀 Попадание от кольца (исход 4)',
+    '🏀 Попадание (исход 5)',
+  ]);
 });

@@ -1,6 +1,6 @@
 {
   "name": "@gusvoice/bot",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Official Bot API v1 SDK for GusVoice: methods, updates over WebSocket or long polling, commands, signed webhook delivery. No dependencies; voice playback (API 4) and microphone reception (API 5) use the optional add-on @gusvoice/bot-voice.",
   "license": "MIT",
   "author": "The GusVoice authors",
@@ -42,10 +42,10 @@
     "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "prepack": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test --test-concurrency=4 src/publishWorkflow.test.ts src/bot.version.test.ts src/webhook.vectors.test.ts src/package.guard.test.ts src/examples.release.test.ts src/bot.voice.test.ts src/apiClient.voice.test.ts src/keyboard.test.ts src/context.test.ts src/webhook.test.ts src/apiClient.test.ts src/bot.test.ts src/bot.webhook.test.ts src/apiClient.phase3.test.ts"
+    "test": "tsx --test --test-concurrency=4 src/publishWorkflow.test.ts src/bot.version.test.ts src/webhook.vectors.test.ts src/package.guard.test.ts src/examples.release.test.ts src/bot.voice.test.ts src/apiClient.voice.test.ts src/keyboard.test.ts src/context.test.ts src/webhook.test.ts src/apiClient.test.ts src/bot.test.ts src/bot.webhook.test.ts src/apiClient.phase3.test.ts src/apiClient.activity.test.ts"
   },
   "peerDependencies": {
-    "@gusvoice/bot-voice": "0.2.0"
+    "@gusvoice/bot-voice": "0.3.0"
   },
   "peerDependenciesMeta": {
     "@gusvoice/bot-voice": {

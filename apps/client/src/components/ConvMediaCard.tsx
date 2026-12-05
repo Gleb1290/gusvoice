@@ -39,8 +39,11 @@ const stripped = new WeakMap<object, object>();
  * Сообщение для строки ленты без запасного текста (координаты со ссылкой, «Контакт: …»): его место занимает карточка. Тот же
  * объект на тот же вход (`WeakMap`) — строка ленты не перерисовывается зря. Незнакомый вид — как есть (покажется текст).
  */
-export function withoutMediaFallback<T extends { content: string }>(m: T): T {
-  if (!m.content || !convMediaOf(m as { media?: unknown })) return m;
+export function withoutMediaFallback<T extends { content: string; gameEmoji?: { emoji: string; value: number } }>(m: T): T {
+  const game = m.gameEmoji;
+  const knownGame = game && Number.isInteger(game.value) && game.value >= 1 &&
+    ((game.emoji === '🎰' && game.value <= 64) || (game.emoji === '🏀' && game.value <= 5));
+  if (!m.content || (!knownGame && !convMediaOf(m as { media?: unknown }))) return m;
   const hit = stripped.get(m);
   if (hit) return hit as T;
   const out = { ...m, content: '' };

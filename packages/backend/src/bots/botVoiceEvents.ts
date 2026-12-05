@@ -11,10 +11,10 @@
  * Заводится `startBotVoiceEvents` из `routes/botApi.ts` (`onListen`, лениво) — тесты на `inject` её не заводят.
  */
 import { has, isVoiceAccountIdentity, Permission, type VoiceParticipant } from '@gusvoice/shared';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import Redis from 'ioredis';
 import { db } from '../db/index.js';
-import { channels, serverBots } from '../db/schema.js';
+import { bots, channels, serverBots } from '../db/schema.js';
 import { env } from '../env.js';
 import { getChannelPermissions } from '../permissions.js';
 import { redisPub } from '../realtime.js';
@@ -98,6 +98,17 @@ export async function voiceStateChanged(channelId: string): Promise<void> {
   const ids = roster.map((p) => p.userId);
   const prev = idsOf(await redisPub.set(lastKey(channelId), JSON.stringify(ids), 'EX', 86400, 'GET'));
   const { joined, left } = voiceStateDiff(prev, ids);
+  if (left.length > 0) {
+    // Cleanup must run even for disabled bots and after a server membership or channel was removed.
+    const departed = await db.select({ id: bots.userId }).from(bots).where(inArray(bots.userId, left));
+    if (departed.length > 0) {
+      const { clearActivityOnVoiceExit } = await import('./botActivityCleanup.js');
+      await Promise.all(departed.map(({ id }) =>
+        clearActivityOnVoiceExit(id, channelId, 'presence').catch((err: unknown) => {
+          console.warn('[bots] clear activity after presence exit:', err instanceof Error ? err.message : err);
+        })));
+    }
+  }
   await trackBotAlone(channelId, roster);
   if (joined.length === 0 && left.length === 0) return;
 

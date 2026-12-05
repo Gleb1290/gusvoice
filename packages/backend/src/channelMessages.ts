@@ -23,7 +23,7 @@ import {
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { pushDebounced } from './authGuard.js';
 import { publishChannelMessageEvent } from './channelEvents.js';
-import { replyAttachmentPreview } from './convRules.js';
+import { gameEmojiFallback, payloadHash, replyAttachmentPreview, rollGameEmoji } from './convRules.js';
 import { db } from './db/index.js';
 import { channels, messageReactions, messages, stickerPacks, stickers, users } from './db/schema.js';
 import { getChannelPermissions } from './permissions.js';
@@ -40,6 +40,8 @@ export type ChannelFailReason =
   | 'no-send'
   | 'bad-reply'
   | 'bad-sticker'
+  | 'conflict'
+  | 'game-emoji'
   | 'not-found'
   | 'not-author'
   | 'empty'
@@ -130,6 +132,8 @@ export async function channelMessageView(row: MessageRow, viewerId?: string): Pr
 }
 
 export interface PostChannelInput {
+  /** Идентификатор отправки, уникальный для автора. */
+  clientId?: string;
   /** Уже обрезанный текст. */
   content: string;
   attachments: Attachment[];
@@ -179,8 +183,7 @@ export async function postChannelMessage(
   channelId: string,
   input: PostChannelInput,
   persistence?: PostChannelPersistence,
-): Promise<{ kind: 'ok'; message: Message; row: MessageRow } | ChannelFail> {
-  const content = input.content;
+): Promise<{ kind: 'ok'; message: Message; row: MessageRow; replayed?: true } | ChannelFail> {
   const [channel] = await db.select().from(channels).where(eq(channels.id, channelId)).limit(1);
   if (!channel) return fail(404, 'not found', 'no-channel');
   if (channel.type !== 'text') return fail(400, 'not a text channel', 'not-text');
@@ -189,8 +192,29 @@ export async function postChannelMessage(
   if (!perms) return fail(404, 'not found', 'no-access');
   if (!has(perms.permissions, Permission.SEND_MESSAGES)) return fail(403, 'forbidden', 'no-send');
 
-  // A reply must point at an existing message in this same channel.
   const replyToId = input.replyToId || null;
+  const clientId = input.clientId;
+  const hash = clientId ? payloadHash({
+    conversationId: channelId,
+    content: input.content,
+    attachmentRefs: input.attachments.map((attachment) => JSON.stringify(attachment)),
+    replyToId,
+    stickerId: input.stickerId,
+  }) : null;
+  const byClientId = async (key: string) => {
+    const [existing] = await db.select().from(messages)
+      .where(and(eq(messages.authorId, authorId), eq(messages.clientId, key))).limit(1);
+    return existing;
+  };
+  const replay = async (row: MessageRow) => row.payloadHash === hash
+    ? { kind: 'ok' as const, row, message: await channelMessageView(row, authorId), replayed: true as const }
+    : fail(409, 'client_id_conflict', 'conflict');
+  if (clientId) {
+    const existing = await byClientId(clientId);
+    if (existing) return replay(existing);
+  }
+
+  // A reply must point at an existing message in this same channel.
   if (replyToId && !(await channelReplyExists(channelId, replyToId))) {
     return fail(400, 'invalid reply target', 'bad-reply');
   }
@@ -211,18 +235,23 @@ export async function postChannelMessage(
   }
 
   const [author] = await db.select().from(users).where(eq(users.id, authorId)).limit(1);
+  const gameEmoji = author.bot ? null : rollGameEmoji({ ...input, sticker });
+  const content = gameEmoji ? gameEmojiFallback(gameEmoji) : input.content;
   // `@Роль` (#76): какие роли сообщение реально зовёт — решаем СЕЙЧАС, по праву автора, и кладём в сообщение.
   const mentionRoleIds = await resolveRoleMentions(content, channel.serverId, perms.permissions);
   // `@everyone`/`@here` (#76): зовут только с правом `MENTION_EVERYONE` (в канале — с учётом его переопределений); без
   // права текст остаётся, но флаг `false` гасит звук, значок и пуш. Нет таких обращений — NULL.
   const broadcastText = hasBroadcastMention(content);
   const mentionEveryone = broadcastText ? canMentionEveryone(perms.permissions) : null;
-  const insert = (q: Pick<typeof db, 'insert'>) => q.insert(messages)
-    .values({
+  const insert = (q: Pick<typeof db, 'insert'>) => {
+    const query = q.insert(messages).values({
       id: persistence?.id ?? id(),
       channelId,
       authorId: author.id,
       content,
+      gameEmoji,
+      clientId,
+      payloadHash: hash,
       attachments: input.attachments,
       replyToId,
       sticker,
@@ -230,8 +259,12 @@ export async function postChannelMessage(
       mentionEveryone,
       ...(input.embeds?.length ? { embeds: input.embeds, embedsFallback: input.embedsFallback === true } : {}),
       ...(input.keyboard?.length ? { keyboard: input.keyboard } : {}),
-    })
-    .returning();
+    });
+    return (clientId ? query.onConflictDoNothing({
+      target: [messages.authorId, messages.clientId],
+      where: sql`client_id IS NOT NULL`,
+    }) : query).returning();
+  };
   const [row] = persistence
     ? await db.transaction(async (tx) => {
         await lockChannelInsert(tx, persistence.id);
@@ -239,6 +272,11 @@ export async function postChannelMessage(
         return insert(tx);
       })
     : await insert(db);
+  if (!row && clientId) {
+    const existing = await byClientId(clientId);
+    // Сообщение могло быть удалено между конфликтом вставки и чтением.
+    return existing ? replay(existing) : fail(409, 'client_id_conflict', 'conflict');
+  }
   persistence?.onPersistence('stored');
 
   const replies = await replyPreviewsFor([replyToId]);
@@ -286,6 +324,7 @@ export async function editChannelMessage(
   const [msg] = await db.select().from(messages).where(eq(messages.id, messageId)).limit(1);
   if (!msg || msg.channelId !== channelId) return fail(404, 'not found', 'not-found');
   if (msg.authorId !== actorId) return fail(403, 'forbidden', 'not-author');
+  if (msg.gameEmoji) return fail(403, 'игровой исход нельзя редактировать', 'game-emoji');
   // Пробелы проходили `.min(1)` до обрезки и давали пустую реплику (#212) — разбор был в снятом `routes/dm.ts`.
   if (!content && msg.attachments.length === 0 && !msg.embeds?.length) return fail(400, 'empty message', 'empty');
 

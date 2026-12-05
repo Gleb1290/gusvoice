@@ -8,14 +8,14 @@ import { React, environment, load, sourceOf, readClient, uiDependencies, bot, bu
 
 const raw = sourceOf('AdminPanel');
 type Options = { enabled?: boolean; bots?: number; confirm?: boolean | Promise<boolean> };
-type Scene = { host: HTMLDivElement; patches: Partial<BotSettings>[]; confirmations: Record<string, unknown>[];
+type Scene = { host: HTMLDivElement; patches: Partial<BotSettings>[]; confirmations: Record<string, unknown>[]; activityClears: string[];
   main(): HTMLButtonElement; limit(): HTMLInputElement; save(): HTMLButtonElement };
 async function fixture(check: (f: Scene) => Promise<void>, options: Options = {}, source = raw) {
   await environment(async (host, render) => {
-    const patches: Partial<BotSettings>[] = [], confirmations: Record<string, unknown>[] = [];
+    const patches: Partial<BotSettings>[] = [], confirmations: Record<string, unknown>[] = [], activityClears: string[] = [];
     let settings: BotSettings = { enabled: options.enabled ?? true, creators: 'all', perUserLimit: 10, allowInternalWebhooks: false };
     const store = { adminInstanceId: null };
-    const useStore = (select: (s: typeof store) => unknown) => select(store);
+    const useStore = Object.assign((select: (s: typeof store) => unknown) => select(store), { getState: () => store });
     const deps = uiDependencies(useStore);
     const phone = load<typeof import('../phoneLayout')>(new URL('../phoneLayout.ts', import.meta.url), readClient('../phoneLayout.ts'), { './hotkeys': { isMobile: () => false, isTauri: () => false } });
     const shell = load<typeof import('./SettingsShell')>(new URL('./SettingsShell.tsx', import.meta.url), sourceOf('SettingsShell'), { './Icon': deps['./Icon'], '../phoneLayout': phone });
@@ -23,6 +23,7 @@ async function fixture(check: (f: Scene) => Promise<void>, options: Options = {}
     const api = { adminUsers: async () => [], adminServers: async () => [], federationDirectory: async () => ({ enabled: false, peers: [] }),
       adminBotSettings: async () => ({ ...settings }),
       adminBots: async () => Array.from({ length: options.bots ?? 1 }, (_, i) => ({ ...bot, id: `test-bot-${i}`, owner: { id: 'owner', username: 'test_user', displayName: null } })),
+      adminClearBotActivity: async (id: string) => { activityClears.push(id); },
       adminSetBotSettings: async (patch: Partial<BotSettings>) => { patches.push({ ...patch }); settings = { ...settings, ...patch }; return { ...settings }; },
     };
     const { AdminPanel } = load<typeof import('./AdminPanel')>(new URL('./AdminPanel.tsx', import.meta.url), source, { ...deps, '../adminApi': { adminApi: () => api },
@@ -35,13 +36,30 @@ async function fixture(check: (f: Scene) => Promise<void>, options: Options = {}
     }, { Error, setTimeout, clearTimeout });
     await render(React.createElement(AdminPanel, { onClose: unused })); await tick();
     const tab = host.querySelector<HTMLButtonElement>('#admin-tab-bots'); assert.equal(!!tab, true); await click(tab!);
-    await check({ host, patches, confirmations,
+    await check({ host, patches, confirmations, activityClears,
       main: () => host.querySelector<HTMLButtonElement>('button[aria-labelledby="admin-bots-enabled"]')!,
       limit: () => host.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!,
       save: () => button(host, 'Сохранить лимит'),
     });
   });
 }
+
+it('очищает статусы только указанного бота после подтверждения в админке инстанса', async () => {
+  for (const confirm of [false, true]) {
+    await fixture(async (f) => {
+      const botRow = f.host.querySelectorAll('.admin-table tbody tr')[1];
+      assert.ok(botRow);
+      const clearButton = [...botRow.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Очистить статусы');
+      assert.ok(clearButton);
+      await click(clearButton);
+      assert.equal(f.confirmations.length, 1);
+      assert.equal(f.confirmations[0].tone, 'danger');
+      assert.equal(f.confirmations[0].confirmLabel, 'Очистить статусы');
+      assert.deepEqual(f.activityClears, confirm ? ['test-bot-1'] : []);
+      assert.equal(f.host.querySelectorAll('.admin-table tbody tr').length, 2);
+    }, { bots: 2, confirm });
+  }
+});
 
 async function confirmProbe(source = raw, approved = false) {
   let finish!: (answer: boolean) => void;

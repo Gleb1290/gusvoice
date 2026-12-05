@@ -24,6 +24,9 @@ import './components/PhoneProfile';
 import { BotListeningProfile } from './components/BotListening';
 import { provideBotListeningProfile } from './components/UserContextMenu';
 import './styles.css';
+import './components/BotActivityLine.css';
+import { botActivityCache } from './botActivityClient';
+import { provideBotActivityGateway } from './sockets';
 import { applyTheme, getTheme } from './theme';
 import { applyUiPrefs, applyUiScale, getUiScale } from './uiPrefs';
 import { installAndroidBack, installBrowserBack } from './androidBack';
@@ -76,6 +79,7 @@ installAttLinkRenewal();
 // Ставки на события: чайка вместе с тостом «Новое событие» (predictionSounds.ts).
 installPredictionOpenSound();
 installOwnerBotListeningNotifications();
+provideBotActivityGateway(botActivityCache);
 // Десктоп: ссылки «в новой вкладке» и на чужие адреса — в системный браузер (в WebView2 они молча не работали, externalLinks.ts).
 installExternalLinks();
 provideBotListeningProfile((target, menu) => (

@@ -58,6 +58,7 @@ export function loadApi(edit?: Edit) {
   const faults: string[] = [], rates: string[] = [], lookups: string[] = [], hooks: string[] = [];
   const forbidden = (name: string) => (..._args: unknown[]): never => { faults.push(name); throw new Error(`R307 запрещён IO: ${name}`); };
   const dormant = (name: string) => new Proxy({}, { get: (_target, key) => forbidden(`${name}.${String(key)}`) });
+  const activityCalls: string[] = [];
   const token = `gvb_${'A'.repeat(43)}`;
   const ctx = { bot: { userId: 'bot', disabledAt: null, description: '', about: '', public: true, droppedUpdateCount: 0 },
     user: { id: 'bot', username: 'examplebot', displayName: 'Пример', avatarUrl: null, bot: true } };
@@ -70,6 +71,20 @@ export function loadApi(edit?: Edit) {
       readBotSettings: async () => ({ enabled: true, allowInternalWebhooks: false }),
     }, { get: (target, key) => Object.hasOwn(target, key) ? target[key as keyof typeof target] : forbidden(`store.${String(key)}`) }),
     '../conversations.js': { configureBotConv: () => { hooks.push('conv'); } },
+    '../bots/botActivity.js': {
+      setBotActivity: async (id: string, params: unknown) => {
+        const { text, kind } = wire.setMyActivityParams.parse(params);
+        activityCalls.push('set:' + id);
+        return { text, kind, updated_at: 10, expires_at: 20 };
+      },
+      clearBotActivity: async (id: string, params: unknown) => {
+        wire.clearMyActivityParams.parse(params);
+        activityCalls.push('clear:' + id);
+        return true;
+      },
+      listBotActivities: async (id: string) => { activityCalls.push('get:' + id); return []; },
+      renewBotActivity: async (id: string) => { activityCalls.push('heartbeat:' + id); return true; },
+    },
     '../channelEvents.js': { configureChannelBots: () => { hooks.push('channel'); } },
     '../memberEvents.js': { configureMemberBots: () => { hooks.push('member'); } },
     // Ленивый import участвует в Promise.all: Proxy с произвольным then стал бы ложным thenable.
@@ -78,7 +93,7 @@ export function loadApi(edit?: Edit) {
   for (const id of ['../attachmentRules.js', '../attachments.js', '../blocks.js', '../bots/botRead.js', '../bots/botUpdates.js',
     '../bots/webhookDelivery.js', '../convSendFanout.js', '../gateway.js', '../safeFetch.js', '../storage.js', '../webhookRules.js']) deps[id] = dormant(id);
   const api = compile<typeof import('../routes/botApi.js')>(edited(source('../routes/botApi.ts'), edit), deps, faults);
-  return { api, token, rates, lookups, hooks, clean: () => assert.deepEqual(faults, [], 'R307 нет скрытого IO') };
+  return { api, token, rates, lookups, hooks, activityCalls, clean: () => assert.deepEqual(faults, [], 'R307 нет скрытого IO') };
 }
 
 export function assertion(marker: string, actual?: unknown, expected?: unknown) {

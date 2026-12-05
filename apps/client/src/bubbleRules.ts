@@ -294,7 +294,7 @@ export function emojiOnlyCount(content: string): number {
   return n;
 }
 
-type BubbleSource = Pick<Message, 'content' | 'attachments' | 'replyTo' | 'poll' | 'sticker' | 'forwardedFrom'>;
+type BubbleSource = Pick<Message, 'content' | 'attachments' | 'replyTo' | 'poll' | 'sticker' | 'forwardedFrom' | 'gameEmoji'>;
 
 /** Обычный пузырь с полями — и на время правки на месте: поле ввода живёт только в нём. */
 export const TEXT_BUBBLE: BubbleLook = { kind: 'text', jumbo: 0, mediaWidth: null };
@@ -326,6 +326,7 @@ export function bubbleLook(m: BubbleSource, maxW: number, maxH: number): BubbleL
   const atts = m.attachments ?? [];
   // Пересланное (раунд 12) — как ответ: строке «Переслано от» нужно место в пузыре.
   const framed = !!m.replyTo || !!m.forwardedFrom;
+  if (m.gameEmoji) return framed ? TEXT : { kind: 'sticker', jumbo: 0, mediaWidth: null };
   if (m.sticker) return { kind: !m.content && !atts.length && !framed ? 'sticker' : 'text', jumbo: 0, mediaWidth: null };
   if (m.poll) return TEXT;
   if (!atts.length) {

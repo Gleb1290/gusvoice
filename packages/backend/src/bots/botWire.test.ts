@@ -176,3 +176,42 @@ describe('Bot API v1: настоящие чистые сериализаторы
     assert.equal(Object.hasOwn(wire.errorBody(429, 'Too Many Requests', 0), 'retry_after'), false);
   });
 });
+
+describe('параметры статуса бота', () => {
+  it('сохраняет обычный текст, принимает составной эмодзи и числовые параметры формы', () => {
+    const value = wire.setMyActivityParams.parse({
+      text: '<b>Трек</b> @listener https://example.invalid/',
+      emoji: '👩🏽‍💻', progress: '100', expires_in: '86400', started_at: '10', ends_at: '10',
+    });
+    assert.equal(value.text, '<b>Трек</b> @listener https://example.invalid/');
+    assert.equal(value.emoji, '👩🏽‍💻');
+    assert.equal(value.kind, 'custom');
+    assert.equal(value.progress, 100);
+    assert.equal(value.expires_in, 86_400);
+    assert.equal(value.started_at, value.ends_at);
+    assert.equal(wire.setMyActivityParams.parse({ text: 'Пауза', progress: 0, expires_in: 1 }).expires_in, 1);
+  });
+
+  it('принимает 128 знаков Unicode и отклоняет 129, пустую строку и управляющие знаки', () => {
+    assert.equal(wire.setMyActivityParams.safeParse({ text: '🎵'.repeat(128) }).success, true);
+    for (const text of ['🎵'.repeat(129), '', '   ', '\nТрек', 'Трек\n', 'Трек\u2028дальше', 'Трек\u0000дальше']) {
+      assert.equal(wire.setMyActivityParams.safeParse({ text }).success, false);
+    }
+  });
+
+  it('отклоняет чуждые эмодзи значения, обратный интервал и выход за числовые границы', () => {
+    for (const value of [
+      { emoji: 'R' }, { emoji: '🎵🎶' }, { started_at: 11, ends_at: 10 }, { progress: -1 }, { progress: 101 },
+      { progress: 0.5 }, { expires_in: 0 }, { expires_in: 86_401 }, { server_id: 'server', chat_id: 'voice' },
+    ]) assert.equal(wire.setMyActivityParams.safeParse({ text: 'Трек', ...value }).success, false);
+  });
+
+  it('различает очистку всей активности, области сервера и голосового канала', () => {
+    assert.deepEqual(wire.clearMyActivityParams.parse({}), {});
+    assert.deepEqual(wire.clearMyActivityParams.parse({ all: 'true' }), { all: true });
+    assert.deepEqual(wire.clearMyActivityParams.parse({ server_id: 'server' }), { server_id: 'server' });
+    assert.deepEqual(wire.clearMyActivityParams.parse({ chat_id: 'voice' }), { chat_id: 'voice' });
+    assert.equal(wire.clearMyActivityParams.safeParse({ server_id: 'server', chat_id: 'voice' }).success, false);
+    assert.equal(wire.clearMyActivityParams.safeParse({ all: true, chat_id: 'voice' }).success, false);
+  });
+});

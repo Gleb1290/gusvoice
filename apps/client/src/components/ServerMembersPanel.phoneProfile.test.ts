@@ -44,6 +44,7 @@ async function fixture(check: (f: { host: HTMLElement; calls: string[]; click():
       '../store': { useStore: (select: (s: typeof state) => unknown) => select(state) },
       '../toast': { toast: () => calls.push('blocked'), toastError(e: unknown) { throw e; } },
       './Avatar': { Avatar: empty }, './Crown': { CrownMark: empty, crownGlow: () => '', useCrownId: () => null },
+      './BotActivityLine': { BotActivityLine: ({ fallback }: { fallback?: React.ReactNode }) => fallback ?? null },
       '../avatarAnimation': { useAnimatedAvatarsEnabled: () => false }, './GuestMark': { GuestMark: empty }, './Icon': { Icon }, './StatusDot': { StatusDot: empty },
       './UserContextMenu': { useUserMenu: () => {
         const [opened, setOpened] = React.useState(false);
@@ -88,7 +89,7 @@ it('R176 правый клик на ПК сохраняет обычное ме�
 });
 // Класс ошибки: возвращён setSheetMember вместо полноэкранного профиля.
 it('R176 мутант возврата прежнего листа участника обнаруживается контрактом openMenu profile', async () => {
-  const anchor = "? (e) => openMenu(e, { userId: m.user.id, name, avatarUrl: m.user.avatarUrl, username: m.user.username }, 'profile')";
+  const anchor = "? (e) => openMenu(e, { ...target, username: m.user.username }, 'profile')";
   counterfact(() => assert.equal(source.split(anchor).length - 1, 1)); await phone();
   await counterfact(() => assert.rejects(() => phone(source.replace(anchor, '? () => setSheetMember(m)')), assert.AssertionError));
 });

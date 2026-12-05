@@ -66,6 +66,7 @@ import {
   getUpdatesParams,
   okBody,
   sendChatActionParams,
+  botChatActionFields,
   sendMessageParams,
   setWebhookParams,
   setMessageReactionParams,
@@ -213,6 +214,13 @@ function voiceListeningMethod(stop: boolean): Handler {
   };
 }
 
+let touchActivityLease: ((botId: string) => Promise<true>) | undefined;
+
+/** A Redis failure renewing activity must not block update delivery. */
+function renewActivityTransport(botId: string): void {
+  void touchActivityLease?.(botId).catch((error) => console.warn('[bots] activity renewal:', error));
+}
+
 async function wireMessageFor(messageId: string, botId: string) {
   const view = await messageFor(messageId, botId);
   if (!view || 'gone' in view) throw new BotApiError(400, 'Bad Request: message not found');
@@ -333,6 +341,23 @@ const methods: Record<string, Handler> = {
     return wireMe(ctx);
   },
 
+  async setmyactivity(ctx, p) {
+    return (await import('../bots/botActivity.js')).setBotActivity(ctx.bot.userId, p);
+  },
+
+  async clearmyactivity(ctx, p) {
+    return (await import('../bots/botActivity.js')).clearBotActivity(ctx.bot.userId, p);
+  },
+
+  async getmyactivity(ctx, _p, { reply }) {
+    reply?.header('Cache-Control', 'no-store');
+    return (await import('../bots/botActivity.js')).listBotActivities(ctx.bot.userId);
+  },
+
+  async heartbeatmyactivity(ctx) {
+    return (await import('../bots/botActivity.js')).renewBotActivity(ctx.bot.userId);
+  },
+
   async getupdates(ctx, p, { req, reply }) {
     if (ctx.bot.webhookUrl) {
       throw new BotApiError(409, WEBHOOK_ACTIVE_CONFLICT);
@@ -354,13 +379,22 @@ const methods: Record<string, Handler> = {
       polls.set(botId, mine);
       // У запроса POST 'close' приходит после чтения тела. Обрыв клиента виден на ответе.
       const response = reply?.raw ?? req.raw;
-      const onClose = () => gone.abort();
+      const openedAt = Date.now();
+      const longEnough = () => Date.now() - openedAt >= 10_000;
+      const onClose = () => {
+        gone.abort();
+        if (!kicked && longEnough()) renewActivityTransport(botId);
+      };
       response.on('close', onClose);
       try {
+        const active = () => !gone.signal.aborted;
+        if (active()) renewActivityTransport(botId);
         const from = q.offset !== undefined && q.offset > 0 ? q.offset : 0;
         if (from > 0) await confirmUpdates(botId, from);
         const deadline = Date.now() + (q.timeout ?? 0) * 1000;
         const result = await pollLoop(botId, from, deadline, q, gone, () => kicked);
+        // A poll can stay open for 50 s. Count time spent waiting while the transport was still live.
+        if (active() && longEnough()) renewActivityTransport(botId);
         if (kicked) throw kicked;
         if (reply && !gone.signal.aborted) return reply.send(okBody(result));
         return result;
@@ -573,7 +607,8 @@ const methods: Record<string, Handler> = {
     if (ch) return ch.channelSendChatAction(ctx, p);
     const q = sendChatActionParams.parse(p);
     const { access } = await chatFor(ctx, q.chat_id);
-    await relayBotTyping(ctx.bot.userId, access.conversationId);
+    await limit(`botaction:${ctx.bot.userId}:${access.conversationId}`, { max: 1, windowS: 1 });
+    await relayBotTyping(ctx.bot.userId, access.conversationId, botChatActionFields(q.action));
     return true;
   },
 
@@ -833,6 +868,16 @@ async function openBotSocket(socket: BotSocket, req: FastifyRequest, ctx: BotCtx
     if (started) void pump();
   });
   let alive = true;
+  let lastActivityRenewal = -Infinity;
+  function markAlive(): void {
+    if (closed) return;
+    alive = true;
+    const now = Date.now();
+    // A bot can send arbitrary numbers of application pings/acks between transport pongs.
+    if (now - lastActivityRenewal < 10_000) return;
+    lastActivityRenewal = now;
+    renewActivityTransport(botId);
+  }
   const pinger = setInterval(() => {
     if (!alive) {
       cleanup();
@@ -869,8 +914,11 @@ async function openBotSocket(socket: BotSocket, req: FastifyRequest, ctx: BotCtx
   }
   mine.set(socket, stop);
   sockets.set(botId, mine);
-  socket.on('close', cleanup);
-  socket.on('pong', () => { alive = true; });
+  socket.on('close', (code: number) => {
+    if (!closed && (code === 1000 || code === 1001)) renewActivityTransport(botId);
+    cleanup();
+  });
+  socket.on('pong', markAlive);
   socket.on('message', (raw: Buffer | string, binary?: boolean) => {
     if (closed || binary) return;
     const size = typeof raw === 'string' ? Buffer.byteLength(raw) : raw.length;
@@ -886,16 +934,17 @@ async function openBotSocket(socket: BotSocket, req: FastifyRequest, ctx: BotCtx
     }
     if (!msg || typeof msg !== 'object') return;
     if (msg.op === 'ping') {
-      alive = true;
+      markAlive();
       send({ op: 'pong' });
     } else if (msg.op === 'ack' && typeof msg.offset === 'number' && Number.isSafeInteger(msg.offset) && msg.offset > acked && msg.offset <= cursor) {
-      alive = true;
+      markAlive();
       acked = msg.offset;
       queueBotAck(botId, acked);
     }
   });
 
   if (!send({ op: 'hello', bot: wireMe(ctx) })) return;
+  markAlive();
   if (cursor > 0) queueBotAck(botId, cursor);
   await wake.ready;
   if (closed) return;
@@ -1050,6 +1099,17 @@ async function handleBotMethod(req: FastifyRequest, reply: FastifyReply) {
 export async function botApiRoutes(app: FastifyInstance): Promise<void> {
   // Фон ботов (доставка на адрес, уборка журнала) — когда сервер начал слушать: тесты на `inject` его не заводят.
   app.addHook('onListen', async () => startBotJobs());
+  let stopActivityJobs: (() => void) | undefined;
+  app.addHook('onListen', async () => {
+    const activity = await import('../bots/botActivity.js');
+    stopActivityJobs = activity.startBotActivityJobs();
+    touchActivityLease = activity.renewBotActivity;
+  });
+  app.addHook('onClose', async () => {
+    if (!stopActivityJobs) return;
+    stopActivityJobs();
+    touchActivityLease = undefined;
+  });
   // Этап 4 (#232): `voice_state` — подписка на `presence:update` (одна на процесс; лениво — закрытый перечень импортов).
   app.addHook('onListen', async () => {
     void import('../bots/botVoiceEvents.js').then(

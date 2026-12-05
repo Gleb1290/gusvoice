@@ -61,6 +61,26 @@ import {
   type OutboxRef,
 } from './outboxRules';
 
+// Ставим метку только при живой доставке или подтверждении отправки. Загрузка
+// истории, правки и повторная отрисовка не должны заново крутить барабаны.
+const recent = new Map<string, number>();
+const FRESH_MS = 15_000;
+
+export function noteLiveGameEmoji(m: Message): void {
+  if (!m.gameEmoji || m.forwardedFrom || recent.has(m.id)) return;
+  if (recent.size >= 256) recent.delete(recent.keys().next().value!);
+  recent.set(m.id, Date.now());
+}
+
+export function shouldPlayGameEmoji(id: string): boolean {
+  const at = recent.get(id);
+  return at !== undefined && Date.now() - at < FRESH_MS;
+}
+
+export function markGameEmojiSeen(id: string): void {
+  if (recent.has(id)) recent.set(id, -Infinity);
+}
+
 /**
  * ЛС, этап 2 (шаг 2а): обвязка режима бесед — сеть, стор, таймеры. Правила — `convSyncRules.ts`, контракт —
  * `docs/dm/STAGE2.md`.
@@ -789,6 +809,7 @@ export function createConvActions(set: Set, get: Get, deps: ConvDeps) {
 
   /** Своё сообщение из ответа отправки — сразу в ленту и наверх списка (событие придёт следом и уточнит). */
   function afterSend(convId: string, m: ConvMessage): void {
+    noteLiveGameEmoji(m);
     const s = get();
     const r = applySent(s.conv, listOf(s, convId), m);
     const summary = r.state.summaries[convId];
@@ -1011,6 +1032,7 @@ export function createConvActions(set: Set, get: Get, deps: ConvDeps) {
       const conv = get().conv;
       const d = eventDecision(conv, ev.pts);
       if (d === 'skip') return;
+      if (ev.created && ev.message && !('gone' in ev.message)) noteLiveGameEmoji(ev.message);
       if (d === 'buffer' || d === 'gap') {
         set((x) => ({ conv: { ...x.conv, buffer: bufferEvent(x.conv.buffer, ev), ...(d === 'gap' ? { phase: 'syncing' as const } : {}) } }));
         if (d === 'gap') void runSync();

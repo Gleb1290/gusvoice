@@ -30,7 +30,7 @@ async function fixture(check: (f: {
   input(value: string): Promise<void>; tick(ms: number): Promise<void>;
   answer(value: unknown, error?: boolean): Promise<void>;
   confirm(value: boolean): void; failList(): void;
-}) => Promise<void>, options: { perms?: bigint; owner?: boolean; roles?: unknown[]; members?: unknown[]; raw?: string; target?: string } = {}) {
+}) => Promise<void>, options: { perms?: bigint; owner?: boolean; roles?: unknown[]; members?: unknown[]; raw?: string; target?: string; activity?: boolean } = {}) {
   GlobalRegistrator.register({ url: 'https://client.example.test/' });
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'IS_REACT_ACT_ENVIRONMENT');
   let cleanupRoot: { unmount(): void } | undefined;
@@ -47,6 +47,7 @@ async function fixture(check: (f: {
   window.setTimeout = ((fn: () => void, ms = 0) => { const id = ++timerId; timers.set(id, { at: clock + ms, fn }); return id; }) as typeof window.setTimeout;
   window.clearTimeout = ((id: number) => { timers.delete(id); }) as typeof window.clearTimeout;
   const calls: Array<{ method: string; args: any[] }> = []; const confirms: any[] = [];
+  const hiddenBotIds = new Set<string>();
   let pending: { resolve(value: unknown): void; reject(error: unknown): void } | undefined;
   const members = options.members ?? [member('weather', true, ['bot-role']), member('friend', false, ['human-role'])];
   const state = { bootstrap: { server: { id: 'server' }, permissions: (options.perms ?? shared.Permission.MANAGE_SERVER).toString() },
@@ -60,6 +61,7 @@ async function fixture(check: (f: {
     addServerBot: async (...args: any[]) => { calls.push({ method: 'add', args }); },
     removeServerBot: async (...args: any[]) => { calls.push({ method: 'remove', args }); },
     updateServerBot: async (...args: any[]) => { calls.push({ method: 'update', args }); },
+    setServerBotActivityHidden: async (...args: [string, string, boolean]) => { calls.push({ method: 'activity', args }); },
     listRoles: async () => options.roles ?? [botRole, normalRole], listMembers: async () => members,
   };
   function load<T>(name: string, extra: Record<string, unknown> = {}): T {
@@ -67,6 +69,15 @@ async function fixture(check: (f: {
     const deps: Record<string, unknown> = {
       react: React, 'react/jsx-runtime': jsx, 'react-dom': dom, '@gusvoice/shared': shared,
       '../api': { api }, '../store': { useStore }, '../confirm': { confirmAction: async (value: unknown) => { confirms.push(value); return confirmation; } },
+      '../botActivityClient': {
+        useBotActivitySnapshot: (serverId?: string) => options.activity && serverId ? { hiddenBotIds } : undefined,
+        botActivityCache: { async setHidden(_serverId: string, botId: string, hidden: boolean, save: () => Promise<unknown>) {
+          await save();
+          if (hidden) hiddenBotIds.add(botId);
+          else hiddenBotIds.delete(botId);
+        } },
+      },
+      './BotActivityLine': { BotActivityLine: ({ fallback }: { fallback?: React.ReactNode }) => fallback ?? null },
       '../androidBack': { pushBackHandler: () => () => {} }, '../dialogChrome': { useDialogChrome: () => React.useRef(null) },
       '../toast': { toast: empty, toastError: empty }, './Avatar': { Avatar: empty }, './Icon': { Icon: empty }, './HelpDot': { HelpDot: empty },
       './Select': { Select: ({ options: items, ariaLabel }: { options: Array<{ value: string; label: string }>; ariaLabel?: string }) =>
@@ -176,6 +187,32 @@ it('R303 404 списка ботов сообщает о старом серве
     assert.ok(f.host.textContent?.includes('Этот сервер не поддерживает ботов на серверах'));
     assert.equal(Array.from(f.host.querySelectorAll('button')).some(b => b.textContent?.includes('Добавить бота')), false);
   });
+});
+
+it('в настройках можно скрыть и вернуть статусы выбранного бота, а у старого сервера переключателя нет', async () => {
+  for (const activity of [false, true]) {
+    await fixture(async (f) => {
+      await f.mount('ServerBotsPanel');
+      const row = f.host.querySelector<HTMLButtonElement>('.webhook-row');
+      assert.ok(row);
+      await React.act(async () => row.click());
+      const toggle = [...f.host.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find((button) => {
+        const label = button.getAttribute('aria-labelledby');
+        return label && document.getElementById(label)?.textContent?.trim() === 'Скрыть статусы бота на этом сервере';
+      });
+      if (!activity) {
+        assert.equal(toggle, undefined);
+        return;
+      }
+      assert.equal(toggle?.getAttribute('aria-checked'), 'false');
+      await React.act(async () => toggle!.click());
+      assert.equal(toggle?.getAttribute('aria-checked'), 'true');
+      await React.act(async () => toggle!.click());
+      assert.equal(toggle?.getAttribute('aria-checked'), 'false');
+      assert.deepEqual(f.calls.filter((call) => call.method === 'activity').map((call) => call.args),
+        [['server', 'weather', true], ['server', 'weather', false]]);
+    }, { activity });
+  }
 });
 
 function buttonWithText(host: ParentNode, text: string) {

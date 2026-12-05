@@ -86,6 +86,7 @@ async function fixture(surface: Surface, check: (f: Fixture) => Promise<void>, r
       '../localUserAudio': audioBoundary, '../status': status, '../dmRules': dmRules,
       '../toast': { toastError: unavailable, toast: unavailable },
       './Avatar': { Avatar: empty }, './AvatarZoom': { AvatarZoom: wrap },
+      './BotActivityLine': { BotActivityProfile: empty },
       './GuestMark': { GuestLine: empty, useGuestHome: () => () => null, guestHomeLabel: unavailable },
       './Icon': { Icon: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name }) },
       './ProfileEconomy': { ProfileEconomy: empty }, './StatusDot': { StatusDot: empty },

@@ -136,8 +136,13 @@ async function serversOf(channelIds: readonly string[]): Promise<Map<string, str
 
 /** Выйти из комнаты канала (нет в комнате / нет LiveKit — молча) и снять отметку. */
 async function removeFromRoom(botId: string, channelId: string): Promise<void> {
-  await disconnectUser(roomForChannel(channelId), botId).catch(() => undefined);
+  const disconnected = await disconnectUser(roomForChannel(channelId), botId).then(() => true, () => false);
   await clearPending(botId, channelId).catch(() => undefined);
+  // A LiveKit error does not prove the bot left. Presence handles departure if it happens later.
+  if (!disconnected) return;
+  await import('./botActivityCleanup.js').then((m) => m.clearActivityOnVoiceExit(botId, channelId)).catch((err) => {
+    console.warn('[bots] clear activity on voice exit:', err instanceof Error ? err.message : err);
+  });
 }
 
 // ─── Разбор цели ─────────────────────────────────────────────────────────────────────────────────────────────────────

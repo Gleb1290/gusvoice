@@ -59,9 +59,10 @@ import {
   CHAT_MEMBERS_PAGE,
   unixSeconds,
 } from './botRules.js';
-import { type BotRow, dropServerUpdates, liveBotsAmong, pushUpdates, readBotSettings, type UserRow } from './botStore.js';
+import { botById, type BotRow, dropServerUpdates, liveBotsAmong, pushUpdates, readBotSettings, type UserRow } from './botStore.js';
 import {
   banChatMemberParams,
+  botChatActionFields,
   botText,
   channelChat,
   chatMemberRoleParams,
@@ -293,7 +294,8 @@ export async function channelSendChatAction(ctx: BotChannelCtx, p: Params) {
   // Путь «печатает» людей (`gatewayTyping`): аудитория канала, себе не показываем.
   const audience = await getChannelAudience(channel.id);
   if (!audience || audience.serverId !== channel.serverId) throw chatNotFound();
-  await publishToChannel(channel.serverId, channel.id, { t: 'typing', channelId: channel.id, userId: botId }, audience.userIds.filter((u) => u !== botId));
+  await limit(`botaction:${botId}:${channel.id}`, { max: 1, windowS: 1 });
+  await publishToChannel(channel.serverId, channel.id, { t: 'typing', channelId: channel.id, userId: botId, ...botChatActionFields(q.action) }, audience.userIds.filter((u) => u !== botId));
   return true;
 }
 
@@ -711,14 +713,21 @@ export async function memberBotUpdates(c: MemberChange): Promise<void> {
 
   // Субъект — бот: снятие чистит его события этого сервера (решение владельца), затем `my_chat_member` ему самому.
   const subjectBot = (await liveBotsAmong([c.userId])).get(c.userId);
-  if (subjectBot) {
-    if (c.to === 'left' || c.to === 'kicked') {
+  if (c.to === 'left' || c.to === 'kicked') {
+    if (subject.bot && (subjectBot || await botById(c.userId))) {
+      await import('./botActivityCleanup.js').then((m) => m.clearActivityForServer(c.userId, c.serverId)).catch((err) => {
+        console.warn('[bots] clear activity after leaving server:', err instanceof Error ? err.message : err);
+      });
+    }
+    if (subjectBot) {
       await dropServerUpdates(c.userId, c.serverId);
       // Этап 4 (#232): бот ушёл с сервера (кик, бан, снятие, удаление) — вон из голосовых комнат этого сервера. Лениво: модуль
       // голоса тянет LiveKit; не нашёлся — добьёт страховочный обход (`sweepBotVoice`).
       await import('./botVoice.js').then((m) => m.dropBotVoice(c.userId, c.serverId), () => undefined);
     }
-    if (enabled) out.push({ botId: c.userId, type: 'my_chat_member', payload: { chat, from, date, old_status: c.from, new_status: c.to } });
+  }
+  if (subjectBot && enabled) {
+    out.push({ botId: c.userId, type: 'my_chat_member', payload: { chat, from, date, old_status: c.from, new_status: c.to } });
   }
   if (enabled) {
     for (const b of await botsFor(c.serverId, null)) {

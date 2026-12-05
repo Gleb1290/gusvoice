@@ -1,0 +1,34 @@
+.game-emoji,
+.game-emoji-viewport {
+  inline-size: 160px;
+  max-inline-size: 100%;
+  aspect-ratio: 1;
+}
+
+.game-emoji-viewport {
+  display: grid;
+  place-items: center;
+}
+
+.game-emoji {
+  display: inline-grid;
+  place-items: center;
+  position: relative;
+  vertical-align: middle;
+}
+
+.game-emoji__stage,
+.game-emoji__layer {
+  position: absolute;
+  inset: 0;
+}
+
+.game-emoji__stage[hidden],
+.game-emoji__layer[hidden] {
+  display: none;
+}
+
+.game-emoji__fallback {
+  text-align: center;
+  font-weight: 700;
+}

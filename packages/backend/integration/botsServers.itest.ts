@@ -418,6 +418,7 @@ test('R303 memberBotUpdates чистит только события снято�
       { botId: 'reader', type: 'message', payload: { chat: { server_id: 'server' } } },
     ]);
     await f.channel.memberBotUpdates({ serverId: 'server', userId: 'private', actorId: 'owner', from: 'member', to: 'kicked' });
+    assert.deepEqual(f.clearedActivity, [{ botId: 'private', serverId: 'server' }]);
     const rows = await journal(f), own = rows.filter(x => x.botId === 'private');
     assert.deepEqual(own.map(x => x.type), ['message', 'message', 'my_chat_member']);
     assert.deepEqual(own.slice(0, 2).map(x => (x.payload as any).chat), [{ type: 'dm', id: 'dm' }, { server_id: 'another' }]);

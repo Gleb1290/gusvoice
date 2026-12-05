@@ -8,7 +8,7 @@
 Long polling (`run_polling`), webhook deliveries with signature check (`verify_signature`, `webhook_handler`), inline
 buttons (`InlineKeyboard`), retry on 429. No WebSocket and no voice: for those use the TypeScript SDK `@gusvoice/bot`.
 """
-from ._generated import API_VERSION, METHODS, SCHEMA_VERSION, UPDATE_TYPES
+from ._generated import API_VERSION, METHODS, SCHEMA_VERSION, UPDATE_TYPES, BotActivity
 from .client import AsyncClient, Client, InputFile, normalize_base
 from .errors import GusVoiceApiError, GusVoiceError
 from .keyboard import (
@@ -21,10 +21,11 @@ from .keyboard import (
 from .polling import run_polling
 from .webhook import DEFAULT_TOLERANCE_S, SIGNATURE_HEADER, parse_signature_header, sign, verify_signature, webhook_handler
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "API_VERSION",
+    "BotActivity",
     "METHODS",
     "SCHEMA_VERSION",
     "UPDATE_TYPES",

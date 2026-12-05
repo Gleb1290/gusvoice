@@ -101,6 +101,30 @@ export async function serverBotRoutes(app: FastifyInstance) {
       return out;
     });
 
+    api.put('/servers/:id/bots/:botId/activity', async (req, reply) => {
+      const id = z.string().min(1).max(64);
+      const { id: serverId, botId } = z.object({ id, botId: id }).parse(req.params);
+      const { hidden } = z.object({ hidden: z.boolean() }).strict().parse(req.body);
+      const outcome = await db.transaction(async (tx) => {
+        if (!(await lockServerRoleChanges(tx, serverId))) return 404;
+        const m = await manager(serverId, req.user!.sub, tx);
+        if (!m) return 404;
+        if (!m.canManage) return 403;
+        const [row] = await tx.select({ hidden: serverBots.activityHidden }).from(serverBots)
+          .where(and(eq(serverBots.serverId, serverId), eq(serverBots.botId, botId))).limit(1);
+        if (!row) return 404;
+        if (row.hidden !== hidden) {
+          await tx.update(serverBots).set({ activityHidden: hidden })
+            .where(and(eq(serverBots.serverId, serverId), eq(serverBots.botId, botId)));
+        }
+        return 200;
+      });
+      if (outcome !== 200) return reply.code(outcome).send({ error: outcome === 403 ? 'forbidden' : 'not found' });
+      // Hiding a status also invalidates its old viewers. The generic event reveals no bot or channel ID.
+      await publishToServer(serverId, { t: 'server.invalidate', serverId });
+      return { hidden };
+    });
+
     api.get<{ Params: { id: string }; Querystring: { username?: string } }>('/servers/:id/bots/lookup', async (req, reply) => {
       const me = req.user!.sub;
       const m = await manager(req.params.id, me);

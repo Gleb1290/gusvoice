@@ -408,11 +408,13 @@ export class Bot {
    */
   start(options: StartOptions = {}): Promise<void> {
     if (this.running) throw new Error('Bot is already running');
+    this.api.startActivitySession();
     this.running = true;
     this.versionWarned = false;
-    this.abort = new AbortController();
+    const session = this.abort = new AbortController();
     const mode = options.mode ?? 'ws';
     const run = (mode === 'polling' ? this.runPolling(options) : this.runWs(options)).finally(async () => {
+      if (this.abort === session) this.api.close();
       this.running = false;
       this.closeSocket = null;
       await this.queue;
@@ -434,6 +436,7 @@ export class Bot {
 
   /** Остановить приём: обработка текущего события доводится до конца, принятое подтверждается серверу. */
   async stop(): Promise<void> {
+    this.api.close();
     // Голос: выйти из каналов и освободить нативную часть (без звука в этом процессе — ничего).
     await this.voice.shutdown();
     if (!this.running) return this.runPromise ?? undefined;

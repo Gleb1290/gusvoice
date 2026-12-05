@@ -190,8 +190,60 @@ export const deleteMyCommandsParams = z.object({ scope: scopeParam.optional() })
 
 export const deleteMessageParams = z.object({ chat_id: id, message_id: id });
 
-/** Этап 1 — только «печатает». */
-export const sendChatActionParams = z.object({ chat_id: id, action: z.enum(['typing']) });
+export const sendChatActionParams = z.object({ chat_id: id, action: z.enum(['typing', 'record_voice', 'upload_audio', 'upload_document']) });
+
+export function botChatActionFields(botAction: z.infer<typeof sendChatActionParams>['action']) {
+  const action = botAction === 'record_voice' ? 'voice' : 'file';
+  return botAction === 'typing' ? { botAction } : { botAction, action } as const;
+}
+
+const activityScope = { server_id: id.optional(), chat_id: id.optional() };
+const hasSingleActivityScope = (q: { server_id?: string; chat_id?: string }) => !(q.server_id && q.chat_id);
+const activityKind = z.enum(['custom', 'listening', 'thinking', 'searching', 'downloading', 'playing', 'speaking', 'paused', 'off']);
+const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+// Emoji sequences can contain joiners and variation selectors, so validate the whole grapheme.
+const emojiSequence = /^(?:\p{Regional_Indicator}{2}|[0-9#*]\uFE0F?\u20E3|\p{Extended_Pictographic}\uFE0F?(?:\p{Emoji_Modifier})?(?:[\u{E0020}-\u{E007E}]+\u{E007F}|(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)|\p{Emoji_Presentation})$/u;
+const activityText = z.string().min(1).refine(
+  (value) => !/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(value) && value.trim().length > 0 && [...value].length <= 128,
+  'Activity text must be one line of 1–128 characters without control characters',
+).trim().meta({ maxLength: 128 });
+const activityEmoji = z.string().min(1).max(64).refine(
+  (value) => emojiSequence.test(value) && [...graphemes.segment(value)].length === 1,
+  'Activity emoji must be one Unicode emoji',
+);
+const activityTimestamp = int.pipe(z.number().int().min(0));
+export const setMyActivityParams = z.object({
+  ...activityScope,
+  text: activityText,
+  emoji: activityEmoji.optional(),
+  kind: activityKind.default('custom'),
+  progress: int.pipe(z.number().int().min(0).max(100)).optional(),
+  started_at: activityTimestamp.optional(),
+  ends_at: activityTimestamp.optional(),
+  expires_in: int.pipe(z.number().int().min(1).max(86_400)).optional(),
+}).refine(hasSingleActivityScope, 'Choose server_id or chat_id')
+  .refine((q) => q.started_at === undefined || q.ends_at === undefined || q.ends_at >= q.started_at,
+    'ends_at must not precede started_at');
+
+export const clearMyActivityParams = z.object({
+  ...activityScope,
+  all: flag.optional(),
+}).refine(hasSingleActivityScope, 'Choose server_id or chat_id')
+  .refine((q) => !q.all || (!q.server_id && !q.chat_id), 'all cannot be combined with a scope');
+
+const wireTimestamp = z.number().int().min(0);
+export const wireBotActivity = z.object({
+  ...activityScope,
+  text: activityText,
+  emoji: activityEmoji.optional(),
+  kind: activityKind,
+  progress: z.number().int().min(0).max(100).optional(),
+  started_at: wireTimestamp.optional(),
+  ends_at: wireTimestamp.optional(),
+  expires_at: wireTimestamp,
+  updated_at: wireTimestamp,
+}).meta({ id: 'BotActivity' });
+export type BotActivity = z.infer<typeof wireBotActivity>;
 
 export const getChatParams = z.object({ chat_id: id });
 

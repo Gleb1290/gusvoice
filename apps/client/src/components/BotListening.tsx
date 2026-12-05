@@ -380,13 +380,13 @@ export function VoiceBotListening({ client, accountId, channelId, room, particip
     };
   }, [bots, channelId, choiceWrites, confirmedHere, failed, participantSid, voiceToken]);
 
-  if (!participantSid || (!bots?.length && !failed)) return null;
   const requests = bots?.filter((bot) => bot.allowed === null) ?? [];
-  const decided = bots?.filter((bot) => bot.allowed !== null) ?? [];
+  const needsReconnect = canConfirm && confirmationError && bots?.some((bot) => bot.allowed === true);
+  if (!participantSid || (!requests.length && !failed && !needsReconnect)) return null;
   return createPortal(
     <section className="voice-bot-listening" aria-label="Доступ ботов к микрофону">
       {failed && <p role="status">Список ботов не обновился. <button type="button" onClick={retry}>Повторить</button></p>}
-      {canConfirm && confirmationError && decided.some((bot) => bot.allowed === true) && (
+      {needsReconnect && (
         <p role="status">Сервер не подтвердил доступ ботов для этого подключения.{' '}
           <button type="button" onClick={() => void useStore.getState().refreshVoiceToken()}>Обновить голосовое подключение</button>
         </p>
@@ -399,15 +399,6 @@ export function VoiceBotListening({ client, accountId, channelId, room, particip
           </div>
           {requests.map((bot) => <BotChoice key={bot.id} bot={bot} client={client} accountId={accountId} requesting />)}
         </>
-      )}
-      {decided.length > 0 && (
-        <details>
-          <summary>
-            <Icon name="ear" size={16} />
-            Разрешения для микрофона · {decided.filter((bot) => bot.allowed === true && !choiceWrites.has(bot.id)).length}
-          </summary>
-          {decided.map((bot) => <BotChoice key={bot.id} bot={bot} client={client} accountId={accountId} />)}
-        </details>
       )}
     </section>,
     document.body,

@@ -72,6 +72,7 @@ async function fixture(check: (f: Fixture) => Promise<void>, options: Options = 
     '../localUserAudio': { MAX_VOLUME: 2, useUserAudio: () => ({ volume: 1, muted: false, ...options.audio,
       setVolume() {}, setMuted() {}, toggleMuted() {}, reset() {} }) },
     '../userAudioRules': audioRules, '../lastSeenText': { lastSeenLabel: (seen: shared.UserLastSeen) => seen.online ? 'в сети' : 'был(а) недавно' },
+    './BotActivityLine': { BotActivityProfile: () => null },
     './Avatar': { Avatar: ({ size, url, animatedUrl }: { size: number; url?: string; animatedUrl?: string }) => React.createElement('span', {
       'data-avatar': size, 'data-url': url ?? '', 'data-animated': animatedUrl ?? '',
     }) },

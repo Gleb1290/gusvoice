@@ -41,11 +41,17 @@ it('реестр сохраняет версии прежних методов �
     ['listenVoice', 'stopListeningVoice']);
   assert.deepEqual(plain(spec.BOT_EVENT_SPECS.map(({ type, since }) => ({ type, since }))), BOT_UPDATE_TYPES.map((type, i) => ({ type, since: i < 4 ? 1 : i === 4 ? 2 : i < 7 ? 3 : 4 })));
 });
-it('Bot API v5 объявляет прослушивание и сохраняет возможности OpenAPI и обычного голоса', () => {
-  assert.equal(BOT_API_VERSION, 5);
-  for (const feature of ['openapi', 'voice', 'voice_listening'] as const) {
+it('Bot API v6 объявляет статусы и сохраняет прежние возможности', () => {
+  assert.equal(BOT_API_VERSION, 6);
+  for (const feature of ['openapi', 'voice', 'voice_listening', 'activity'] as const) {
     assert.ok(BOT_API_FEATURES.includes(feature));
   }
+});
+
+it('все четыре метода статусов добавлены в v6, боты не получают новых обновлений', () => {
+  assert.deepEqual(spec.BOT_METHOD_SPECS.filter((m) => m.since === 6).map((m) => m.name).sort(),
+    ['clearMyActivity', 'getMyActivity', 'heartbeatMyActivity', 'setMyActivity']);
+  assert.ok(spec.BOT_EVENT_SPECS.every((event) => event.since < 6));
 });
 
 const mutants: { title: string; edit: Edit; check(s: typeof spec): void; marker: string }[] = [

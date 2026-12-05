@@ -12,8 +12,11 @@
    `callback_data` кнопок приходит от клиента человека: каждое нажатие проверяйте так же, как команду.
 5. Node.js 22+. На Node 18–21: `MODE=polling` (или передайте пакет `ws`, см. README SDK).
 
-SDK ставится из npm: `npm i @gusvoice/bot` (голос — ещё `@gusvoice/bot-voice`), Python — `pip install gusvoice-bot`; внутри репозитория
-типы и импорты берутся из исходников (`tsconfig.json` в этом каталоге).
+Скопируйте [локальные архивы SDK](../../packages/bot-sdk/README.md#install) в каталог примеров.
+Для TypeScript установите `npm install ./gusvoice-bot-0.3.0.tgz tsx@4.22.4`. Для голоса установите пару одной командой:
+`npm install ./gusvoice-bot-0.3.0.tgz ./gusvoice-bot-voice-0.3.0.tgz tsx@4.22.4`.
+Для Python используйте локальный wheel: `python -m pip install ./gusvoice_bot-0.3.0-py3-none-any.whl`.
+Внутри репозитория проверка типов использует исходники через `tsconfig.json`.
 
 ## Что здесь есть
 
@@ -26,7 +29,7 @@ SDK ставится из npm: `npm i @gusvoice/bot` (голос — ещё `@gu
 | `music.ts` | Воспроизведение звука в голосовом канале: `/play`, `/skip`, `/queue` … (`@gusvoice/bot-voice`) | `… npx tsx music.ts` | токен, `ffmpeg`, glibc-Linux/macOS/Windows (не Alpine), право «Подключаться»+«Говорить» |
 | `notify.sh` | Уведомление себе одной строкой `curl`, без SDK | `GUSVOICE_API=… GUSVOICE_BOT_TOKEN=… GUSVOICE_CHAT_ID=… ./notify.sh "Бэкап готов"` | `curl`, токен, id беседы |
 | `notify.py` | То же уведомление на Python без SDK (только стандартная библиотека) | `GUSVOICE_API=… GUSVOICE_BOT_TOKEN=… GUSVOICE_CHAT_ID=… python3 notify.py "Бэкап готов"` | Python 3.9+, токен |
-| `echo.py` | Эхо-бот на Python SDK (`packages/bot-sdk-py`): `/start`, `/whoami`, эхо, долгий опрос | `GUSVOICE_URL=… GUSVOICE_BOT_TOKEN=… python3 echo.py` | Python 3.9+, `pip install gusvoice-bot` (или `PYTHONPATH=packages/bot-sdk-py`), токен |
+| `echo.py` | Эхо-бот на Python SDK (`packages/bot-sdk-py`): `/start`, `/whoami`, эхо, долгий опрос | `GUSVOICE_URL=… GUSVOICE_BOT_TOKEN=… python3 echo.py` | Python 3.9+, локальный wheel (или `PYTHONPATH=packages/bot-sdk-py`), токен |
 | `panel.py` | Мини-панель сервера: `/status` (загрузка, память, диск), кнопка «Обновить», проверка `OWNER_IDS` на сообщениях и кнопках | `… OWNER_IDS=<ваш id> python3 panel.py` | Python 3.9+, токен, свой id |
 | `webhook.py` | Приём событий на адрес на Python: `http.server`, проверка подписи, пачки | `… python3 webhook.py` (за обратным прокси с HTTPS) | Python 3.9+, публичный HTTPS-адрес |
 | `tsconfig.json` | Проверка типов примеров: `tsc -p examples/bots/tsconfig.json` (в CI — через `packages/bot-sdk`, `pnpm typecheck`) | — | — |
@@ -34,12 +37,12 @@ SDK ставится из npm: `npm i @gusvoice/bot` (голос — ещё `@gu
 | `systemd/my-bot.service` | Бот службой systemd на VPS: свой пользователь, `EnvironmentFile` с токеном, перезапуск, ограничения прав | инструкция — в шапке файла | VPS с systemd |
 | `docker/Dockerfile` | Бот в контейнере (`node:24-bookworm-slim`, не root, точные версии) | `docker build -f docker/Dockerfile --build-arg BOT_FILE=echo.ts -t my-bot .` | Docker |
 | `docker/bot.env.example` | Образец окружения (без значений): скопировать, заполнить, права 600 | — | — |
-| `docker/Dockerfile.dockerignore` | В образ попадают только файлы примеров | — | — |
+| `docker/Dockerfile.dockerignore` | Контекст сборки включает только файлы примеров и архивы SDK | — | — |
 
 ## Как держать бота круглосуточно
 
 - **systemd** (`systemd/my-bot.service`): `Restart=on-failure`, лимит перезапусков (при 401 «токен перевыпущен» SDK завершается,
   а не долбит сервер), токен в `/etc/my-bot/env` с правами 600.
-- **Docker**: `--restart unless-stopped` и `--env-file`. Для голоса нужен ffmpeg в образе (комментарий в `Dockerfile`).
+- **Docker**: `--restart unless-stopped` и `--env-file`. Для `--build-arg BOT_FILE=music.ts` положите оба архива в контекст сборки. Образ установит ffmpeg и голосовой пакет.
 - За обратным прокси `webhook-node.ts` слушает только `127.0.0.1`; прокси не должен менять тело запроса — подпись считается по сырым байтам.
 - Не запускайте бота от root. Если ему нужно перезапускать службы — отдельное правило sudoers на конкретные команды.

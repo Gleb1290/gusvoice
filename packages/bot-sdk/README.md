@@ -48,6 +48,44 @@ await bot.start(); // WebSocket; bot.start({ mode: 'polling' }) for long polling
 - Command menu: `bot.command('status', handler, { description: 'Server state' })` + `await bot.setCommands()` (e.g. in
   `onStart`) publishes commands that have a description.
 
+## Activity
+
+With Bot API 6, post short status text for one scope at a time. Check the feature before calling a v6-only method.
+
+```ts
+import { Api } from '@gusvoice/bot';
+
+const api = new Api(process.env.GUSVOICE_BOT_TOKEN!, { baseUrl: 'https://voice.example.com' });
+const supportsActivity = await api.supportsFeature('activity');
+try {
+  if (supportsActivity) {
+    const startedAt = Math.floor(Date.now() / 1000);
+    await api.setMyActivity({
+      chat_id: voiceChannelId, text: 'Playing audio', kind: 'playing',
+      started_at: startedAt, ends_at: startedAt + 180, expires_in: 180,
+    });
+  }
+  await playAudio();
+} finally {
+  try {
+    if (supportsActivity) await api.clearMyActivity({ chat_id: voiceChannelId });
+  } finally {
+    api.close();
+  }
+}
+```
+
+`voiceChannelId` is the voice channel ID, and `playAudio()` is the bot's playback routine. The SDK sends
+heartbeatMyActivity about every 30 seconds while status is active. The server still enforces expires_in. Call
+`getMyActivity()` to recover live statuses and resume renewals after a restart and clearMyActivity({ all: true }) to clear them. For a Bot, `bot.stop()`
+also stops the heartbeat.
+
+For a short chat indicator on a v6 server, call api.sendChatAction(chatId, 'record_voice') before preparing an audio
+reply. upload_audio and upload_document are available as well. typing remains the default.
+
+Use generic activity labels. Keep names, quotes and transcripts out of statuses, and keep server-specific context
+in a server or voice-channel status rather than in a global status.
+
 ## Voice (optional add-on)
 
 The bot can join a voice channel and play audio. The core package stays dependency-free: sound lives in the optional
@@ -124,9 +162,10 @@ The published `.d.ts` files use Node's `Readable` (voice and file uploads), so T
 
 ## Install
 
-For a local 0.2.0 build, run `corepack pnpm pack` in each of `packages/bot-sdk` and `packages/bot-voice`. Install the core
-archive with `npm install ./gusvoice-bot-0.2.0.tgz`. For voice, put both archives in the bot’s directory and install them
-together with `npm install ./gusvoice-bot-0.2.0.tgz ./gusvoice-bot-voice-0.2.0.tgz`.
+Run `corepack pnpm pack` in `packages/bot-sdk` to build the local archive. Copy it to the bot's directory and run
+`npm install ./gusvoice-bot-0.3.0.tgz`. For voice, also run `corepack pnpm pack` in `packages/bot-voice`. The two
+npm packages pin each other to the exact same version. Copy both archives to the bot's directory and install them together
+with `npm install ./gusvoice-bot-0.3.0.tgz ./gusvoice-bot-voice-0.3.0.tgz`.
 
 ## License
 

@@ -182,6 +182,8 @@ import { GifPicker, isGifAttachment, type GifPick } from './GifPicker';
 import { faveSticker, StickerMenuItems } from './StickerMessageMenu';
 import { StickerSuggest } from './StickerSuggest';
 import { StickerView } from './StickerView';
+import { GameEmoji } from './GameEmoji';
+import { markGameEmojiSeen, shouldPlayGameEmoji } from '../convStore';
 import { VoicePlayer, type VoiceMeta } from './VoiceMessage';
 import { VoiceTopBar } from './VoiceTopBar';
 import { getVoicePlayerState, takeVoiceJump, toggleVoice } from '../voicePlayer';
@@ -644,6 +646,31 @@ interface RowActions {
 
 type GuestHome = ReturnType<ReturnType<typeof useGuestHome>>;
 
+function GameEmojiMessage({ message, game }: { message: Message; game: NonNullable<Message['gameEmoji']> }) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const [mode, setMode] = useState<'play' | 'still' | null>(null);
+  useEffect(() => {
+    const show = () => {
+      const play = !message.forwardedFrom && shouldPlayGameEmoji(message.id);
+      setMode((current) => current ?? (play ? 'play' : 'still'));
+      markGameEmojiSeen(message.id);
+    };
+    if (!viewport.current || typeof IntersectionObserver === 'undefined') {
+      show();
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) show();
+      else setMode(null);
+    });
+    observer.observe(viewport.current);
+    return () => observer.disconnect();
+  }, [message.id, message.forwardedFrom]);
+  return <div ref={viewport} className="game-emoji-viewport">
+    {mode ? <GameEmoji emoji={game.emoji} value={game.value} play={mode === 'play'} /> : game.emoji}
+  </div>;
+}
+
 interface MessageRowProps {
   m: Message;
   grouped: boolean;
@@ -837,6 +864,7 @@ const MessageRow = memo(function MessageRow({
   const convMedia = convMediaOf(m as { media?: unknown });
   const pollAndSticker = (
     <>
+      {m.gameEmoji && <GameEmojiMessage key={m.id} message={m} game={m.gameEmoji} />}
       {m.poll ? <PollCard poll={m.poll} channelId={m.channelId} messageId={m.id} /> : null}
       {/* Опрос в ЛС (14.10, `convpoll1`): своя карточка с голосом (`ConvPoll.tsx`). */}
       {convMedia?.kind === 'poll' ? <ConvPollCard poll={convMedia} conversationId={m.channelId} messageId={m.id} /> : null}
@@ -983,7 +1011,7 @@ const MessageRow = memo(function MessageRow({
       </button>
       {bubbles ? null : reactCtl}
       {/* Пересланное правке не подлежит (сервер ответит 403) — «Изменить» у него нет нигде. */}
-      {mine && !m.forwardedFrom ? (
+      {mine && !m.forwardedFrom && !m.gameEmoji ? (
         <button type="button" title="Изменить" onClick={() => act.startEdit(m)}>
           <Icon name="edit" size={16} />
         </button>
@@ -2367,7 +2395,7 @@ export function MessagePane({
   /** Called (throttled by the pane) while the user types, to broadcast a typing signal. */
   onTyping?: (action?: TypingAction) => void;
   /** Other users currently typing here — rendered as the "…печатает" indicator. */
-  typingUsers?: { id: string; name: string }[];
+  typingUsers?: { id: string; name: string; actionLabel?: string }[];
   /** Id канала для опросов (#17). Не передан — кнопки опроса нет (ЛС опросов не имеют). */
   pollChannelId?: string;
   /**
@@ -5573,6 +5601,7 @@ export function MessagePane({
   }
 
   function startComposerEdit(m: Message) {
+    if (m.gameEmoji) return;
     // Идёт запись или лежит записанное голосовое — правку не открываем (Telegram Desktop `editMessage`, `lng_edit_caption_voice`):
     // поле занято голосовым, а правка его бы спрятала.
     if (recording || preview) return void toast('info', 'Нельзя изменить сообщение, пока не отправлено голосовое');
@@ -6712,7 +6741,7 @@ export function MessagePane({
       if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable]')) return;
       const what = e.code === 'KeyR' ? 'reply' : e.code === 'KeyE' ? 'edit' : e.code === 'Delete' ? 'delete' : null;
       if (!what) return;
-      if (what === 'edit' && (m.author.id !== meId || m.forwardedFrom)) return;
+      if (what === 'edit' && (m.author.id !== meId || m.forwardedFrom || m.gameEmoji)) return;
       if (what === 'delete' && !canDelete(m)) return;
       e.preventDefault();
       setMsgMenu(null);
@@ -8773,7 +8802,7 @@ export function MessagePane({
      шапке; «Скопировать» — если в выбранном есть текст. */
   const pickedList = selecting ? messages.filter((x) => pickedSet.has(x.id)) : [];
   const pickedOne = pickedList.length === 1 ? pickedList[0] : undefined;
-  const pickedEdit = pickedOne && pickedOne.author.id === meId && !pickedOne.forwardedFrom && !pickedOne.sticker ? pickedOne : undefined;
+  const pickedEdit = pickedOne && pickedOne.author.id === meId && !pickedOne.forwardedFrom && !pickedOne.sticker && !pickedOne.gameEmoji ? pickedOne : undefined;
   const pickedHasText = pickedList.some((x) => !!x.content.trim());
   const pickedIds = pickedList.map((x) => x.id);
   // Подписи панели выбора не режутся многоточием при крупном системном шрифте (textZoom WebView мимо `@container`) — `useSelBarFit.ts`.
@@ -9559,7 +9588,8 @@ export function MessagePane({
             <span />
             <span />
           </span>
-          <span className="typing-text">{typingLabel(typingUsers.map((u) => u.name))}</span>
+          <span className="typing-text">{typingUsers.length === 1 && typingUsers[0].actionLabel
+            ? `${typingUsers[0].name} ${typingUsers[0].actionLabel}…` : typingLabel(typingUsers.map((u) => u.name))}</span>
         </div>
       )}
       {/* Раунд 12, выделение: внизу только панель выделения — прикреплённое, ответ, правка и запись ждут выхода из него. */}
@@ -10394,7 +10424,7 @@ export function MessagePane({
             const el = e.currentTarget;
             const lastOwn =
               e.key === 'ArrowUp' && text === ''
-                ? [...messages].reverse().find((m) => m.author.id === meId && !m.forwardedFrom && !m.sticker)
+                ? [...messages].reverse().find((m) => m.author.id === meId && !m.forwardedFrom && !m.sticker && !m.gameEmoji)
                 : undefined;
             const fkey = fieldKeyAction({
               key: e.key,
@@ -11164,7 +11194,7 @@ export function MessagePane({
              Закрепить · Изменить · Удалить). Каналы держат порядок ПК везде. */
           const androidOrder = bubbles && phoneUi();
           const editItem =
-            !composerBlocked && !readOnly && mine && !m.forwardedFrom && !m.sticker && !convMediaOf(m as { media?: unknown }) ? (
+            !composerBlocked && !readOnly && mine && !m.forwardedFrom && !m.sticker && !m.gameEmoji && !convMediaOf(m as { media?: unknown }) ? (
               // Пересланное правке не подлежит (сервер ответит 403) — «Изменить» у него нет.
               <MenuItem
                 icon="edit"

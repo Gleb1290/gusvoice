@@ -859,12 +859,20 @@ export interface PollVoters {
   users: UserBrief[];
 }
 
+export interface MessageGameEmoji {
+  emoji: '🎰' | '🏀';
+  /** 1–64 для 🎰, 1–5 для 🏀. */
+  value: number;
+}
+
 export interface Message {
   id: string;
   channelId: string;
   /** `bot` — автор бот (#234; поле добавлением, у людей и вебхуков его нет). */
   author: Pick<User, 'id' | 'username' | 'displayName' | 'avatarUrl' | 'bot'>;
   content: string;
+  /** Исход одиночного эмодзи, сохранённый сервером. В `content` остаётся текст результата для старого клиента. */
+  gameEmoji?: MessageGameEmoji;
   attachments: Attachment[];
   createdAt: string;
   editedAt: string | null;

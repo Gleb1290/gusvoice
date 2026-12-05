@@ -46,10 +46,14 @@ export async function serverFixture(t: TestDb, edit?: Phase3Edit, extra: { real?
   const events: { serverId: string; channelId: string; body: any; audience: string[] }[] = [];
   const wakes: { channel: string; value: string }[] = [], warnings: string[] = [], unexpected: string[] = [];
   const uploads: { body: Buffer; mime: string; name: string }[] = [];
+  const clearedActivity: { botId: string; serverId: string }[] = [];
   const changed: import('../src/memberEvents.js').MemberChange[] = [];
   const fail = (name: string) => (..._args: unknown[]): never => { unexpected.push(name); throw new Error(`R303 unexpected IO ${name}`); };
   const noop = async () => {};
   const values: Record<string, unknown> = {
+    'bots/botActivityCleanup': { clearActivityForServer: async (botId: string, serverId: string) => {
+      clearedActivity.push({ botId, serverId });
+    } },
     'db/index': { db: t.db }, 'db/schema': schema, 'bots/botRules': botRules, 'bots/botWire': botWire,
     roleRules, audienceRules, channelAccessCheck, attachmentRules, convRules, webhookRules, superAdminRules, statusRules, shopRules, callRules, lastSeenRules, setupRules, storageRules,
     auth: { isSuperAdmin: () => false, superAdminId: () => null, requireAuth: async (req: FastifyRequest) => { req.user = { sub: String(req.headers['x-user'] ?? 'owner') } as NonNullable<FastifyRequest['user']>; } },
@@ -115,5 +119,5 @@ export async function serverFixture(t: TestDb, edit?: Phase3Edit, extra: { real?
     app.inject({ method: 'POST', url: '/servers/server/bots', headers: { 'x-user': actor }, payload: { botId, permissions: String(permissions), readAll } });
   const request = (options: InjectOptions, actor = 'owner') => app.inject({ ...options, headers: { ...options.headers, 'x-user': actor } });
   const clean = async () => { await app.close(); assert.deepEqual(unexpected, []); assert.deepEqual(warnings, []); };
-  return { t, app, store, channel, members, memberEvents, bot, add, request, clean, events, wakes, uploads, changed, load };
+  return { t, app, store, channel, members, memberEvents, bot, add, request, clean, events, wakes, uploads, changed, clearedActivity, load };
 }

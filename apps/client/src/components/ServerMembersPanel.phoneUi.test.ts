@@ -59,6 +59,7 @@ async function fixture(point: Point, source: Sources, check: (f: Fixture) => Pro
       'react/jsx-runtime': jsx, '../hotkeys': hotkeys, '../phoneLayout': phone, '../status': status, '../dmRules': dmRules,
       '../store': { useStore: (select: (s: typeof state) => unknown) => select(state) }, '../toast': { toast: empty, toastError: empty },
       './Avatar': { Avatar: empty }, './Crown': { CrownMark: empty, crownGlow: () => '', useCrownId: () => null },
+      './BotActivityLine': { BotActivityLine: ({ fallback }: { fallback?: React.ReactNode }) => fallback ?? null },
       '../avatarAnimation': { useAnimatedAvatarsEnabled: () => false }, './GuestMark': { GuestMark: empty }, './Icon': { Icon: empty },
       './StatusDot': { StatusDot: empty }, './UserContextMenu': { useUserMenu: () => ({ open: empty, menu: null }) },
     });

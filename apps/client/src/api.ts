@@ -1018,7 +1018,8 @@ function makeApi(t: Transport) {
     attachments: Attachment[] = [],
     replyToId?: string | null,
     stickerId?: string | null,
-  ) => req<Message>('POST', `/channels/${channelId}/messages`, { content, attachments, replyToId, stickerId }),
+    clientId?: string,
+  ) => req<Message>('POST', `/channels/${channelId}/messages`, { content, attachments, replyToId, stickerId, clientId }),
   editMessage: (channelId: string, messageId: string, content: string) =>
     req<Message>('PATCH', `/channels/${channelId}/messages/${messageId}`, { content }),
   deleteMessage: (channelId: string, messageId: string) =>
@@ -1582,6 +1583,12 @@ function makeApi(t: Transport) {
   /** Боты канала с их командами (подсказка по «/»): только живые и видящие канал; боты выключены — `bots: []`. */
   channelBots: (channelId: string) => req<ChannelBotsInfo>('GET', `/channels/${channelId}/bots`),
   serverBots: (serverId: string) => req<ServerBotInfo[]>('GET', `/servers/${serverId}/bots`),
+  botActivities: (scope: import('./botActivity').BotActivityScope, signal?: AbortSignal) => {
+    const query = 'serverId' in scope ? `serverId=${encodeURIComponent(scope.serverId)}` : `botId=${encodeURIComponent(scope.botId)}`;
+    return t.req<unknown>('GET', `/bot-activities?${query}`, undefined, { signal, timeoutMs: 6000 });
+  },
+  setServerBotActivityHidden: (serverId: string, botId: string, hidden: boolean) =>
+    req<void>('PUT', `/servers/${encodeURIComponent(serverId)}/bots/${encodeURIComponent(botId)}/activity`, { hidden }),
   serverBotListening: (serverId: string, botId: string) =>
     req<{ channelIds: string[] }>('GET', `/servers/${serverId}/bots/${encodeURIComponent(botId)}/listening`),
   setServerBotListening: (serverId: string, botId: string, channelIds: string[]) =>
@@ -1834,6 +1841,7 @@ function makeApi(t: Transport) {
     req<unknown>('PATCH', `/admin/bots/${encodeURIComponent(botId)}/listening`, { allowed }),
   adminSetBotDisabled: (botId: string, disabled: boolean) => req<AdminBotInfo>('PATCH', `/admin/bots/${botId}`, { disabled }),
   adminDeleteBot: (botId: string) => req<void>('DELETE', `/admin/bots/${botId}`),
+  adminClearBotActivity: (botId: string) => req<void>('DELETE', `/admin/bots/${encodeURIComponent(botId)}/activity`),
   adminBotSettings: () => req<BotSettings>('GET', '/admin/bots/settings'),
   adminSetBotSettings: (patch: Partial<BotSettings>) => req<BotSettings>('PUT', '/admin/bots/settings', patch),
   adminUsers: () => req<AdminUser[]>('GET', '/admin/users'),

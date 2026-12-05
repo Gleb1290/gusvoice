@@ -685,6 +685,8 @@ export type GatewayServerMessage =
   | { t: 'self.serverCreation'; userId: string; canCreateServers: boolean }
   /** An instance administrator changed the listening permission for one of this user's bots. */
   | { t: 'self.botListening'; botId: string; allowed: boolean }
+  /** An activity visible to this viewer changed. Refresh the relevant list over REST. */
+  | { t: 'bot.activity'; botId: string }
   /**
    * Сервер закрыт для гостей (#139, F3, §5.3.1) — держатель снял федеративный доступ.
    *
@@ -837,7 +839,7 @@ export type GatewayServerMessage =
   | { t: 'read.dm'; dmId: string; at: string }
   // Someone is typing in a channel or DM (the recipient resolves the display name locally).
   // `action` (G21) — «записывает голосовое»/«отправляет фото|видео|файл»; нет поля = «печатает» (старый сервер/клиент).
-  | { t: 'typing'; channelId?: string; dmId?: string; userId: string; action?: TypingAction }
+  | { t: 'typing'; channelId?: string; dmId?: string; userId: string; action?: TypingAction; botAction?: 'typing' | 'record_voice' | 'upload_audio' | 'upload_document' }
   // «Тебя ткнули» — адресно ОДНОМУ человеку (publishToUser). Эфемерно: не дошло — значит не было,
   // очереди для офлайна нет намеренно (в TeamSpeak так же). `fromName` кладёт сервер: получатель
   // может не знать отправителя (общий сервер есть, а в кэше его профиля может не быть).
@@ -1003,6 +1005,7 @@ const SERVER_MESSAGE_TYPES: Record<GatewayServerMessage['t'], true> = {
   'self.status': true,
   'self.serverCreation': true,
   'self.botListening': true,
+  'bot.activity': true,
   'server.access_closed': true,
   'server.access_restored': true,
   'federation.links': true,

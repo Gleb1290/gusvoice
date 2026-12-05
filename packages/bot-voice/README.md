@@ -29,8 +29,9 @@ same `0.x.y` of both). Playback requires `voice` (Bot API 4) and reception requi
 |---|---|---|---|
 | 0.1.x | 0.1.x | Playback 4+ | 1.1.0 (exact) |
 | 0.2.x | 0.2.x | Playback 4+, reception 5+ | 1.1.0 (exact) |
+| 0.3.x | 0.3.x | Playback 4+, reception 5+ | 1.1.0 (exact) |
 
-[Install both local 0.2.0 archives together](../bot-sdk/README.md#install).
+[Install both local 0.3.0 archives together](../bot-sdk/README.md#install).
 
 The `@livekit/rtc-node` version is pinned because the native module and the server's LiveKit must agree; it moves together
 with the GusVoice server release, not by itself.

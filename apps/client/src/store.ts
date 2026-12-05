@@ -29,7 +29,7 @@ import { activeInstanceId, config, instances, logoutFamily, rememberInstanceServ
 import { convCacheKey } from './convCacheRules';
 import { applyUnread, channelForceMuted, clearChannelCounts, historyLoadPlan, isFeedOnScreen, seedReads, seedServerCounts } from './channelRules';
 import { pinOrderStamps } from './dmListRules';
-import { createConvActions, type ConvActions, type ConvDeps } from './convStore';
+import { createConvActions, noteLiveGameEmoji, type ConvActions, type ConvDeps } from './convStore';
 import type { FeedPlace } from './feedWindowRules';
 import {
   emptyConvState,
@@ -2073,6 +2073,7 @@ export const useStore = create<State>((set, get) => ({
       const list = s.messagesByChannel[channelId];
       if (!list) return s; // channel not loaded yet
       if (list.some((m) => m.id === message.id)) return s;
+      if (message.gameEmoji) noteLiveGameEmoji(message);
       return { messagesByChannel: { ...s.messagesByChannel, [channelId]: [...list, message] } };
     }),
 

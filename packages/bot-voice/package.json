@@ -1,6 +1,6 @@
 {
   "name": "@gusvoice/bot-voice",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Voice add-on for @gusvoice/bot: bots join voice channels and play audio (ffmpeg -> PCM -> LiveKit). Optional; the main SDK stays dependency-free.",
   "license": "MIT",
   "author": "The GusVoice authors",
@@ -49,7 +49,7 @@
     "@livekit/rtc-node": "1.1.0"
   },
   "peerDependencies": {
-    "@gusvoice/bot": "0.2.0"
+    "@gusvoice/bot": "0.3.0"
   },
   "devDependencies": {
     "@gusvoice/bot": "workspace:*",

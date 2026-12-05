@@ -11,7 +11,7 @@ import ts from 'typescript';
 import { PGlite } from '@electric-sql/pglite';
 import Fastify, { type FastifyError, type FastifyReply, type FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
-import { CONTACTS_MAX, Permission, type Channel, type ServerBootstrap } from '@gusvoice/shared';
+import { CONTACTS_MAX, Permission, type Channel, type Message, type ServerBootstrap } from '@gusvoice/shared';
 import { createTestDb, truncateAll, type TestDb } from './harness.js';
 
 process.env.NTFY_BASE_URL = 'https://ntfy.example.test';
@@ -109,6 +109,7 @@ before(async () => {
   const { callRoutes } = await import('../src/routes/calls.js');
   const { contactRoutes } = await import('../src/routes/contacts.js');
   ({ redisPub } = await import('../src/realtime.js'));
+  redisPub.disconnect();
   ({ setAttachmentStoreForTests } = await import('../src/attachments.js'));
   tokenFor = (id) => auth.signToken({ sub: id, username: id, gen: 0 });
   redisPub.publish = (async (channel: string, message: string) => { published.push({ channel, message }); return 1; }) as typeof redisPub.publish;
@@ -2078,4 +2079,163 @@ test('очистка у себя скрывает лишь свою копию, 
   assert.equal(sent.statusCode, 201, sent.body);
   assert.equal((await (await import('../src/conversations.js')).myConversationIds('a')).includes('pin2'), true, 'доставленное сообщение строго позже метки возвращает беседу');
   assert.equal(await (await import('../src/conversations.js')).conversationShownTo('pin2', 'c'), true);
+});
+
+async function seedGameChannel() {
+  await t.raw.exec("INSERT INTO channels (id,server_id,name,type) VALUES ('game-channel','presence-server','Игры','text')");
+}
+
+const gameChannelPath = '/channels/game-channel/messages';
+const gameDmPath = '/conv/dm/messages';
+const gameId = (n: number) => `74000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+
+test('публичный маршрут игрового набора и личный каталог стикеров имеют разные условия входа', async () => {
+  const asset = await app.inject({ method: 'GET', url: '/game-emoji/slot/21' });
+  assert.equal(asset.statusCode, 404);
+  assert.equal(asset.json().error, 'Игровая анимация не найдена');
+  const catalog = await app.inject({ method: 'GET', url: '/stickers/mine' });
+  assert.equal(catalog.statusCode, 401);
+});
+
+function checkGameOutcome(message: Message, emoji: '🎰' | '🏀') {
+  const outcome = message.gameEmoji;
+  assert.ok(outcome);
+  assert.equal(outcome.emoji, emoji);
+  assert.ok(Number.isInteger(outcome.value) && outcome.value >= 1 && outcome.value <= (emoji === '🎰' ? 64 : 5));
+  assert.ok(message.content.startsWith(`${emoji} `));
+  assert.ok(message.content.length > emoji.length + 1);
+  return outcome;
+}
+
+test('канал доставляет и хранит серверный исход одиночного эмодзи при повторе отправки', async () => {
+  await seedGameChannel();
+  await t.raw.exec("INSERT INTO messages (id,channel_id,author_id,content) VALUES ('game-parent','game-channel','a','Вопрос')");
+  const payload = { clientId: gameId(1), content: ' 🎰\uFE0F ', replyToId: 'game-parent', gameEmoji: { emoji: '🏀', value: 0 } };
+  const send = () => app.inject({ method: 'POST', url: gameChannelPath, headers: authHeader('a'), payload });
+  const results = await Promise.all([send(), send()]);
+  assert.deepEqual(results.map((res) => res.statusCode).sort(), [200, 201], results.map((res) => res.body).join('\n'));
+  const [first, second] = results.map((res) => res.json() as Message);
+  const outcome = checkGameOutcome(first, '🎰');
+  assert.equal(second.id, first.id);
+  assert.equal(first.replyTo?.id, 'game-parent');
+  assert.deepEqual(second.gameEmoji, outcome);
+  const eventMessages = published.map(({ message }) => JSON.parse(message).m)
+    .filter((m) => m.t === 'message.create' && m.channelId === 'game-channel');
+  assert.equal(eventMessages.length, 1);
+  assert.deepEqual(eventMessages[0].message.gameEmoji, outcome);
+
+  const conflict = await app.inject({
+    method: 'POST', url: gameChannelPath, headers: authHeader('a'), payload: { ...payload, replyToId: undefined },
+  });
+  assert.equal(conflict.statusCode, 409, conflict.body);
+  const history = await app.inject({ method: 'GET', url: gameChannelPath, headers: authHeader('a') });
+  assert.equal(history.statusCode, 200, history.body);
+  const games = (history.json() as Message[]).filter((m) => m.gameEmoji);
+  assert.deepEqual(games.map((m) => [m.id, m.gameEmoji]), [[first.id, outcome]]);
+});
+
+test('личное сообщение отдаёт тот же исход в ответе, событии, истории и пересылке', async () => {
+  await insertMessage('game-parent', 'a', 100);
+  const payload = { clientId: gameId(2), content: '🏀', replyToId: 'game-parent', gameEmoji: { emoji: '🏀', value: 6 } };
+  const send = () => app.inject({ method: 'POST', url: gameDmPath, headers: authHeader('a'), payload });
+  const sent = await send();
+  assert.equal(sent.statusCode, 201, sent.body);
+  const original = (sent.json() as Message);
+  const outcome = checkGameOutcome(original, '🏀');
+  assert.equal(original.replyTo?.id, 'game-parent');
+  const replay = await send();
+  assert.equal(replay.statusCode, 200, replay.body);
+  assert.equal((replay.json() as Message).id, original.id);
+  assert.deepEqual((replay.json() as Message).gameEmoji, outcome);
+
+  const recipient = published.filter((e) => e.channel === 'gw:user:b').map((e) => JSON.parse(e.message).m)
+    .filter((m) => m.t === 'conv.change' && m.message?.id === original.id);
+  assert.equal(recipient.length, 1);
+  assert.deepEqual(recipient[0].message.gameEmoji, outcome);
+  const history = await app.inject({ method: 'GET', url: gameDmPath, headers: authHeader('b') });
+  assert.equal(history.statusCode, 200, history.body);
+  const messages = (history.json() as { messages: Message[] }).messages;
+  assert.deepEqual(messages.find((m) => m.id === original.id)?.gameEmoji, outcome);
+
+  const forward = () => app.inject({
+    method: 'POST', url: '/conv/pin2/forward', headers: authHeader('a'),
+    payload: { clientId: gameId(3), fromConversationId: 'dm', messageIds: [original.id], hideSender: true },
+  });
+  const forwarded = await forward();
+  assert.equal(forwarded.statusCode, 201, forwarded.body);
+  const copy = (forwarded.json() as { messages: Message[] }).messages[0];
+  assert.notEqual(copy.id, original.id);
+  assert.equal(copy.content, original.content);
+  assert.deepEqual(copy.gameEmoji, outcome);
+  const again = await forward();
+  assert.equal(again.statusCode, 200, again.body);
+  assert.equal((again.json() as { messages: Message[] }).messages[0].id, copy.id);
+});
+
+test('редактирование сохраняет игровой исход и не создаёт игру из старого сообщения', async () => {
+  await seedGameChannel();
+  await t.raw.exec("INSERT INTO messages (id,channel_id,author_id,content) VALUES ('old-channel','game-channel','a','🎰')");
+  await insertMessage('old-dm', 'a', 100);
+  await t.raw.exec("UPDATE conversation_messages SET content = '🎰' WHERE id = 'old-dm'");
+
+  for (const [path, legacyId] of [[gameChannelPath, 'old-channel'], [gameDmPath, 'old-dm']]) {
+    const headers = authHeader('a');
+    const sent = await app.inject({
+      method: 'POST', url: path, headers,
+      payload: { content: '🎰', ...(path === gameDmPath ? { clientId: gameId(4) } : {}) },
+    });
+    assert.equal(sent.statusCode, 201, sent.body);
+    const original = (sent.json() as Message);
+    const outcome = checkGameOutcome(original, '🎰');
+    const edit = (id: string) => app.inject({
+      method: 'PATCH', url: `${path}/${id}`, headers,
+      payload: { content: '🏀', gameEmoji: { emoji: '🏀', value: 5 } },
+    });
+    const refused = await edit(original.id);
+    assert.equal(refused.statusCode, 403, refused.body);
+    const updated = await edit(legacyId);
+    assert.equal(updated.statusCode, 200, updated.body);
+    assert.equal((updated.json() as Message).content, '🏀');
+    assert.equal((updated.json() as Message).gameEmoji, undefined);
+
+    const history = await app.inject({ method: 'GET', url: path, headers });
+    assert.equal(history.statusCode, 200, history.body);
+    const messages = path === gameDmPath ? (history.json() as { messages: Message[] }).messages : history.json() as Message[];
+    assert.deepEqual(messages.find((m) => m.id === original.id)?.gameEmoji, outcome);
+    assert.equal(messages.find((m) => m.id === legacyId)?.gameEmoji, undefined);
+  }
+});
+
+test('эмодзи с текстом, вторым эмодзи или вложением остаётся обычным сообщением', async () => {
+  await seedGameChannel();
+  const attachmentId = gameId(5);
+  await t.raw.query(`INSERT INTO attachments(id,conversation_id,owner_id,storage_key,name,content_type,size,state)
+    VALUES ($1,'dm','a','game/test.txt','test.txt','text/plain',1,'pending')`, [attachmentId]);
+  const { env } = await import('../src/env.js');
+  const mediaUrl = env.minio.publicUrl;
+  env.minio.publicUrl = 'https://media.example.test';
+  try {
+    for (const path of [gameChannelPath, gameDmPath]) {
+      const attachment = path === gameDmPath ? { id: attachmentId } : {
+        url: `${env.minio.publicUrl}/${env.minio.bucket}/test.txt`, name: 'test.txt', contentType: 'text/plain', size: 1,
+      };
+      const cases = [
+        { content: '🏀!' },
+        { content: '🎰🏀' },
+        { content: '🎲' },
+        { content: '🎰', attachments: [attachment] },
+      ];
+      for (const [i, payload] of cases.entries()) {
+        const sent = await app.inject({
+          method: 'POST', url: path, headers: authHeader('a'),
+          payload: { ...payload, clientId: gameId(i + 10), gameEmoji: { emoji: '🎰', value: 64 } },
+        });
+        assert.equal(sent.statusCode, 201, sent.body);
+        assert.equal((sent.json() as Message).content, payload.content);
+        assert.equal((sent.json() as Message).gameEmoji, undefined);
+      }
+    }
+  } finally {
+    env.minio.publicUrl = mediaUrl;
+  }
 });

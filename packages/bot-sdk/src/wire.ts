@@ -183,7 +183,7 @@ export interface Update {
  * (`packages/backend/src/bots/botRules.ts`); равенство держит `packages/backend/src/bots/botWireSdk.ts`. Провод меняется
  * только добавлениями: сервер новее SDK — работает, но новых методов и полей SDK ещё не знает (`bot.start()` скажет в лог).
  */
-export const SDK_API_VERSION = 5;
+export const SDK_API_VERSION = 6;
 export const UPDATE_TYPES = ['message', 'edited_message', 'message_deleted', 'my_chat_member', 'callback_query', 'message_reaction', 'chat_member', 'voice_state'] as const;
 export type UpdateType = (typeof UPDATE_TYPES)[number];
 
@@ -300,10 +300,45 @@ export interface DeleteMessageParams {
   message_id: string;
 }
 
+export type ChatAction = 'typing' | 'record_voice' | 'upload_audio' | 'upload_document';
+
 export interface SendChatActionParams {
   chat_id: string;
-  action: 'typing';
+  action: ChatAction;
 }
+
+export type BotActivityKind =
+  | 'custom' | 'listening' | 'thinking' | 'searching' | 'downloading'
+  | 'playing' | 'speaking' | 'paused' | 'off';
+
+/** Общая область — без ID. Для записи в голосовой канал передайте только chat_id. */
+export type BotActivityScope =
+  | { server_id?: never; chat_id?: never }
+  | { server_id: string; chat_id?: never }
+  | { chat_id: string; server_id?: never };
+
+export interface BotActivityContent {
+  text: string;
+  emoji?: string;
+  kind?: BotActivityKind;
+  progress?: number;
+  /** Unix time, seconds. */
+  started_at?: number;
+  ends_at?: number;
+}
+
+export interface BotActivity extends BotActivityContent {
+  kind: BotActivityKind;
+  server_id?: string;
+  chat_id?: string;
+  expires_at: number;
+  updated_at: number;
+}
+
+export type SetMyActivityParams = BotActivityContent & BotActivityScope & { expires_in?: number };
+export type ClearMyActivityParams =
+  | (BotActivityScope & { all?: false })
+  | { all: true; server_id?: never; chat_id?: never };
 
 export interface GetChatParams {
   chat_id: string;

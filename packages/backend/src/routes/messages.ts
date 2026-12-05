@@ -247,6 +247,7 @@ export async function messageRoutes(app: FastifyInstance): Promise<void> {
     const { id: channelId } = z.object({ id: z.string() }).parse(req.params);
     const body = z
       .object({
+        clientId: z.guid().optional(),
         content: z.string().max(MESSAGE_TEXT_MAX, TEXT_TOO_LONG).optional().default(''),
         attachments: z
           .array(
@@ -285,13 +286,14 @@ export async function messageRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: 'вложение должно быть загружено через этот сервер' });
 
     const res = await postChannelMessage(req.user!.sub, channelId, {
+      clientId: body.clientId,
       content,
       attachments: body.attachments,
       replyToId: body.replyToId ?? null,
       stickerId: body.stickerId ?? null,
     });
     if (res.kind === 'error') return reply.code(res.code).send({ error: res.error });
-    return reply.code(201).send(res.message);
+    return reply.code(res.replayed ? 200 : 201).send(res.message);
   });
 
   // Edit your own message's text.

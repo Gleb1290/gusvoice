@@ -237,7 +237,7 @@ export const BOT_POLL_RATE = { max: 30, windowS: 10 } as const;
  * `getMe.api_version` / `features` (аудит 26.10, добавление): версия возможностей v1 (1 — этап 1, 2 — кнопки и команды) и
  * перечень умений сервера — бот проверяет нужное по `features`, а не гадает по версии. Новое умение — дописать в конец.
  */
-export const BOT_API_VERSION = 5;
+export const BOT_API_VERSION = 6;
 /** Этап 3 (#231): `servers` — каналы и серверы, `reactions` — реакции (и в ЛС), `parse_mode` — HTML, `webhook_batch` — пачки. */
 export const BOT_API_FEATURES = [
   'polling',
@@ -255,6 +255,7 @@ export const BOT_API_FEATURES = [
   // Этап 5 (#233): `GET /api/bot/v1/openapi.json` — схема OpenAPI 3.1 из реестра методов (провод не менялся, версия та же).
   'openapi',
   'voice_listening',
+  'activity',
 ] as const;
 /** Одновременных WS на бота — один потребитель журнала (решение владельца 26.10, C): новый выбивает прежний (4009). */
 export const BOT_WS_PER_BOT = 1;

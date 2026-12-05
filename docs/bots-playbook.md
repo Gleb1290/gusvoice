@@ -72,6 +72,9 @@ A good sign: the code reads the token and the address from environment variables
 `shell=True`, and the command list contains only what you allowed. If not, tell the assistant: "Add a `from.id` check from
 `GV_OWNER_ID`, no `shell=True`, commands only from an allow-list".
 
+For a bot that reports activity, ask for a feature check on startup and generic status labels. Omit people's names
+and words from every status. Keep server or voice-channel context in its own scope. The [activity guide](bots.md#bot-activity-bot-api-6) has SDK examples.
+
 ## Step 4. Run it on a VPS
 
 Below is a ready skeleton for a Python bot. The assistant may suggest its own variant; the idea is the same.

@@ -64,10 +64,12 @@ export async function relayTyping<S>(
   deps: TypingDeps<S>,
   conn: { userId: string; servers: Set<string> },
   msg: { serverId?: string; channelId?: string; dmId?: string; action?: unknown },
+  botAction?: TypingMessage['botAction'],
 ): Promise<void> {
   const uid = conn.userId;
   // Вид действия (G21): чужое/неизвестное — «печатает»; «печатает» в кадр не пишется (кадр как до G21, правило 11).
   const extra = typingActionField(parseTypingAction(msg.action));
+  if (botAction) Object.assign(extra, { botAction });
   // `round` («записывает видеосообщение», `typing2`) уходит только соединениям, что его понимают; остальным — `voice` (см. `typingActionFor`).
   // Один кадр собеседнику через Redis (#225): `round` — двумя конвертами по возможности `typing2`, остальное — одним без отбора.
   const publishTo = async (userId: string, dmId: string) => {

@@ -1,4 +1,4 @@
-import type { Attachment, BotCommandInfo, BotCommandsScoped, ConvMediaMark, ConvServiceMark, InlineKeyboard, MessageEmbed, MessageForwardedFrom, MessageSticker } from '@gusvoice/shared';
+import type { Attachment, BotCommandInfo, BotCommandsScoped, ConvMediaMark, ConvServiceMark, InlineKeyboard, MessageEmbed, MessageForwardedFrom, MessageGameEmoji, MessageSticker } from '@gusvoice/shared';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -497,6 +497,7 @@ export const serverBots = pgTable(
     serverId: text('server_id').notNull(),
     botId: text('bot_id').notNull(),
     readAll: boolean('read_all').notNull().default(false),
+    activityHidden: boolean('activity_hidden').notNull().default(false),
     addedBy: text('added_by'),
     addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -568,6 +569,9 @@ export const messages = pgTable('messages', {
     .references(() => users.id, { onDelete: 'cascade' }),
   content: text('content').notNull(),
   attachments: jsonb('attachments').$type<Attachment[]>().notNull().default([]),
+  gameEmoji: jsonb('game_emoji').$type<MessageGameEmoji>(),
+  clientId: text('client_id'),
+  payloadHash: text('payload_hash'),
   // Стикер лежит КОПИЕЙ в самом сообщении (#68): удаление набора иначе оставило бы пустое сообщение.
   sticker: jsonb('sticker').$type<MessageSticker | null>(),
   // Self-reference; the FK is declared in the migration SQL (avoids a circular type here).
@@ -591,7 +595,7 @@ export const messages = pgTable('messages', {
   embedsFallback: boolean('embeds_fallback').notNull().default(false),
   // Кнопки под сообщением бота в канале (0157, #231), как `conversation_messages.keyboard`. NULL — кнопок нет.
   keyboard: jsonb('keyboard').$type<InlineKeyboard | null>(),
-});
+}, (t) => [uniqueIndex('messages_client_idx').on(t.authorId, t.clientId).where(sql`${t.clientId} IS NOT NULL`)]);
 
 /**
  * Входящий вебхук канала (миграция 0151, #24). `userId` — служебная строка-автор (`users.bot`), `tokenHash` — sha256 токена
@@ -924,6 +928,7 @@ export const conversationMessages = pgTable('conversation_messages', {
    * чужого сообщения в группе со смешанным составом — хост пересылает её дальше как есть. `null` — своё или 1:1.
    */
   originSig: jsonb('origin_sig').$type<Record<string, unknown>>(),
+  gameEmoji: jsonb('game_emoji').$type<MessageGameEmoji>(),
   /** Карточки (миграция 0154, боты #229): формат вебхука (`normalizeEmbeds`); `null` — нет. `embedsFallback` — `content` собран из них. */
   embeds: jsonb('embeds').$type<MessageEmbed[] | null>(),
   embedsFallback: boolean('embeds_fallback').notNull().default(false),

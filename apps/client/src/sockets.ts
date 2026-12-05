@@ -180,6 +180,14 @@ let presencePing: ReturnType<typeof setInterval> | null = null;
 let gatewayLastRecv = 0;
 let presenceLastRecv = 0;
 let gatewayHadConnected = false; // first connect loads history itself; only RE-connects need a backfill
+
+type BotActivityGateway = Pick<ReturnType<typeof import('./botActivityCache').createBotActivityCache>,
+  'onBotChanged' | 'onServerAccessChanged' | 'onGatewayReady' | 'onGatewayLost' | 'onSessionEnded'>;
+let botActivityGateway: BotActivityGateway | undefined;
+
+export function provideBotActivityGateway(handler: BotActivityGateway): void {
+  botActivityGateway = handler;
+}
 let watchersInstalled = false;
 
 function heartbeat(socket: WebSocket, lastRecv: () => number): ReturnType<typeof setInterval> {
@@ -388,8 +396,15 @@ export function connectGateway(): void {
   socket.onmessage = (ev) => {
     if (gateway !== socket) return;
     gatewayLastRecv = Date.now();
-    const msg = JSON.parse(ev.data) as GatewayServerMessage;
+    const msg = JSON.parse(ev.data) as GatewayServerMessage | { t: 'bot.activity'; botId?: unknown };
     const store = useStore.getState();
+    if (msg.t === 'typing' && msg.botAction) {
+      if (msg.userId && msg.userId !== store.user?.id) {
+        const action = msg.botAction === 'upload_audio' ? 'audio_upload' : parseTypingAction(msg.action);
+        noteTyping(msg.channelId ?? msg.dmId ?? '', msg.userId, action, true);
+      }
+      return;
+    }
     switch (msg.t) {
       /**
        * Сервер узнал, кто мы, — только теперь подписки имеют смысл (#126). Шлём ВЕСЬ список: это же
@@ -406,6 +421,7 @@ export function connectGateway(): void {
         activeOn = false;
         if (windowFocused()) noteGatewayActive(true);
         for (const id of subsReady(subs)) sendSubscribe(id);
+        botActivityGateway?.onGatewayReady();
         // Беседы: догнать всё, что было без нас, по номеру журнала (и на первом подключении — загрузить список).
         if (store.convActive) void store.convOnReady();
         // Звонки (С5, `calls1`): устройство подключилось посреди звонка — узнать, не звонят ли мне сейчас.
@@ -544,9 +560,13 @@ export function connectGateway(): void {
         return store.removeMessage(msg.channelId, msg.messageId);
       case 'message.reaction':
         return store.applyReaction(msg.channelId, msg.messageId, msg.emoji, msg.userId, msg.op);
+      case 'bot.activity':
+        if (typeof msg.botId === 'string' && msg.botId) botActivityGateway?.onBotChanged(msg.botId);
+        return;
       case 'channel.create':
       case 'channel.update': {
         const { channel } = msg;
+        if (msg.t === 'channel.update' && channel.type === 'voice') botActivityGateway?.onServerAccessChanged(channel.serverId);
         const quiet = channelForceMuted(channel);
         if (channel.type === 'text' && 'forceMuted' in channel && typeof channel.forceMuted === 'boolean') {
           channelPolicies.set(channel.id, quiet);
@@ -559,9 +579,11 @@ export function connectGateway(): void {
         return store.upsertChannel(channel);
       }
       case 'channel.delete':
+        botActivityGateway?.onServerAccessChanged(msg.serverId);
         channelPolicies.delete(msg.channelId);
         return store.deleteChannel(msg.serverId, msg.channelId);
       case 'server.invalidate': {
+        botActivityGateway?.onServerAccessChanged(msg.serverId);
         // Список серверов (рейл: имя + иконка) живёт ОТДЕЛЬНО от bootstrap, поэтому обновляем его
         // ВСЕГДА — даже когда событие про сервер, который сейчас не открыт. Иначе переименование
         // и смена иконки доезжали бы до остальных только после перезагрузки страницы.
@@ -614,6 +636,7 @@ export function connectGateway(): void {
         return;
       }
       case 'server.access_closed': {
+        botActivityGateway?.onServerAccessChanged(msg.serverId, false);
         /**
          * Нас закрыли прямо сейчас (§5.3.1). Порядок: сначала ВЫВЕСТИ из сервера, потом показать
          * окно. Наоборот человек прочитал бы объяснение, стоя в канале, куда уже не вхож, и первое,
@@ -633,6 +656,7 @@ export function connectGateway(): void {
         return;
       }
       case 'server.access_restored': {
+        botActivityGateway?.onServerAccessChanged(msg.serverId);
         /**
          * Держатель вернул федеративный доступ (§5.3.1). Снимаем замок и перечитываем список —
          * членство на хосте уже восстановлено, и сервер снова открывается обычным кликом.
@@ -1150,6 +1174,7 @@ export function connectGateway(): void {
     gateway = null;
     // Связь потеряна — в шапке беседы «Подключение…» до следующего `ready` (`connState.ts`).
     setGatewayLive(false);
+    botActivityGateway?.onGatewayLost();
     // Беседы: событий больше нет — список и ленты догоняют сами, пока шлюз не вернётся (`convStore.convOnGatewayLost`).
     if (useStore.getState().convActive) useStore.getState().convOnGatewayLost();
     if (getToken()) reconnect(connectGateway);
@@ -1290,6 +1315,7 @@ export function disconnectSockets(): void {
   resetSubs(subs); // выход из аккаунта: следующий вход подпишется на серверы СВОЕГО пользователя
   gatewayHadConnected = false; // next connect is a fresh login → initial load handles history, no backfill
   resetGatewayLive(); // соединения нового входа ещё не было — «Подключение…» в шапке не к чему
+  botActivityGateway?.onSessionEnded();
   if (gatewayPing) clearInterval(gatewayPing);
   if (presencePing) clearInterval(presencePing);
   gatewayPing = null;

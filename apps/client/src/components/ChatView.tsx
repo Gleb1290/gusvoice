@@ -9,7 +9,7 @@ import { useStore } from '../store';
 import { toast, toastError } from '../toast';
 import { isMobile } from '../hotkeys';
 import { sendTyping } from '../sockets';
-import { useTyping } from '../typing';
+import { currentTypingAction, typingActionLabel, useTyping } from '../typing';
 import { useNameResolver } from '../memberName';
 import { useEmojiById, useEmojiResolver, useServerEmojis } from '../serverEmoji';
 import { useStickerPacks } from '../serverStickers';
@@ -58,7 +58,7 @@ export function ChatView({ channel }: { channel: Channel }) {
     .filter((uid) => uid !== user?.id)
     .map((uid) => {
       const m = members.find((x) => x.user.id === uid);
-      return { id: uid, name: m ? nameOf(uid, m.user.displayName) : 'кто-то' };
+      return { id: uid, name: m ? nameOf(uid, m.user.displayName) : 'кто-то', actionLabel: typingActionLabel(currentTypingAction(channel.id, uid)) };
     });
 
   /* Поставивший реакцию (G75, #211): аватарки на чипах и окно «кто поставил» в канале — имя (ник на сервере, если есть) и аватар
@@ -195,7 +195,7 @@ export function ChatView({ channel }: { channel: Channel }) {
           ),
         );
         if (signal?.aborted) throw uploadAborted();
-        const msg = await api.sendMessage(channel.id, content, attachments, replyToId);
+        const msg = await api.sendMessage(channel.id, content, attachments, replyToId, undefined, files.length ? undefined : sendKey);
         // «Отменить отправку», пока летел сам запрос: сообщение уже есть — убрать, как просили.
         if (signal?.aborted) {
           await api.deleteMessage(channel.id, msg.id).catch(() => appendMessage(channel.id, msg));

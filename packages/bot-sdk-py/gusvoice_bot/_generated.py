@@ -6,9 +6,9 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional, Sequence, TypedDict, Union
 
-SCHEMA_VERSION = "1.5.0"
+SCHEMA_VERSION = "1.6.0"
 """Version of the OpenAPI document this module was generated from."""
-API_VERSION = 5
+API_VERSION = 6
 """Bot API level (`getMe.api_version`) the wrappers below know about."""
 
 METHODS: Dict[str, int] = {
@@ -47,6 +47,10 @@ METHODS: Dict[str, int] = {
     "getVoiceChatMembers": 4,
     "listenVoice": 5,
     "stopListeningVoice": 5,
+    "setMyActivity": 6,
+    "clearMyActivity": 6,
+    "getMyActivity": 6,
+    "heartbeatMyActivity": 6,
 }
 """Every Bot API method → the API level it appeared in (`getMe.api_version`)."""
 
@@ -70,6 +74,22 @@ Attachment = TypedDict("Attachment", {
     "mime_type": "str",
     "file_size": "float",
 }, total=False)
+
+# required: text, kind, expires_at, updated_at
+_BotActivityRequired = TypedDict("_BotActivityRequired", {
+    "text": "str",
+    "kind": "Literal[\"custom\", \"listening\", \"thinking\", \"searching\", \"downloading\", \"playing\", \"speaking\", \"paused\", \"off\"]",
+    "expires_at": "int",
+    "updated_at": "int",
+})
+
+class BotActivity(_BotActivityRequired, total=False):
+    server_id: str
+    chat_id: str
+    emoji: str
+    progress: int
+    started_at: int
+    ends_at: int
 
 # required: command, description
 BotCommand = TypedDict("BotCommand", {
@@ -387,7 +407,7 @@ class GeneratedMethods:
         params: Dict[str, Any] = {"chat_id": chat_id, "message_id": message_id}
         return self.call("deleteMessage", _params(params, extra))
 
-    def send_chat_action(self, chat_id: str, action: Literal["typing"], **extra: Any) -> bool:
+    def send_chat_action(self, chat_id: str, action: Literal["typing", "record_voice", "upload_audio", "upload_document"], **extra: Any) -> bool:
         """`sendChatAction` (API 1+)."""
         params: Dict[str, Any] = {"chat_id": chat_id, "action": action}
         return self.call("sendChatAction", _params(params, extra))
@@ -521,3 +541,23 @@ class GeneratedMethods:
         """`stopListeningVoice` (API 5+)."""
         params: Dict[str, Any] = {"chat_id": chat_id, "room": room}
         return self.call("stopListeningVoice", _params(params, extra))
+
+    def set_my_activity(self, text: str, *, server_id: Optional[str] = None, chat_id: Optional[str] = None, emoji: Optional[str] = None, kind: Optional[Literal["custom", "listening", "thinking", "searching", "downloading", "playing", "speaking", "paused", "off"]] = None, progress: Optional[int] = None, started_at: Optional[int] = None, ends_at: Optional[int] = None, expires_in: Optional[int] = None, **extra: Any) -> BotActivity:
+        """`setMyActivity` (API 6+)."""
+        params: Dict[str, Any] = {"server_id": server_id, "chat_id": chat_id, "text": text, "emoji": emoji, "kind": kind, "progress": progress, "started_at": started_at, "ends_at": ends_at, "expires_in": expires_in}
+        return self.call("setMyActivity", _params(params, extra))
+
+    def clear_my_activity(self, *, server_id: Optional[str] = None, chat_id: Optional[str] = None, all: Optional[bool] = None, **extra: Any) -> bool:
+        """`clearMyActivity` (API 6+)."""
+        params: Dict[str, Any] = {"server_id": server_id, "chat_id": chat_id, "all": all}
+        return self.call("clearMyActivity", _params(params, extra))
+
+    def get_my_activity(self, **extra: Any) -> List[BotActivity]:
+        """`getMyActivity` (API 6+)."""
+        params: Dict[str, Any] = {}
+        return self.call("getMyActivity", _params(params, extra))
+
+    def heartbeat_my_activity(self, **extra: Any) -> bool:
+        """`heartbeatMyActivity` (API 6+)."""
+        params: Dict[str, Any] = {}
+        return self.call("heartbeatMyActivity", _params(params, extra))

@@ -9,6 +9,7 @@ import { useNameResolver } from '../memberName';
 import { useStore, voiceIsHere } from '../store';
 import { toastError } from '../toast';
 import { Avatar } from './Avatar';
+import { BotActivityLine } from './BotActivityLine';
 import { GuestMark, useGuestHome } from './GuestMark';
 import { CrownMark, crownGlow, useCrownId } from './Crown';
 import { hintsFor } from '../tipHints';
@@ -404,6 +405,7 @@ export function ChannelSidebar() {
                       name: pname,
                       avatarUrl: p.avatarUrl,
                       voiceChannelId: c.id,
+                      activityServerId: serverId,
                       micMuted: muted,
                       serverMuted: p.serverMuted,
                       bot: isBot || undefined,
@@ -454,31 +456,34 @@ export function ChannelSidebar() {
                       ник. Внутренний спан обнимает ровно текст — и рамка совпадает с тем, куда
                       можно попасть мышью. ⚠️ `outline`, а не `border`: рамка не занимает места,
                       поэтому нажатие Alt не дёргает строку. */}
-                  <span className={`pname${crownGlow(!isGuest && p.userId === crownId)}`}>
-                    {canTip ? (
-                      <span
-                        className={`pname-tip${tipBusyId === p.userId ? ' pname-tip-busy' : ''}`}
-                        title={`Alt + клик — типнуть ${pname}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          // Alt мог отпуститься между отрисовкой и кликом — тогда это обычный клик.
-                          if (!e.altKey) return;
-                          void sendTip(c.id, p.userId, pname);
-                        }}
-                      >
-                        {pname}
+                  {isBot && (
+                    <span className="pname voice-bot-name">
+                      <span className={`voice-participant-name${crownGlow(p.userId === crownId)}`}>
+                        {pname}<GuestMark home={guestHomeOf(p.userId)} size={10} />
+                        <span className="bot-tag" title="Это бот: им управляет программа его владельца">БОТ</span>
                       </span>
-                    ) : (
-                      pname
-                    )}
-                    {!isGuest && <GuestMark home={guestHomeOf(p.userId)} size={10} />}
-                    {/* Текст значка — как `botRules.BOT_TAG_TEXT` (импорт не тянем: проверка держит закрытый перечень импортов). */}
-                    {isBot && (
-                      <span className="bot-tag" title="Это бот: им управляет программа его владельца">
-                        БОТ
-                      </span>
-                    )}
-                  </span>
+                      <BotActivityLine botId={p.userId} serverId={serverId} chatId={c.id} variant="voice" />
+                    </span>
+                  )}
+                  {!isBot && (
+                    <span className={`pname${crownGlow(!isGuest && p.userId === crownId)}`}>
+                      {canTip ? (
+                        <span
+                          className={`pname-tip${tipBusyId === p.userId ? ' pname-tip-busy' : ''}`}
+                          title={`Alt + клик — типнуть ${pname}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            // Alt мог отпуститься между отрисовкой и кликом — тогда это обычный клик.
+                            if (!e.altKey) return;
+                            void sendTip(c.id, p.userId, pname);
+                          }}
+                        >
+                          {pname}
+                        </span>
+                      ) : pname}
+                      {!isGuest && <GuestMark home={guestHomeOf(p.userId)} size={10} />}
+                    </span>
+                  )}
                   {/* 🔴 Слот нулевой ширины СРАЗУ после ника: `.pname` растягивается, поэтому слот
                       всегда стоит там, где ник кончается и начинаются значки — «справа от ника, до
                       генерала канала». Нулевая ширина обязательна: подсказка приходит и уходит, а

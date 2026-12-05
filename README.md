@@ -164,7 +164,7 @@ Node, anything. The API follows Telegram's Bot API, so code and habits carry ove
   separate lists for DMs and servers, cards (`embeds`), reactions, HTML text formatting.
 - **How events arrive.** Long polling (`getUpdates`), a WebSocket, or signed delivery to your URL (HMAC-SHA256, optional
   batches of up to 100 updates). One consumer per token, as in Telegram.
-- **API versions.** Bot API 4 added voice playback. Bot API 5 adds microphone reception.
+- **API versions.** Bot API 4 added voice playback. Bot API 5 added microphone reception. Bot API 6 lets a bot show a different track in each voice channel and publish a server or global status.
   `getMe.features` lists what the instance supports, so a bot can check capabilities instead of guessing. Every instance
   serves its schema at `/api/bot/v1/openapi.json` and an AI-ready reference at `/api/bot/v1/llms.txt`.
 - **Off by default.** The super-administrator turns bots on in the admin panel; until then tokens are rejected and nobody

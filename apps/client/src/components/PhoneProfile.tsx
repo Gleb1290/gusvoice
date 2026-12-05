@@ -348,6 +348,7 @@ function PhoneProfile(p: PhoneProfileProps) {
               <div className="tgp-row-label">{dmBlocked}</div>
             </div>
           )}
+          {p.botActivity}
           {!target.bot && <ProfileEconomy userId={target.userId} name={target.name} isSelf={isSelf} />}
           {p.botListeningChoice}
         </section>

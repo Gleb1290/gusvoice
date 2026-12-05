@@ -23,6 +23,10 @@ export async function deleteBot(botId: string): Promise<void> {
   // Этап 4 (#232): вон из голосовых комнат (лениво — модуль голоса тянет LiveKit; добьёт страховочный обход).
   await import('./botVoice.js').then((m) => m.dropBotVoice(botId), () => undefined);
   await dropUpdates(botId);
+  const { clearActivityForBot } = await import('./botActivityCleanup.js');
+  await clearActivityForBot(botId).catch((err: unknown) => {
+    console.warn('[bots] delete bot activity:', err instanceof Error ? err.message : err);
+  });
   // Имя в беседах — «Удалённый бот» (26.10), а не «Удалённый пользователь».
   await anonymizeAccount(botId, { displayName: DELETED_BOT_NAME, bot: true });
 }

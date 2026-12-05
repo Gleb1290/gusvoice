@@ -97,7 +97,7 @@ function fixture() {
     send(_frame: string) {}
     close() { this.readyState = 3; }
     open() { this.readyState = 1; assert.ok(this.onopen); this.onopen(); }
-    receive(event: Event) { assert.ok(this.onmessage); this.onmessage({ data: JSON.stringify(event) }); }
+    receive(event: unknown) { assert.ok(this.onmessage); this.onmessage({ data: JSON.stringify(event) }); }
   }
   const deps: Record<string, unknown> = {
     '@gusvoice/shared': shared, './gatewaySubs': subs, './tipMode': tipMode,
@@ -134,11 +134,25 @@ function fixture() {
   sockets[0].open();
   assert.deepEqual(calls, [], 'установка соединения сама не даёт голосовых эффектов');
   return {
-    state, calls, receive: (event: Event) => sockets[0].receive(event),
+    state, calls, receive: (event: unknown) => sockets[0].receive(event),
+    provideBotActivityGateway: module.exports.provideBotActivityGateway,
     voice(value: Voice | null, isHere = true) { state.voice = value; here = isHere; },
     tick() { now += 2000; },
   };
 }
+
+it('gateway превращает новый кадр активности в адресное извещение и игнорирует кадры без ID бота', () => {
+  const f = fixture();
+  const changed: string[] = [];
+  f.provideBotActivityGateway({
+    onBotChanged: (id) => changed.push(id), onServerAccessChanged: noop,
+    onGatewayReady: noop, onGatewayLost: noop, onSessionEnded: noop,
+  });
+  f.receive({ t: 'bot.activity', botId: 'bot' });
+  f.receive({ t: 'bot.activity' });
+  f.receive({ t: 'bot.activity', botId: 7 });
+  assert.deepEqual(changed, ['bot']);
+});
 
 const soundboardCalls = (): Calls => [['clip', soundboard.url], ['toast', 'info', 'Отправитель: Сигнал', '7 пёрышек']];
 const pokeCalls = (): Calls => [

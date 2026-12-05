@@ -1201,7 +1201,7 @@ async function tombstone(
 ): Promise<{ msg: Delivery; pins: Delivery | null; keys: string[] }> {
   await tx
     .update(conversationMessages)
-    .set({ deletedAt: new Date(), content: '', attachments: [], forwardedFrom: null, sticker: null, service: null, media: null })
+    .set({ deletedAt: new Date(), content: '', attachments: [], forwardedFrom: null, sticker: null, service: null, media: null, gameEmoji: null })
     .where(eq(conversationMessages.id, messageId));
   await tx.delete(conversationMessageReactions).where(eq(conversationMessageReactions.messageId, messageId));
   const unpinned = (await removePins(tx, [messageId], null)).filter((id) => memberIds.includes(id));

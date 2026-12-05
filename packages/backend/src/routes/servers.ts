@@ -492,10 +492,17 @@ export async function serverRoutes(app: FastifyInstance): Promise<void> {
     if (!ctx) return reply.code(404).send({ error: 'not a member' });
     if (!ctx.isOwner) return reply.code(403).send({ error: 'only the owner can delete the server' });
     const { dropDeletedServerUpdates } = await import('../bots/botStore.js');
-    await db.transaction(async (tx) => {
+    const installations = await db.transaction(async (tx) => {
+      const installed = await tx.select({ botId: serverBots.botId }).from(serverBots).where(eq(serverBots.serverId, serverId));
       await tx.delete(servers).where(eq(servers.id, serverId));
       await dropDeletedServerUpdates(tx, serverId);
+      return installed;
     });
+    if (installations.length > 0) {
+      const { clearActivityForServer } = await import('../bots/botActivityCleanup.js');
+      await Promise.all(installations.map(({ botId }) =>
+        clearActivityForServer(botId, serverId).catch((err: unknown) => req.log.warn({ err }, 'clear deleted server bot activity'))));
+    }
     // ⚠️ ПОСЛЕ удаления: клиенты перезапрашивают и видят, что сервера больше нет, а гейтвей на этом
     // же событии снимает подписки (членства уже нет — каскад его убрал). Опубликуй мы ДО, клиенты
     // успели бы перечитать ещё живой сервер и остались бы с фантомом в рейле до перезагрузки.

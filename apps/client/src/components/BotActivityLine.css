@@ -1,0 +1,74 @@
+.ch-presence .voice-bot-name {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 17px 17px;
+  min-width: 0;
+}
+
+.voice-bot-name .voice-participant-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bot-activity {
+  display: block;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.bot-activity-copy {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bot-activity-time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bot-activity-voice {
+  position: relative;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.bot-activity-member {
+  font-size: 12px;
+}
+
+.bot-activity-profile-list {
+  display: grid;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bot-activity-scope {
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bot-activity-profile .bot-activity-copy {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.bot-activity-progress {
+  display: block;
+  width: 100%;
+  height: 3px;
+  accent-color: var(--accent);
+}
+
+.bot-activity-voice .bot-activity-progress {
+  position: absolute;
+  bottom: 0;
+}
+
+.bot-activity-profile .bot-activity-progress {
+  margin-top: var(--sp-1);
+}

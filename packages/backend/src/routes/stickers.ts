@@ -11,7 +11,7 @@ import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
 import { isSuperAdmin, requireAuth } from '../auth.js';
-import { rateHit, retryMessage } from '../authGuard.js';
+import { clientIp, rateHit, retryMessage } from '../authGuard.js';
 import { db } from '../db/index.js';
 import { stickerPacks, userStickerPacks } from '../db/schema.js';
 import {
@@ -40,7 +40,8 @@ import {
   stickerListsOf,
 } from '../stickerLists.js';
 import { asUserId } from '../superAdminRules.js';
-import { telegramConfigured } from '../telegram.js';
+import { downloadSticker, getStickerSet, telegramConfigured } from '../telegram.js';
+import { gameEmojiRoutes } from './gameEmoji.js';
 
 /** Сколько наборов отдаёт каталог за раз и сколько стикеров-обложек у каждого (ряд превью, как в «Популярных» Telegram). */
 const CATALOG_MAX = 500;
@@ -66,6 +67,11 @@ const canDelete = (p: PackRow, me: string) => p.createdBy === me || isSuperAdmin
  * `FEATURE_STICKERS2` (`packages/shared/src/ws.ts`), модель — `stickerCatalog.ts`.
  */
 export async function stickerRoutes(app: FastifyInstance): Promise<void> {
+  await app.register(gameEmojiRoutes, { clientIp, rateHit, downloadSticker, getStickerSet, telegramConfigured });
+  await app.register(stickerCatalogRoutes);
+}
+
+async function stickerCatalogRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', requireAuth);
 
   /** Мои наборы целиком, в моём порядке — это и есть панель стикеров ЛС. */

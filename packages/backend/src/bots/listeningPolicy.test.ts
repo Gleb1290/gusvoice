@@ -83,7 +83,7 @@ it('старый голосовой токен бота теряет допус�
 
 it('Bot API объявляет прослушивание и принимает необязательную комнату поколения', () => {
   const room = 'botlisten_' + newListeningProof();
-  assert.equal(BOT_API_VERSION, 5);
+  assert.ok(BOT_API_VERSION >= 5);
   assert.ok(BOT_API_FEATURES.includes('voice_listening'));
   assert.deepEqual(voiceListeningParams.parse({ chat_id: 'channel' }), { chat_id: 'channel' });
   assert.deepEqual(voiceListeningParams.parse({ chat_id: 'channel', room }), { chat_id: 'channel', room });

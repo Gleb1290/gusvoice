@@ -4,6 +4,10 @@
  */
 import type {
   ApiErrorBody,
+  BotActivity,
+  ChatAction,
+  ClearMyActivityParams,
+  SetMyActivityParams,
   ChatMember,
   ReactionType,
   ServerInfo,
@@ -128,6 +132,14 @@ async function fileToBlob(f: InputFile): Promise<{ blob: Blob; name: string }> {
   return { blob, name };
 }
 
+const ACTIVITY_HEARTBEAT_MS = 30_000;
+
+function activityScopeKey(scope: { server_id?: string; chat_id?: string }): string {
+  if (scope.chat_id !== undefined) return 'chat:' + scope.chat_id;
+  if (scope.server_id !== undefined) return 'server:' + scope.server_id;
+  return '';
+}
+
 /** Методы Bot API v1. */
 export class Api {
   private readonly token: string;
@@ -135,6 +147,11 @@ export class Api {
   private readonly opts: Required<Pick<ApiOptions, 'discover' | 'maxRetries' | 'maxRetryAfter' | 'timeoutMs'>>;
   private readonly fetchFn: typeof fetch;
   private apiBase: Promise<string> | null = null;
+  private activitySession = new AbortController();
+  private activityTimer: ReturnType<typeof setTimeout> | undefined;
+  private activityPending: AbortSignal | undefined;
+  private activityRevision = 0;
+  private readonly activityExpirations = new Map<string, number>();
 
   constructor(token: string, options: ApiOptions) {
     if (!token || typeof token !== 'string') throw new TypeError('Bot token is required (take it from an environment variable)');
@@ -204,9 +221,11 @@ export class Api {
    * Любой метод v1. `params` уходят JSON-ом; `files` — multipart (`files[0]…`), параметры тогда полями формы
    * (массивы и объекты — строкой JSON).
    */
-  async call<T = unknown>(method: string, params: object = {}, extra: { files?: InputFile[]; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<T> {
+  async call<T = unknown>(method: string, params: object = {}, extra: { files?: InputFile[]; signal?: AbortSignal; timeoutMs?: number; retry429?: boolean } = {}): Promise<T> {
+    if (extra.signal?.aborted) throw extra.signal.reason;
     const url = `${await this.apiUrl()}/api/bot/v1/${method}`;
     for (let attempt = 0; ; attempt++) {
+      if (extra.signal?.aborted) throw extra.signal.reason;
       let body: string | FormData;
       const headers: Record<string, string> = { authorization: this.authHeader() };
       if (extra.files?.length) {
@@ -245,7 +264,7 @@ export class Api {
       const code = err?.error_code ?? status;
       const description = err?.description ?? `HTTP ${status}`;
       const retryAfter = err?.retry_after ?? (retryHeader && /^\d+$/.test(retryHeader) ? Number(retryHeader) : undefined);
-      if (code === 429 && retryAfter !== undefined && attempt < this.opts.maxRetries && retryAfter <= this.opts.maxRetryAfter) {
+      if (extra.retry429 !== false && code === 429 && retryAfter !== undefined && attempt < this.opts.maxRetries && retryAfter <= this.opts.maxRetryAfter) {
         await sleep(retryAfter * 1000, extra.signal);
         continue;
       }
@@ -320,9 +339,109 @@ export class Api {
     return this.call('deleteMessage', { chat_id: chatId, message_id: messageId });
   }
 
-  /** «Печатает…» у собеседника (этап 1 — только `typing`). */
-  sendChatAction(chatId: string, action: 'typing' = 'typing'): Promise<true> {
+  /** Короткое действие в беседе. Без второго аргумента — «печатает…». */
+  sendChatAction(chatId: string, action: ChatAction = 'typing'): Promise<true> {
     return this.call('sendChatAction', { chat_id: chatId, action });
+  }
+
+  /** Проверить объявленную сервером возможность, например 'activity'. */
+  async supportsFeature(feature: string): Promise<boolean> {
+    return (await this.getMe()).features?.includes(feature) ?? false;
+  }
+
+  /** Заменить статус в одной области и начать продление присутствия. */
+  async setMyActivity(params: SetMyActivityParams): Promise<BotActivity> {
+    const signal = this.activitySession.signal;
+    const activity = await this.call<BotActivity>('setMyActivity', params, { signal });
+    if (!signal.aborted) {
+      this.activityExpirations.set(activityScopeKey(params), activity.expires_at * 1000);
+      this.activityRevision++;
+      this.scheduleActivityHeartbeat();
+    }
+    return activity;
+  }
+
+  /** Очистить статус в указанной области. Без параметров — общий статус. */
+  async clearMyActivity(params: ClearMyActivityParams = {}): Promise<true> {
+    const session = this.activitySession;
+    const result = await this.call<true>('clearMyActivity', params);
+    if (session === this.activitySession && !session.signal.aborted) {
+      if (params.all) this.activityExpirations.clear();
+      else this.activityExpirations.delete(activityScopeKey(params));
+      this.activityRevision++;
+      this.scheduleActivityHeartbeat();
+    }
+    return result;
+  }
+
+  /** Прочитать текущие статусы и возобновить продление для живых областей. */
+  async getMyActivity(): Promise<BotActivity[]> {
+    const signal = this.activitySession.signal;
+    const revision = this.activityRevision;
+    const activities = await this.call<BotActivity[]>('getMyActivity');
+    if (!signal.aborted && revision === this.activityRevision) {
+      this.activityExpirations.clear();
+      for (const activity of activities) {
+        this.activityExpirations.set(activityScopeKey(activity), activity.expires_at * 1000);
+      }
+      this.activityRevision++;
+      // Срок старой сессии может истечь раньше следующего обычного тика.
+      this.scheduleActivityHeartbeat(0);
+    }
+    return activities;
+  }
+
+  /** Продлить присутствие бота с существующим статусом. */
+  heartbeatMyActivity(): Promise<true> {
+    return this.call('heartbeatMyActivity', {}, { signal: this.activitySession.signal });
+  }
+
+  /** Остановить продление активности; уже опубликованные статусы истекут на сервере. */
+  close(): void {
+    this.activitySession.abort(new Error('activity client closed'));
+    this.activityExpirations.clear();
+    this.scheduleActivityHeartbeat();
+  }
+
+  /** @internal Явный повторный запуск Bot открывает новую сессию активности. */
+  startActivitySession(): void {
+    if (this.activitySession.signal.aborted) this.activitySession = new AbortController();
+  }
+
+  private scheduleActivityHeartbeat(delay = ACTIVITY_HEARTBEAT_MS): void {
+    const now = Date.now();
+    for (const [scope, deadline] of this.activityExpirations) {
+      if (deadline <= now) this.activityExpirations.delete(scope);
+    }
+    if (!this.activityExpirations.size) {
+      clearTimeout(this.activityTimer);
+      this.activityTimer = undefined;
+    } else if (this.activityTimer === undefined && this.activityPending !== this.activitySession.signal) {
+      this.activityTimer = setTimeout(() => {
+        this.activityTimer = undefined;
+        void this.renewActivity();
+      }, delay);
+      this.activityTimer.unref?.();
+    }
+  }
+
+  private async renewActivity(): Promise<void> {
+    const signal = this.activitySession.signal;
+    if (signal.aborted || !Array.from(this.activityExpirations.values()).some(deadline => deadline > Date.now())) {
+      this.activityExpirations.clear();
+      return;
+    }
+    const revision = this.activityRevision;
+    this.activityPending = signal;
+    try {
+      await this.call<true>('heartbeatMyActivity', {}, { signal, retry429: false });
+    } catch (error) {
+      if (error instanceof GusVoiceApiError && [401, 403, 404].includes(error.code) &&
+          !signal.aborted && revision === this.activityRevision) this.activityExpirations.clear();
+    } finally {
+      if (this.activityPending === signal) this.activityPending = undefined;
+      this.scheduleActivityHeartbeat();
+    }
   }
 
   getChat(chatId: string): Promise<ChatFullInfo> {

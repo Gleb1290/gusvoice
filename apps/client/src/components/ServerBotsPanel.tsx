@@ -23,6 +23,7 @@ import {
 } from '@gusvoice/shared';
 import { pushBackHandler } from '../androidBack';
 import { api } from '../api';
+import { botActivityCache, useBotActivitySnapshot } from '../botActivityClient';
 import { confirmAction } from '../confirm';
 import { useDialogChrome } from '../dialogChrome';
 import { useStore } from '../store';
@@ -62,6 +63,7 @@ export function ServerBotsPanel({
   const [listeningBotId, setListeningBotId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
+  const activity = useBotActivitySnapshot(openId ? serverId : undefined);
 
   const load = () =>
     api
@@ -188,6 +190,20 @@ export function ServerBotsPanel({
                             onChange={(v) => void setReadAll(b, v)}
                           />
                         </div>
+                        {activity && (
+                          <div className="bot-toggle-row">
+                            <span className="dmf-title" id={`sb-hide-activity-${b.id}`}>
+                              Скрыть статусы бота на этом сервере
+                            </span>
+                            <Toggle
+                              checked={activity.hiddenBotIds.has(b.id)}
+                              disabled={busy}
+                              labelledBy={`sb-hide-activity-${b.id}`}
+                              onChange={(hidden) => void run(() => botActivityCache.setHidden(serverId, b.id, hidden,
+                                () => api.setServerBotActivityHidden(serverId, b.id, hidden)))}
+                            />
+                          </div>
+                        )}
                         <button type="button" className="link" aria-expanded={listeningBotId === b.id}
                           onClick={() => setListeningBotId((id) => id === b.id ? null : b.id)}>
                           Выбрать голосовые каналы для бота

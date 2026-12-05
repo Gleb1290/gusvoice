@@ -14,6 +14,9 @@ import type { WebhookEmbed } from '../webhookRules.js';
 import type { BOT_API_VERSION, BotUpdateType } from './botRules.js';
 import type {
   answerCallbackQueryParams,
+  wireBotActivity,
+  setMyActivityParams,
+  clearMyActivityParams,
   botCommand,
   deleteMessageParams,
   deleteMyCommandsParams,
@@ -77,6 +80,10 @@ type Accepts<Schema extends z.ZodType, Params> = [Params] extends [z.output<Sche
 type Assert<T extends true> = T;
 
 export type BotWireSdkChecks = [
+  Assert<Mirror<Sdk.BotActivity, z.output<typeof wireBotActivity>>>,
+  Assert<[Sdk.SetMyActivityParams] extends [z.input<typeof setMyActivityParams>] ? true : false>,
+  Assert<Same<keyof Sdk.SetMyActivityParams, keyof z.input<typeof setMyActivityParams>>>,
+  Assert<Accepts<typeof clearMyActivityParams, Sdk.ClearMyActivityParams>>,
   Assert<Mirror<Sdk.User, WireUser>>,
   Assert<Mirror<Sdk.BotUser, z.infer<typeof wireBot>>>,
   Assert<Mirror<Sdk.Chat, WireChat>>,

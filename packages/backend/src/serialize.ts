@@ -11,6 +11,7 @@ import type {
   Message,
   MessageReplyPreview,
   MessageEmbed,
+  MessageGameEmoji,
   MessageSticker,
   PresenceStatus,
   ReactionGroup,
@@ -312,6 +313,7 @@ export function serializeMessage(m: {
   /** Карточки вебхука (#24, `messages.embeds`) и признак «`content` собран из них» (`messages.embeds_fallback`). */
   embeds?: MessageEmbed[] | null;
   embedsFallback?: boolean | null;
+  gameEmoji?: MessageGameEmoji | null;
   /** Кнопки бота (#231, `messages.keyboard`). */
   keyboard?: InlineKeyboard | null;
   author: UserRow;
@@ -340,6 +342,7 @@ export function serializeMessage(m: {
     // нынешние у строки-автора: переименование вебхука историю не переписывает (как у Discord).
     ...(m.webhookId ? { webhookId: m.webhookId } : {}),
     // Карточки (#24): поле только у сообщений с ними, у остальных DTO прежний.
+    ...(m.gameEmoji ? { gameEmoji: m.gameEmoji } : {}),
     ...(m.embeds?.length ? { embeds: m.embeds } : {}),
     ...(m.embeds?.length && m.embedsFallback ? { embedsFallback: true as const } : {}),
     // Кнопки бота (#231): поле только у сообщений с ними, у остальных DTO прежний.

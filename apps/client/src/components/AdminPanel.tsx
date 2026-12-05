@@ -469,6 +469,7 @@ const BOT_CREATOR_CARDS: { value: BotCreators; title: string; text: string }[] =
 
 function BotsTab() {
   const [listeningBotId, setListeningBotId] = useState<string | null>(null);
+  const [clearingActivity, setClearingActivity] = useState(false);
   const [settings, setSettings] = useState<BotSettings | null>(null);
   const [bots, setBots] = useState<AdminBotInfo[] | null>(null);
   const [limit, setLimit] = useState('');
@@ -587,6 +588,28 @@ function BotsTab() {
       setBots((list) => list && list.filter((x) => x.id !== b.id));
     } catch (e) {
       toastError(e);
+    }
+  }
+
+  async function clearActivity(b: AdminBotInfo) {
+    setClearingActivity(true);
+    const { instanceEpoch, adminInstanceId } = useStore.getState();
+    try {
+      const ok = await confirmAction({
+        title: `Очистить статусы бота @${b.username}?`,
+        body: 'Текущие статусы бота исчезнут на этом инстансе. Бот сможет задать новые.',
+        tone: 'danger',
+        confirmLabel: 'Очистить статусы',
+      });
+      const current = useStore.getState();
+      if (!ok || current.instanceEpoch !== instanceEpoch || current.adminInstanceId !== adminInstanceId) return;
+      await adminApi().adminClearBotActivity(b.id);
+      toast('success', 'Статусы бота очищены');
+    } catch (e) {
+      if ((e as { status?: number } | null)?.status === 404) toast('error', 'Очистка статусов на этом инстансе недоступна');
+      else toastError(e);
+    } finally {
+      setClearingActivity(false);
     }
   }
 
@@ -733,6 +756,9 @@ function BotsTab() {
                   </div>
                 </td>
                 <td className="cell-act">
+                  <button type="button" className="link" disabled={clearingActivity} onClick={() => void clearActivity(b)}>
+                    Очистить статусы
+                  </button>{' '}
                   <button type="button" className="link" onClick={() => void setDisabled(b, !b.disabledAt)}>
                     {b.disabledAt ? 'Включить' : 'Выключить'}
                   </button>{' '}

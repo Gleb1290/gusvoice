@@ -31,7 +31,7 @@ import { hashPassword, isSuperAdmin, requireAuth, requireSuperAdmin } from '../a
 import { rateHit } from '../authGuard.js';
 import { botVoiceEnabled, canCreateBot, clearedWebhook, hashBotToken, newBotToken } from '../bots/botRules.js';
 import { deleteBot } from '../bots/botLifecycle.js';
-import { type BotRow, readBotSettings, type UserRow, writeBotSettings } from '../bots/botStore.js';
+import { botById, type BotRow, readBotSettings, type UserRow, writeBotSettings } from '../bots/botStore.js';
 import { db } from '../db/index.js';
 import { bots, serverBots, servers, users } from '../db/schema.js';
 import { broadcastUserProfile } from '../gateway.js';
@@ -128,6 +128,10 @@ const updateBody = z.object({
 const botParams = z.object({ id: z.string().min(1).max(64) });
 
 export async function botRoutes(app: FastifyInstance): Promise<void> {
+  app.get('/bot-activities', { preHandler: requireAuth }, async (req, reply) => {
+    const { readBotActivityList } = await import('./botActivities.js');
+    return readBotActivityList(req, reply);
+  });
   // ---------- «Мои боты» ----------
   await app.register(async (api) => {
     api.addHook('preHandler', requireAuth);
@@ -310,7 +314,15 @@ export async function botRoutes(app: FastifyInstance): Promise<void> {
         ...(voice === false ? { voice: false } : {}),
       });
       // Выключили — живые WS ботов закрываются сразу (долгий опрос вернётся пустым и следующий получит 403).
-      if (prev.enabled && !next.enabled) closeBotSockets(null, 4003, 'bots disabled');
+      if (prev.enabled && !next.enabled) {
+        closeBotSockets(null, 4003, 'bots disabled');
+        const { clearActivityForBot } = await import('../bots/botActivityCleanup.js');
+        const rows = await db.select({ id: bots.userId }).from(bots)
+          .innerJoin(users, eq(users.id, bots.userId)).where(isNull(users.deletedAt));
+        for (const { id } of rows) {
+          await clearActivityForBot(id).catch((err: unknown) => req.log.warn({ err }, 'clear disabled bot activity'));
+        }
+      }
       // Выключили ботов или голос ботов — все боты выкидываются из всех голосовых комнат.
       if (botVoiceEnabled(prev) && !botVoiceEnabled(next)) {
         await import('../bots/botVoice.js').then((m) => m.dropAllBotsVoice(), () => undefined);
@@ -347,12 +359,23 @@ export async function botRoutes(app: FastifyInstance): Promise<void> {
       }).where(eq(bots.userId, id));
       if (disabled) {
         closeBotSockets(id, 4001, 'bot disabled');
+        const { clearActivityForBot } = await import('../bots/botActivityCleanup.js');
+        await clearActivityForBot(id).catch((err: unknown) => req.log.warn({ err }, 'clear disabled bot activity'));
         await dropBotVoiceSoon(id);
       }
       const [fresh] = await db.select({ bot: bots, user: users }).from(bots).innerJoin(users, eq(users.id, bots.userId)).where(eq(bots.userId, id)).limit(1);
       const [owner] = await db.select({ id: users.id, username: users.username, displayName: users.displayName }).from(users).where(eq(users.id, fresh.bot.ownerId)).limit(1);
       const info: AdminBotInfo = { ...botInfoOf(fresh.bot, fresh.user), owner: { id: fresh.bot.ownerId, username: owner?.username ?? '', displayName: owner?.displayName ?? null } };
       return info;
+    });
+
+    admin.delete('/admin/bots/:id/activity', async (req, reply) => {
+      const { id } = botParams.parse(req.params);
+      const row = await botById(id);
+      if (!row || row.user.deletedAt) return reply.code(404).send({ error: 'not found' });
+      const { clearActivityForBot } = await import('../bots/botActivityCleanup.js');
+      await clearActivityForBot(id);
+      return reply.code(204).send();
     });
 
     admin.delete('/admin/bots/:id', async (req, reply) => {

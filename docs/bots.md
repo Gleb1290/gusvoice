@@ -170,6 +170,23 @@ A file attached to a message.
 | `mime_type` | string | file type |
 | `file_size` | number | size in bytes |
 
+#### BotActivity
+
+Current activity in one scope. The timestamps are Unix seconds.
+
+| Field | Type | |
+|---|---|---|
+| `server_id` | string, optional | scope server, also returned for voice-channel status (1–64 chars) |
+| `chat_id` | string, optional | voice channel for a channel-scoped status (1–64 chars) |
+| `text` | string | one line of 1–128 characters of plain text (1–128 chars) |
+| `emoji` | string, optional | one Unicode emoji grapheme (1–64 chars) |
+| `kind` | `"custom"` \| `"listening"` \| `"thinking"` \| `"searching"` \| `"downloading"` \| `"playing"` \| `"speaking"` \| `"paused"` \| `"off"` | activity type, set to `custom` when omitted in the request |
+| `progress` | integer, optional | integer completion percentage from 0 to 100 (0–100) |
+| `started_at` | integer, optional | start of the activity, in Unix seconds (≥ 0) |
+| `ends_at` | integer, optional | end of the activity, in Unix seconds (≥ 0) |
+| `expires_at` | integer | server-assigned expiry, in Unix seconds (≥ 0) |
+| `updated_at` | integer | last update time, in Unix seconds (≥ 0) |
+
 #### BotCommand
 
 A command in the hint list shown when a person types `/`, e.g. `{ "command": "status", "description": "Server state" }`.
@@ -201,8 +218,8 @@ The bot itself (the `getMe` result): a [User](#user) plus the bot's profile and 
 | `description` | string | description (up to 512 characters) |
 | `about` | string | short "about" (up to 120 characters) |
 | `public` | boolean | whether everyone may message the bot |
-| `api_version` | number, optional | server Bot API version: 2 — buttons and commands, 3 — servers, 4 — voice playback, 5 — microphone reception |
-| `features` | array of string, optional | what the server supports: `polling`, `ws`, `webhook`, `keyboards`, `commands`, `client_id`, `servers`, `reactions`, `parse_mode`, `webhook_batch`, `voice`, `voice_listening`, …; new ones are appended |
+| `api_version` | number, optional | server Bot API version: 2 — buttons and commands, 3 — servers, 4 — voice playback, 5 — microphone reception, 6 — bot activity and expanded chat actions |
+| `features` | array of string, optional | what the server supports: `polling`, `ws`, `webhook`, `keyboards`, `commands`, `client_id`, `servers`, `reactions`, `parse_mode`, `webhook_batch`, `voice`, `voice_listening`, `activity`, …; new ones are appended |
 | `dropped_update_count` | number, optional | how many events the journal limit dropped (present if any) |
 
 #### CallbackQuery
@@ -637,12 +654,12 @@ In a 1:1 conversation a bot, like a person, can delete both its own messages and
 
 #### sendChatAction
 
-_Since API 1._ Show "typing…" to the other side. Call it before a long operation.
+_Since API 1._ Show a brief action in a DM or text channel. Typing is available on older servers.
 
 | Parameter | Type | Limits | |
 |---|---|---|---|
 | **`chat_id`** | string | 1–64 chars | conversation or channel id |
-| **`action`** | `"typing"` |  | only `typing` for now |
+| **`action`** | `"typing"` \| `"record_voice"` \| `"upload_audio"` \| `"upload_document"` |  | `typing`, `record_voice`, `upload_audio` or `upload_document`. The three extra actions require Bot API 6. |
 
 Result: `true`.
 
@@ -941,6 +958,60 @@ _Since API 5._ Stop a listening connection. Repeating the request is safe.
 Result: `true`.
 
 With `room`, a stale room leaves the newer connection in place. Without it, stop the current listening connection in this channel.
+
+#### setMyActivity
+
+_Since API 6._ Replace the bot activity in one scope.
+
+| Parameter | Type | Limits | |
+|---|---|---|---|
+| `server_id` | string | 1–64 chars | for server scope pass the server ID instead of `chat_id` |
+| `chat_id` | string | 1–64 chars | for voice-channel scope pass the channel ID instead of `server_id` |
+| **`text`** | string | 1–128 chars | one line of 1–128 characters of plain text |
+| `emoji` | string | 1–64 chars | one Unicode emoji grapheme |
+| `kind` | `"custom"` \| `"listening"` \| `"thinking"` \| `"searching"` \| `"downloading"` \| `"playing"` \| `"speaking"` \| `"paused"` \| `"off"` | = `"custom"` | activity type, set to `custom` when omitted in the request |
+| `progress` | integer | 0–100 | integer completion percentage from 0 to 100 |
+| `started_at` | integer | ≥ 0 | start of the activity, in Unix seconds |
+| `ends_at` | integer | ≥ 0 | end of the activity, in Unix seconds |
+| `expires_in` | integer | 1–86400 | life in seconds, 1–86,400, default 300 |
+
+Result: [BotActivity](#botactivity).
+
+Use `server_id` or `chat_id` to choose a scope, or omit both for a global status. For chat scope the bot must be in the voice channel. Do not copy names, quotes, or transcripts into the status.
+
+#### clearMyActivity
+
+_Since API 6._ Clear the bot activity in one scope or in every scope.
+
+| Parameter | Type | Limits | |
+|---|---|---|---|
+| `server_id` | string | 1–64 chars | for server scope pass the server ID instead of `chat_id` |
+| `chat_id` | string | 1–64 chars | for voice-channel scope pass the channel ID instead of `server_id` |
+| `all` | boolean |  | clear all scopes when `true`, without either scope ID |
+
+Result: `true`.
+
+Omit the scope to clear the global status. Pass `all: true` by itself to clear all scopes.
+
+#### getMyActivity
+
+_Since API 6._ Read the current activities of the bot.
+
+No parameters.
+
+Result: array of [BotActivity](#botactivity).
+
+Returns only current, accessible scopes. On restart, the SDK resumes heartbeat for the live statuses in the response.
+
+#### heartbeatMyActivity
+
+_Since API 6._ Renew activity presence without setting a status.
+
+No parameters.
+
+Result: `true`.
+
+Returns `true`. It renews presence without changing the status, its explicit deadline or its update time.
 
 ### Events
 
@@ -1400,7 +1471,9 @@ connect();
 
 The SDK is optional: everything above works over plain HTTP. With it the code is shorter — polling and WebSocket with
 reconnects, `429` retries, URL delivery with signature verification, buttons and commands are ready. The packages use the
-MIT license. The installation links below use local SDK 0.2.0 builds.
+MIT license.
+
+SDK `0.3.0` is the shared version of the TypeScript and Python SDKs and the voice add-on. Use the local builds below.
 
 | Package | Install | What it does | Sources |
 |---|---|---|---|
@@ -1408,7 +1481,7 @@ MIT license. The installation links below use local SDK 0.2.0 builds.
 | `@gusvoice/bot-voice` (npm) | [Local archives](../packages/bot-voice/README.md#versioning-and-compatibility) | Add-on to `@gusvoice/bot` for [voice](#voice-api-4): the bot plays audio in a voice channel (needs `ffmpeg`) | [`packages/bot-voice`](../packages/bot-voice) |
 | `gusvoice-bot` (PyPI) | [Local wheel](../packages/bot-sdk-py/README.md) | Python 3.9+, standard library only: all methods, long polling, URL delivery with signature check, buttons. Includes HTTP voice methods. No WebSocket or media transport | [`packages/bot-sdk-py`](../packages/bot-sdk-py) |
 
-SDK `0.2.0` adds the Bot API 5 listening methods. Use matching `0.2.0` builds of both npm packages for reception.
+For voice, install matching builds of both npm packages. Check `voice` for playback and `voice_listening` for microphone reception.
 The address you give the SDK is the instance site: the SDK reads
 `<address>/config.json` and takes the API address from there (`discover: false` / `discover=False` if you pass the API
 address directly). Keep the token in an environment variable.
@@ -1600,6 +1673,40 @@ The idea is the same (`getUpdates`/`setWebhook`, `{ok, result}`, `offset`), so s
 | A bot may write if the person once started it | A bot writes only into an already open conversation and cannot create one |
 
 ---
+
+## Bot activity (Bot API 6)
+
+Check for `activity` in `getMe().features` before using the activity methods. SDK 0.3.0 provides typed calls in TypeScript
+and Python. Treat a missing feature list as unavailable. Ordinary bot operations can continue on older instances.
+
+| Method | Parameters and result |
+| --- | --- |
+| `setMyActivity` | Replace the status in one scope. Pass `text` and optional `emoji`, `kind`, `progress`, `started_at`, `ends_at`, `expires_in` and scope. Returns `BotActivity`. |
+| `clearMyActivity` | Pass the scope to clear, omit parameters to clear the global status or pass `all: true` to clear every scope. Returns true. |
+| `getMyActivity` | Returns the bot's current statuses. It can be used to inspect state on startup. |
+| `heartbeatMyActivity` | Refresh the bot's presence independently of the status `text` and its `expires_at`. |
+
+Choose a scope with `server_id` or `chat_id` (a voice channel), or omit both for a global status. GusVoice displays the most
+specific visible status, in the order voice channel, server, global. Pass `started_at` and `ends_at` in Unix seconds so the
+client can render a timer without a stream of status updates. `expires_in` is 1–86,400 seconds. The API returns 429 with
+`retry_after` when the write limit is reached.
+
+The SDK starts one heartbeat per API client after a successful set, about every 30 seconds while a status is active.
+Clearing the last status, expiry or shutting down stops it. Use `bot.stop()` in TypeScript or `api.close()` / `client.close()`
+for a standalone client. A successful heartbeat does not create a new status or extend its explicit expiry. To remove
+a status immediately on shutdown, clear it explicitly. After a restart, call `getMyActivity` to renew the lease
+for live statuses returned by the server.
+
+Keep the status `text` between 1 and 128 characters and use plain `text`. Links, mentions and markup appear as `text`. Use
+generic labels such as “Searching the catalogue” or “Playing audio”. Keep names, quotations and transcripts out of every
+status. Use a scoped status for server or channel context. Global status can be seen outside that server or channel.
+Only the current value is kept, and scoped statuses are visible to users who can see that scope.
+
+`sendChatAction` still supports `typing`. Bot API 6 adds `record_voice`, `upload_audio` and `upload_document` for DMs and `text`
+channels. A chat action lasts about five seconds or until the bot's next message. Send at most one action per second per
+conversation.
+
+See the [TypeScript example](../packages/bot-sdk/README.md#activity) and the [Python example](../packages/bot-sdk-py/README.md#activity).
 
 ## FAQ
 

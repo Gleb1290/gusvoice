@@ -68,6 +68,7 @@ Notation: `name?` optional · `str ≤4096` / `int 1–100` limits (string limit
 
 ```
 Attachment { url: str, file_name: str, mime_type: str, file_size: num }
+BotActivity { server_id?: str 1–64, chat_id?: str 1–64, text: str 1–128, emoji?: str 1–64, kind: "custom"|"listening"|"thinking"|"searching"|"downloading"|"playing"|"speaking"|"paused"|"off", progress?: int 0–100, started_at?: int ≥0, ends_at?: int ≥0, expires_at: int ≥0, updated_at: int ≥0 }
 BotCommand { command: str /^[a-z0-9_]{1,32}$/, description: str 1–256 }
 BotCommandScope { type: str ≤32 }
 BotUser { id: str, username: str, display_name: str, bot: bool, instance_domain?: str, description: str, about: str, public: bool, api_version?: num, features?: str[], dropped_update_count?: num }
@@ -109,7 +110,7 @@ getWebhookInfo() → WebhookInfo [1]  // Delivery-to-URL state.
 sendMessage(chat_id: str 1–64, text?: str ≤4096, reply_to_message_id?: str 1–64, embeds?: InputEmbed[] (≤10 items)|null, disable_notification?: bool, disable_link_preview?: bool, reply_markup?: InlineKeyboardMarkup, client_id?: str 1–64, parse_mode?: str ≤16, files[0]?: file (multipart only)) → Message [1]  // Send a message.
 editMessageText(chat_id: str 1–64, message_id: str 1–64, text: str ≤4096, reply_markup?: InlineKeyboardMarkup, parse_mode?: str ≤16) → Message [1]  // Change the text of the bot's own message.
 deleteMessage(chat_id: str 1–64, message_id: str 1–64) → true [1]  // Delete a message.
-sendChatAction(chat_id: str 1–64, action: "typing") → true [1]  // Show "typing…" to the other side. Call it before a long operation.
+sendChatAction(chat_id: str 1–64, action: "typing"|"record_voice"|"upload_audio"|"upload_document") → true [1]  // Show a brief action in a DM or text channel. Typing is available on older servers.
 getChat(chat_id: str 1–64) → ChatFullInfo [1]  // Details of a conversation, channel or server.
 editMessageReplyMarkup(chat_id: str 1–64, message_id: str 1–64, reply_markup?: InlineKeyboardMarkup) → Message [2]  // Change only the buttons of the bot's own message.
 answerCallbackQuery(callback_query_id: str 1–64, text?: str ≤200, show_alert?: bool) → true [2]  // Answer a button press.
@@ -136,6 +137,10 @@ leaveVoice(chat_id?: str 1–64) → true [4]  // Leave a voice channel, or all 
 getVoiceChatMembers(chat_id: str 1–64) → VoiceChatMember[] [4]  // Who is in a voice channel now.
 listenVoice(chat_id: str 1–64, room?: str /^botlisten_[A-Za-z0-9_-]{43}$/) → VoiceListeningResult [5]  // Start or renew reception of permitted microphone audio.
 stopListeningVoice(chat_id: str 1–64, room?: str /^botlisten_[A-Za-z0-9_-]{43}$/) → true [5]  // Stop a listening connection. Repeating the request is safe.
+setMyActivity(server_id?: str 1–64, chat_id?: str 1–64, text: str 1–128, emoji?: str 1–64, kind?: "custom"|"listening"|"thinking"|"searching"|"downloading"|"playing"|"speaking"|"paused"|"off", progress?: int 0–100, started_at?: int ≥0, ends_at?: int ≥0, expires_in?: int 1–86400) → BotActivity [6]  // Replace the bot activity in one scope.
+clearMyActivity(server_id?: str 1–64, chat_id?: str 1–64, all?: bool) → true [6]  // Clear the bot activity in one scope or in every scope.
+getMyActivity() → BotActivity[] [6]  // Read the current activities of the bot.
+heartbeatMyActivity() → true [6]  // Renew activity presence without setting a status.
 ```
 
 Events — `Update { update_id: int, <exactly one of:> }`:
@@ -332,8 +337,8 @@ function verify(secret, header, rawBody, tolerance = 300) {
 - Only play audio the user has rights to; validate URLs from chat (ffmpeg fetches them on the bot's machine).
 
 ## 8c. Official SDKs (optional; plain HTTP is the default, see §9 rule 10)
-Official SDK packages (MIT). SDK `0.2.0` adds the Bot API 5 methods. For microphone reception from TypeScript, use
-matching local `0.2.0` archives of both npm packages.
+Official SDK packages (MIT). SDK `0.3.0` is the shared version of the TypeScript and Python SDKs and the voice add-on.
+For TypeScript voice playback or reception, install the matching local archives together.
 - npm `@gusvoice/bot` (TypeScript, no dependencies; Node 22+, Bun, Deno; Node 18–21: `mode: 'polling'` or pass the `ws`
   package as `WebSocket`). `new Bot(token, { baseUrl })` (`baseUrl` = instance site; the SDK reads `<site>/config.json`
   for the API address, `discover: false` = `baseUrl` already is the API). `bot.command('name', ctx => …)` (`ctx.args`),
@@ -346,9 +351,17 @@ matching local `0.2.0` archives of both npm packages.
   `Client(token, site_url)`, snake_case methods (`send_message(chat_id, text, reply_markup=…)`, `answer_callback_query(…)`,
   `call("sendMessage", {...})`), `run_polling(handler)` (handler gets the raw Update dict; 401/403/404/409 raise
   `GusVoiceApiError`), `verify_signature(secret, header, raw_body)`, `webhook_handler(secret, on_update)`, `InlineKeyboard`.
-- From a directory with the local archives, install both npm packages with
-  `npm install ./gusvoice-bot-0.2.0.tgz ./gusvoice-bot-voice-0.2.0.tgz`, or install the Python SDK with
-  `python -m pip install ./gusvoice_bot-0.2.0-py3-none-any.whl`.
+- From a directory with the local archives, install the TypeScript pair with
+  `npm install ./gusvoice-bot-0.3.0.tgz ./gusvoice-bot-voice-0.3.0.tgz` (omit the voice archive for text-only bots).
+  For Python, run `python -m pip install ./gusvoice_bot-0.3.0-py3-none-any.whl`.
+
+## Activity and chat actions (API 6)
+
+- Check `getMe.features` before calling activity methods. Use `activity` as the feature name. Omit activity where the server does not advertise it.
+- `setMyActivity` replaces one status. Pass `text` and at most one of `server_id` or `chat_id` (voice channel). Use `started_at` and `ends_at` in Unix seconds for timers. Use `expires_in` for a deadline in seconds.
+- `clearMyActivity` takes a scope, no parameters for the global status, or `all: true` for everything. `getMyActivity` lists current statuses and resumes SDK heartbeat for live scopes on restart. `heartbeatMyActivity` renews presence without changing the status. SDK 0.3.0 handles the heartbeat automatically and stops it on close or when there are no statuses to renew.
+- Use general activity labels. Never put people's names, quotes or transcripts in a status. Keep server or channel context scoped to the corresponding server or voice channel.
+- API 6 chat actions are `typing`, `record_voice`, `upload_audio` and `upload_document`. Use at most one per second per conversation.
 
 ## 9. Rules for generating a bot (follow ALL of them)
 

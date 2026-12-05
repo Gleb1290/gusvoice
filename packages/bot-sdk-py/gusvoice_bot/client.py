@@ -29,6 +29,7 @@ __all__ = ["Client", "AsyncClient", "InputFile", "normalize_base"]
 DEFAULT_TIMEOUT_S = 30.0
 """Time limit of one request, seconds (long polling adds its own `timeout` on top)."""
 DISCOVERY_TIMEOUT_S = 10.0
+ACTIVITY_HEARTBEAT_S = 30.0
 
 
 def normalize_base(url: str) -> str:
@@ -150,6 +151,12 @@ class Client(GeneratedMethods):
         self._sleep = sleep
         self._api: Optional[str] = None
         self._api_lock = threading.Lock()
+        self._activity_lock = threading.Lock()
+        self._activity_closed = threading.Event()
+        self._activity_timer: Optional[threading.Timer] = None
+        self._activity_pending = False
+        self._activity_revision = 0
+        self._activity_expirations: Dict[Tuple[str, str], float] = {}
 
     # ── address ───────────────────────────────────────────────────────────────────────────────────────────────────
     def api_url(self) -> str:
@@ -197,6 +204,21 @@ class Client(GeneratedMethods):
              request_timeout: Optional[float] = None) -> Any:
         """Any Bot API method by name. `params` go as JSON; with `files` — as `multipart/form-data`."""
         params = {k: v for k, v in (params or {}).items() if v is not None}
+        activity_request = method in ("setMyActivity", "heartbeatMyActivity")
+        with self._activity_lock:
+            revision = self._activity_revision
+        result = self._call(method, params, files, request_timeout, activity_request=activity_request)
+        if method == "getMyActivity":
+            self._restore_activity(result, revision)
+        elif method in ("setMyActivity", "clearMyActivity"):
+            self._update_activity(method, params, result)
+        return result
+
+    def _call(self, method: str, params: Dict[str, Any], files: Optional[Sequence[Any]] = None,
+              request_timeout: Optional[float] = None, *, activity_request: bool = False,
+              retry_429: bool = True) -> Any:
+        if activity_request and self._activity_closed.is_set():
+            raise RuntimeError("activity client closed")
         url = f"{self.api_url()}/api/bot/v1/{method}"
         limit = request_timeout
         if limit is None:
@@ -208,6 +230,8 @@ class Client(GeneratedMethods):
                     pass
         attempt = 0
         while True:
+            if activity_request and self._activity_closed.is_set():
+                raise RuntimeError("activity client closed")
             if files:
                 body, ctype = _multipart(params, files)
             else:
@@ -237,18 +261,108 @@ class Client(GeneratedMethods):
             retry_after = err.get("retry_after")
             if not isinstance(retry_after, int) or isinstance(retry_after, bool):
                 retry_after = int(retry_header) if retry_header and retry_header.strip().isdigit() else None
-            if code == 429 and retry_after is not None and attempt < self.max_retries and retry_after <= self.max_retry_after:
+            if retry_429 and code == 429 and retry_after is not None and attempt < self.max_retries and retry_after <= self.max_retry_after:
                 attempt += 1
-                self._sleep(retry_after)
+                if activity_request:
+                    self._activity_closed.wait(retry_after)
+                else:
+                    self._sleep(retry_after)
                 continue
             raise GusVoiceApiError(code, description, retry_after, method)
+
+    def supports_feature(self, feature: str) -> bool:
+        """Check an advertised server feature, for example 'activity'."""
+        return feature in (self.get_me().get("features") or ())
+
+    def close(self) -> None:
+        """Stop renewing activity. Published statuses expire on the server."""
+        with self._activity_lock:
+            self._activity_closed.set()
+            self._activity_expirations.clear()
+            self._schedule_activity()
+
+    @staticmethod
+    def _activity_scope(activity: Dict[str, Any]) -> Tuple[str, str]:
+        if "chat_id" in activity:
+            return ("chat", activity["chat_id"])
+        return ("server", activity.get("server_id", ""))
+
+    def _restore_activity(self, activities: List[Dict[str, Any]], revision: int) -> None:
+        with self._activity_lock:
+            if self._activity_closed.is_set() or revision != self._activity_revision:
+                return
+            self._activity_expirations = {self._activity_scope(item): item["expires_at"] for item in activities}
+            self._activity_revision += 1
+            # The previous lease may expire before the next regular heartbeat.
+            self._schedule_activity(0)
+
+    def _update_activity(self, method: str, params: Dict[str, Any], result: Any) -> None:
+        scope = self._activity_scope(params)
+        with self._activity_lock:
+            if self._activity_closed.is_set():
+                return
+            if method == "setMyActivity":
+                self._activity_expirations[scope] = result["expires_at"]
+            elif params.get("all"):
+                self._activity_expirations.clear()
+            else:
+                self._activity_expirations.pop(scope, None)
+            self._activity_revision += 1
+            self._schedule_activity()
+
+    def _prune_activity(self) -> None:
+        now = time.time()
+        self._activity_expirations = {
+            scope: expiry for scope, expiry in self._activity_expirations.items() if expiry > now
+        }
+
+    def _schedule_activity(self, delay: float = ACTIVITY_HEARTBEAT_S) -> None:
+        # Called under _activity_lock.
+        self._prune_activity()
+        if not self._activity_expirations:
+            if self._activity_timer is not None:
+                self._activity_timer.cancel()
+                self._activity_timer = None
+        elif self._activity_timer is None and not self._activity_pending:
+            timer = threading.Timer(delay, lambda: self._renew_activity(timer))
+            timer.daemon = True
+            self._activity_timer = timer
+            timer.start()
+
+    def _renew_activity(self, timer: threading.Timer) -> None:
+        with self._activity_lock:
+            if self._activity_timer is not timer:
+                return
+            self._activity_timer = None
+            self._prune_activity()
+            if not self._activity_expirations:
+                return
+            revision = self._activity_revision
+            self._activity_pending = True
+        stop = False
+        try:
+            self._call("heartbeatMyActivity", {}, activity_request=True, retry_429=False)
+        except GusVoiceApiError as error:
+            stop = error.code in (401, 403, 404)
+        except (OSError, RuntimeError):
+            # A temporary transport failure can retry on the next tick.
+            pass
+        finally:
+            with self._activity_lock:
+                if stop and revision == self._activity_revision:
+                    self._activity_expirations.clear()
+                self._activity_pending = False
+                self._schedule_activity()
 
     # ── receiving updates ─────────────────────────────────────────────────────────────────────────────────────────
     def run_polling(self, handler: Callable[[Dict[str, Any]], Any], **options: Any) -> None:
         """Long polling loop (`getUpdates`) — see `gusvoice_bot.polling.run_polling` for the options."""
         from .polling import run_polling
 
-        run_polling(self, handler, **options)
+        try:
+            run_polling(self, handler, **options)
+        finally:
+            self.close()
 
 
 class AsyncClient:

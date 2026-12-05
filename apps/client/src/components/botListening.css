@@ -14,16 +14,6 @@
   box-shadow: 0 6px 24px #0005;
 }
 
-.voice-bot-listening summary {
-  cursor: pointer;
-  padding: 6px 0;
-}
-
-.voice-bot-listening summary > svg {
-  margin-inline: 5px;
-  vertical-align: middle;
-}
-
 .bot-listening-bot {
   display: flex;
   align-items: center;

@@ -47,7 +47,7 @@ for (const [name, addition, marker] of [
 
 const build = 'node -e "require(\'fs\').rmSync(\'dist\',{recursive:true,force:true})" && tsc -p tsconfig.build.json';
 const devTools = { typescript: '5.9.3', '@types/node': '20.19.43', tsx: '4.22.4' };
-const releaseVersion = '0.2.0';
+const releaseVersion = '0.3.0';
 const releases = [
   { dir: 'bot-sdk', name: '@gusvoice/bot', dependencies: {}, devDependencies: devTools,
     peerDependencies: { '@gusvoice/bot-voice': releaseVersion }, peerDependenciesMeta: { '@gusvoice/bot-voice': { optional: true } } },

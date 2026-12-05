@@ -22,6 +22,7 @@ import { useStore } from '../store';
 import { toast, toastError, useToasts } from '../toast';
 import { typingActionLabel, useTyping, useTypingAction } from '../typing';
 import { Avatar } from './Avatar';
+import { BotActivityLine } from './BotActivityLine';
 import { explainCallPrivacy, useCall } from '../callStore';
 import { FED_NO_CALLS_TEXT, fedCallsLocked, serverCalls } from '../callView';
 import { StrangerBar, StrangerReportModal } from './StrangerBar';
@@ -1001,7 +1002,7 @@ export function DmChatView({ dm }: { dm: DmChannel }) {
                     : group
                       ? groupMembersLabel(group.members.length)
                       : peerBot
-                        ? 'бот'
+                        ? peerHome ? 'бот' : <BotActivityLine botId={dm.otherUser.id} variant="dm" fallback="бот" />
                         : online
                         ? peerAway
                           ? 'нет на месте'

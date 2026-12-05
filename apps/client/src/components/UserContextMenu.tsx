@@ -18,6 +18,7 @@ import { ContextMenu, MenuDivider, MenuHeader, MenuItem, MenuSection, type MenuP
 import { Icon } from './Icon';
 import { PokeComposer } from './PokeModal';
 import { ProfileEconomy } from './ProfileEconomy';
+import { BotActivityProfile } from './BotActivityLine';
 import { SharedMediaRows } from './SharedMedia';
 import { useAnimatedAvatarUrl } from '../avatarAnimation';
 import { confirmAction } from '../confirm';
@@ -36,6 +37,8 @@ export type UserMenuTarget = {
   avatarUrl?: string | null;
   participant?: Participant | null; // live participant, if they're in voice with you (enables connection info)
   voiceChannelId?: string | null; // the voice channel the target is currently in → enables moderation
+  /** Сервер, на котором открыли меню пользователя. */
+  activityServerId?: string;
   micMuted?: boolean; // mic-muted hint when there's no live participant (e.g. from the presence list)
   serverMuted?: boolean; // muted by a moderator (from presence) — distinct from self-mute
   /** Логин, если он известен зовущему, а в ростере сервера человека нет (собеседник из ЛС, шапка беседы). */
@@ -88,6 +91,7 @@ export type PhoneProfileProps = {
   onEdit: () => void;
   onMute: () => void;
   botListeningChoice?: ReactNode;
+  botActivity?: ReactNode;
   /** Меню «⋮» шапки профиля: пункты прежнего «⋯» карточки (контакты, блокировка, громкость, модерация). */
   renderMenu: (pos: MenuPos, close: () => void) => ReactNode;
 };
@@ -342,6 +346,7 @@ function ProfileCard({
   onEdit,
   onReopen,
   onSharedMedia,
+  botActivity,
 }: {
   target: UserMenuTarget;
   username?: string;
@@ -359,6 +364,7 @@ function ProfileCard({
   onReopen: () => void;
   /** Нажали строку общих медиа (G29): карточка закрывается, окно медиа открывается поверх. */
   onSharedMedia?: () => void;
+  botActivity?: ReactNode;
 }) {
   const joined = monthYear(joinedAt);
   // Game activity (#40) — read live from the store so it updates while the card is open.
@@ -456,6 +462,7 @@ function ProfileCard({
           </div>
         )}
 
+        {botActivity}
         {!target.bot && <ProfileEconomy userId={target.userId} name={target.name} isSelf={isSelf} />}
         {target.bot && !isSelf && renderBotListening?.(target, false)}
 
@@ -573,6 +580,7 @@ export function UserContextMenu({
   /* Карточка, открытая из шапки беседы (`target.convId`), — по правилам ЛС, как сама шапка (`DmChatView`: `dmPresent` + «в сети» после
      действия), и тогда, когда вид уже не «ЛС» (приёмка 15.10: в шапке «в сети», в профиле того же человека «был(а) сегодня в 15:56»). */
   const inDm = useStore((s) => s.view === 'dm' || !!target.convId);
+  const [activityServerId] = useState(() => target.activityServerId ?? (inDm ? undefined : bootstrap?.server.id));
   const dmOnlineHere = useStore((s) => p4 && inDm && s.dmOnlineUsers.includes(target.userId));
   // `presence5` (D4, решение 42): карточка из ЛС — свёрнутое или простаивающее приложение не в сети; на сервере — как раньше.
   const dmAwayHere = useStore((s) => inDm && !!s.dmAwayUsers?.includes(target.userId));
@@ -783,6 +791,11 @@ export function UserContextMenu({
   const profileLastSeen = target.bot
     ? null
     : shownSeen && online && !isSelf && !shownSeen.online ? { ...shownSeen, online: true, at: null, approx: null } : shownSeen;
+  const botActivity = (target.bot || member?.user.bot) && !menuGuestHome &&
+    (!activityServerId || activityServerId === bootstrap?.server.id) ? (
+      <BotActivityProfile botId={target.userId} serverId={activityServerId}
+        voiceChannels={activityServerId ? bootstrap?.channels?.filter((c) => c.type === 'voice') ?? [] : []} />
+    ) : undefined;
 
   if (view === 'profile' && phoneProfile?.isPhone()) {
     return phoneProfile.render({
@@ -800,6 +813,7 @@ export function UserContextMenu({
       onEdit: () => run(() => setSettingsOpen(true)),
       onMute: () => setPushMuted('dm_user', target.userId, !pushMuted).catch(toastError),
       botListeningChoice: target.bot && !isSelf ? renderBotListening?.(target, false) : undefined,
+      botActivity,
       renderMenu: (at, close) => <UserContextMenu target={target} pos={at} onClose={close} fromProfile />,
     });
   }
@@ -822,6 +836,7 @@ export function UserContextMenu({
           onEdit={() => run(() => setSettingsOpen(true))}
           onReopen={() => setView('menu')}
           onSharedMedia={onClose}
+          botActivity={botActivity}
         />
       </ContextMenu>
     );

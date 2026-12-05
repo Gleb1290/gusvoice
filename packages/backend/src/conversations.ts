@@ -61,7 +61,9 @@ import {
   journalLockOrder,
   lastAttachmentPreview,
   MESSAGE_BATCH_MAX,
+  gameEmojiFallback,
   messageView,
+  rollGameEmoji,
   normalizeDraft,
   othersDeletableForBoth,
   payloadHash,
@@ -1101,6 +1103,7 @@ function toConvMessage(
       // Карточки бота (#229): поле только у таких сообщений, у остальных DTO прежний (`serializeMessage`).
       embeds: m.embeds,
       embedsFallback: m.embedsFallback,
+      gameEmoji: m.gameEmoji,
     }),
     conversationId: m.conversationId,
     sortKey: m.sortKey,
@@ -2113,6 +2116,8 @@ export function storedAttachment(row: AttachmentRow, ref: AttachmentRef): Attach
 }
 
 export interface SendInput {
+  /** Серверный вход для отправки человеком из поля ввода или планировщика. */
+  playGameEmoji?: boolean;
   /** id отправки от клиента; `null` — старый клиент (шаг 1б), без защиты от повтора. */
   clientId: string | null;
   content: string;
@@ -2254,6 +2259,7 @@ export async function sendMessage(me: string, access: ConvAccess, input: SendInp
       if (onceMedia && (!onceOk || input.attachments.length > 1)) return { kind: 'once-refused' };
       stored = input.attachments.map((ref) => storedAttachment(byId.get(ref.id)!, onceOk ? ref : { ...ref, once: null }));
     }
+    const gameEmoji = input.playGameEmoji ? rollGameEmoji(input) : null;
     const [row] = await tx
       .insert(conversationMessages)
       .values({
@@ -2265,7 +2271,8 @@ export async function sendMessage(me: string, access: ConvAccess, input: SendInp
         ...(input.via ? { viaInstanceId: input.via.instanceId, viaState: input.via.state } : {}),
         ...(input.via && input.createdAt ? { createdAt: input.createdAt } : {}),
         sortKey: lock.nextKey,
-        content: input.content,
+        content: gameEmoji ? gameEmojiFallback(gameEmoji) : input.content,
+        gameEmoji,
         attachments: stored,
         replyToId: input.replyToId,
         replyQuote,
@@ -2366,8 +2373,9 @@ export async function editMessage(
     if (!m || m.deletedAt) return { kind: 'not-found' };
     if (m.authorId !== me) return { kind: 'forbidden' };
     // Пересланное не правится (как у Telegram, `conv5`): иначе под «Переслано от» встал бы текст, которого автор оригинала
-    // не писал.
+    // не писал. Игровое сообщение хранит исход и его запасной текст вместе.
     if (m.forwardedFrom) return { kind: 'forbidden' };
+    if (m.gameEmoji) return { kind: 'forbidden' };
     // Стикер (`stickers2`) не правится — как у Telegram: подписи у стикера нет.
     if (m.sticker) return { kind: 'forbidden' };
     // Геопозиция и контакт (G69) не правятся — подписи у них нет, текст в `content` запасной (как у Telegram).
@@ -2511,7 +2519,7 @@ async function deleteMessageTx(
     // Р19 «без следа»: и снимок «Переслано от» (`conv5`: имя автора оригинала) — надгробию он не нужен.
     await tx
       .update(conversationMessages)
-      .set({ deletedAt: new Date(), content: '', attachments: [], forwardedFrom: null, sticker: null, service: null, media: null, keyboard: null })
+      .set({ deletedAt: new Date(), content: '', attachments: [], forwardedFrom: null, sticker: null, service: null, media: null, keyboard: null, gameEmoji: null })
       .where(eq(conversationMessages.id, messageId));
     await tx.delete(conversationMessageReactions).where(eq(conversationMessageReactions.messageId, messageId));
     // С2: удалённое у обоих снимает его закрепы у всех.
@@ -3756,6 +3764,7 @@ export async function forwardMessages(me: string, access: ConvAccess, input: For
         replyToId: null,
         // Стикер (0092, `stickers2`) пересылается как есть — он и так копия, файл публичный.
         sticker: src.sticker ?? null,
+        gameEmoji: src.gameEmoji,
         // Геопозиция / контакт (G69) — тоже снимок, пересылается как есть вместе с запасным `content`.
         // Трансляция (`geolive1`) пересылается обычной (статичной) геопозицией — как у Telegram: пересланная точка не движется.
         media:
@@ -3902,7 +3911,7 @@ export async function deleteMessages(
       // Надгробия — как у одиночного: текст, вложения и снимок «Переслано от» стираются (Р19 «без следа»).
       await tx
         .update(conversationMessages)
-        .set({ deletedAt: new Date(), content: '', attachments: [], forwardedFrom: null, sticker: null, service: null, media: null, keyboard: null })
+        .set({ deletedAt: new Date(), content: '', attachments: [], forwardedFrom: null, sticker: null, service: null, media: null, keyboard: null, gameEmoji: null })
         .where(inArray(conversationMessages.id, todoIds));
       await tx.delete(conversationMessageReactions).where(inArray(conversationMessageReactions.messageId, todoIds));
       unpinned = (await removePins(tx, todoIds, null)).filter((id) => access.memberIds.includes(id));

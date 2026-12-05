@@ -2,14 +2,14 @@
   "openapi": "3.1.0",
   "info": {
     "title": "GusVoice Bot API",
-    "version": "1.5.0",
+    "version": "1.6.0",
     "description": "HTTP API for GusVoice bots (Telegram-style). Every method is `POST /api/bot/v1/<method>` with the header `Authorization: Bot <token>`; the answer is `{ \"ok\": true, \"result\": … }` or `{ \"ok\": false, \"error_code\", \"description\", \"retry_after\"? }`. v1 changes only by additions: new fields, methods and events may appear — ignore what you do not know. Check `getMe.api_version` and `getMe.features` for what this server supports. Parameters may be sent as JSON, as `application/x-www-form-urlencoded`, or as a query string with `GET` (method names are case-insensitive). In a form or a query string booleans and integers are accepted as strings (`\"true\"`/`\"1\"`, `\"5\"`), arrays and objects (`reply_markup`, `embeds`, `commands`, …) — as JSON strings.",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
     }
   },
-  "x-api-version": 5,
+  "x-api-version": 6,
   "x-features": [
     "polling",
     "ws",
@@ -23,7 +23,8 @@
     "webhook_batch",
     "voice",
     "openapi",
-    "voice_listening"
+    "voice_listening",
+    "activity"
   ],
   "servers": [
     {
@@ -792,7 +793,10 @@
                   "action": {
                     "type": "string",
                     "enum": [
-                      "typing"
+                      "typing",
+                      "record_voice",
+                      "upload_audio",
+                      "upload_document"
                     ]
                   }
                 },
@@ -2898,6 +2902,320 @@
           }
         }
       }
+    },
+    "/bot/v1/setMyActivity": {
+      "post": {
+        "operationId": "setMyActivity",
+        "tags": [
+          "bot"
+        ],
+        "x-since-api": 6,
+        "security": [
+          {
+            "botToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "server_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "chat_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "emoji": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "kind": {
+                    "default": "custom",
+                    "type": "string",
+                    "enum": [
+                      "custom",
+                      "listening",
+                      "thinking",
+                      "searching",
+                      "downloading",
+                      "playing",
+                      "speaking",
+                      "paused",
+                      "off"
+                    ]
+                  },
+                  "progress": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "started_at": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "ends_at": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "expires_in": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 86400
+                  }
+                },
+                "required": [
+                  "text"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/BotActivity"
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "result"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/bot/v1/clearMyActivity": {
+      "post": {
+        "operationId": "clearMyActivity",
+        "tags": [
+          "bot"
+        ],
+        "x-since-api": 6,
+        "security": [
+          {
+            "botToken": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "server_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "chat_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "all": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "result": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "result"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/bot/v1/getMyActivity": {
+      "post": {
+        "operationId": "getMyActivity",
+        "tags": [
+          "bot"
+        ],
+        "x-since-api": 6,
+        "security": [
+          {
+            "botToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "result": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BotActivity"
+                      }
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "result"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
+    },
+    "/bot/v1/heartbeatMyActivity": {
+      "post": {
+        "operationId": "heartbeatMyActivity",
+        "tags": [
+          "bot"
+        ],
+        "x-since-api": 6,
+        "security": [
+          {
+            "botToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "result": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok",
+                    "result"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          }
+        }
+      }
     }
   },
   "webhooks": {
@@ -3116,6 +3434,72 @@
           "file_name",
           "mime_type",
           "file_size"
+        ]
+      },
+      "BotActivity": {
+        "type": "object",
+        "properties": {
+          "server_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "chat_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "emoji": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "custom",
+              "listening",
+              "thinking",
+              "searching",
+              "downloading",
+              "playing",
+              "speaking",
+              "paused",
+              "off"
+            ]
+          },
+          "progress": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "started_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ends_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated_at": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "text",
+          "kind",
+          "expires_at",
+          "updated_at"
         ]
       },
       "BotCommand": {

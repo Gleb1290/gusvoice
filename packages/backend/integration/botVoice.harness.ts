@@ -26,6 +26,7 @@ export async function voiceFixture(t: TestDb, edit?: VoiceEdit) {
   const kicks: string[] = [], socketCloses: unknown[][] = [];
   const tokens: Parameters<typeof import('../src/livekit.js').createBotVoiceToken>[0][] = [];
   const removed: { room: string; userId: string }[] = [];
+  let disconnectError: Error | undefined;
   const rates: { key: string; max: number; windowS: number }[] = [];
   const rateBlocks = new Map<string, number>();
   const data = new Map<string, string>(), sets = new Map<string, Set<string>>();
@@ -93,11 +94,20 @@ export async function voiceFixture(t: TestDb, edit?: VoiceEdit) {
         publishToChannel: async (...args: unknown[]) => { calls.push({ kind: 'channel', args }); } },
       // Входной объект создан в VM; spread переносит его прототип в realm теста, сохраняя bigint прав.
       livekit: { createBotVoiceToken: async (q: typeof tokens[number]) => { tokens.push({ ...q }); calls.push({ kind: 'token', args: [q] }); return 'synthetic-voice-token'; },
-        disconnectUser: async (room: string, userId: string) => { removed.push({ room, userId }); calls.push({ kind: 'remove', args: [room, userId] }); },
+        disconnectUser: async (room: string, userId: string) => {
+          if (disconnectError) throw disconnectError;
+          removed.push({ room, userId });
+          calls.push({ kind: 'remove', args: [room, userId] });
+        },
         createVoiceToken: fail('human token'), createScreenShareToken: fail('screen token'), removeFromOtherRooms: fail('other rooms'), serverMute: fail('server mute') },
       authGuard: { rateHit: async (key: string, max: number, windowS: number) => { rates.push({ key, max, windowS }); return rateBlocks.get(key) ?? 0; }, attachmentUploadBlock: fail('upload rate') },
       'bots/webhookDelivery': { kickWebhook: (id: string) => { kicks.push(id); } },
       'bots/botLifecycle': { deleteBot: fail('delete bot') },
+      'bots/botActivityCleanup': {
+        clearActivityOnVoiceExit: async (...args: unknown[]) => { calls.push({ kind: 'clearActivityOnVoiceExit', args }); },
+        clearActivityForBot: async (...args: unknown[]) => { calls.push({ kind: 'clearActivityForBot', args }); },
+        clearActivityForServer: async (...args: unknown[]) => { calls.push({ kind: 'clearActivityForServer', args }); },
+      },
       'routes/botApi': { closeBotSockets: (...args: unknown[]) => { socketCloses.push(args); } },
       gateway: { broadcastUserProfile: fail('profile') },
       transferCoins: { transferCoins: fail('transfer') },
@@ -148,5 +158,6 @@ export async function voiceFixture(t: TestDb, edit?: VoiceEdit) {
   }
   return { t, voice, events, app, bot, channel, place, roster, deny, settings, journal, clean, store: f.store,
     rates, rateBlocks, tokens, removed, calls, kicks, socketCloses, data, sets, sorted, expires, get,
-    advance: (ms: number) => { now += ms; }, now: () => now };
+    advance: (ms: number) => { now += ms; }, now: () => now,
+    refuseDisconnect(err?: Error) { disconnectError = err; } };
 }

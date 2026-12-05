@@ -12,6 +12,33 @@ import { createTestDb, type TestDb } from './harness.js';
 // оставил бы запрос живым и мог бы закрыть PGlite прямо во время его выполнения.
 const SCENARIO_TIMEOUT_MS = 120_000;
 
+test('миграция игровых сообщений сохраняет старый текст и защищает ключ отправки канала', async () => {
+  const raw = new PGlite();
+  try {
+    await raw.exec(`
+      CREATE TABLE messages (id text PRIMARY KEY, author_id text NOT NULL, content text NOT NULL);
+      CREATE TABLE conversation_messages (id text PRIMARY KEY, content text NOT NULL);
+      INSERT INTO messages VALUES ('old-channel', 'a', '🎰');
+      INSERT INTO conversation_messages VALUES ('old-dm', '🏀');
+    `);
+    await raw.exec(await readFile(new URL('../drizzle/0178_message_game_emoji.sql', import.meta.url), 'utf8'));
+    assert.deepEqual((await raw.query('SELECT content, game_emoji, client_id FROM messages')).rows,
+      [{ content: '🎰', game_emoji: null, client_id: null }]);
+    assert.deepEqual((await raw.query('SELECT content, game_emoji FROM conversation_messages')).rows,
+      [{ content: '🏀', game_emoji: null }]);
+    await raw.exec(`
+      INSERT INTO messages (id, author_id, content) VALUES ('old-client', 'a', 'обычный текст');
+      INSERT INTO messages (id, author_id, content, client_id)
+        VALUES ('first-a', 'a', '🎰 1', 'same-key'), ('first-b', 'b', '🎰 1', 'same-key');
+    `);
+    await assert.rejects(raw.exec(`
+      INSERT INTO messages (id, author_id, content, client_id) VALUES ('again-a', 'a', '🎰 64', 'same-key')
+    `), { code: '23505', constraint: 'messages_client_idx' });
+  } finally {
+    await raw.close();
+  }
+});
+
 test('звание за старый 33-й уровень сохраняется только у заработавших его до перехода', async () => {
   const raw = new PGlite();
   try {

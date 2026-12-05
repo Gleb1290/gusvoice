@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import type { ConvLastMessage } from '@gusvoice/shared';
+import { createHash, randomInt } from 'node:crypto';
+import type { ConvLastMessage, MessageGameEmoji } from '@gusvoice/shared';
 
 /**
  * ЛС, этап 1 (#211, `docs/dm/STAGE1.md`) — чистые правила модели бесед. Без базы, env, Redis и сети: здесь решается,
@@ -117,6 +117,39 @@ export type IdempotencyDecision = 'insert' | 'replay' | 'conflict';
 export function idempotencyDecision(existingHash: string | null | undefined, hash: string): IdempotencyDecision {
   if (existingHash === undefined) return 'insert';
   return existingHash === hash ? 'replay' : 'conflict';
+}
+
+export function rollGameEmoji(input: {
+  content: string;
+  attachments: readonly unknown[];
+  sticker?: unknown;
+  media?: unknown;
+  service?: unknown;
+  embeds?: readonly unknown[] | null;
+  keyboard?: readonly unknown[] | null;
+}): MessageGameEmoji | null {
+  if (
+    input.attachments.length || input.sticker || input.media ||
+    input.service || input.embeds?.length || input.keyboard?.length
+  ) return null;
+
+  const emoji = input.content.trim().replace(/\uFE0F$/u, '');
+  if (emoji !== '🎰' && emoji !== '🏀') return null;
+  return { emoji, value: randomInt(1, emoji === '🎰' ? 65 : 6) };
+}
+
+const SLOT_SYMBOLS = ['BAR', 'ягоды', 'лимон', '7'] as const;
+
+/** Текст для старого клиента, цитаты, поиска и федеративной копии. */
+export function gameEmojiFallback({ emoji, value }: MessageGameEmoji): string {
+  if (emoji === '🏀') {
+    const result = value < 4 ? 'Промах' : value === 4 ? 'Попадание от кольца' : 'Попадание';
+    return `${emoji} ${result} (исход ${value})`;
+  }
+
+  // Два бита на барабан, от младших битов слева к старшим справа.
+  const reels = [0, 2, 4].map((shift) => SLOT_SYMBOLS[((value - 1) >> shift) & 3]);
+  return `${emoji} ${reels.join(' · ')}`;
 }
 
 /** Сообщение глазами человека: полностью или «его для тебя нет» (`gone`). */

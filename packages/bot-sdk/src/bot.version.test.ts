@@ -10,11 +10,8 @@ import * as wireModule from './wire.js';
 import * as webhookModule from './webhook.js';
 import type { Bot, BotOptions, WebSocketLike } from './bot.js';
 import type { BotUser } from './wire.js';
-import type { BOT_API_VERSION } from '../../backend/src/bots/botRules.js';
-
-// Только тип сервера: импорт не выполняется и не поднимает backend/env/LiveKit.
-const serverVersion: typeof BOT_API_VERSION = wireModule.SDK_API_VERSION;
-const sdkVersion: typeof wireModule.SDK_API_VERSION = serverVersion;
+// Совпадение с сервером проверяет типовой контракт botWireSdk.ts на стороне backend.
+const sdkVersion = wireModule.SDK_API_VERSION;
 const futureVersion = sdkVersion + 1;
 const source = readFileSync(new URL('./bot.ts', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const me: BotUser = { id: 'bot', username: 'VersionBot', display_name: 'Версии', bot: true, description: '', about: '', public: true };
@@ -88,7 +85,7 @@ function harness(raw = source, version?: unknown, features = ['unrecognized-futu
   }
   return { bot, cycle, warnings, repeatVersionSignal, counts: () => ({ getMeCalls, polls }) };
 }
-it('SDK и сервер знают Bot API 5 с изолированным голосовым приёмом', () => assert.equal(sdkVersion, 5));
+it('SDK распознаёт Bot API 6 со статусами ботов', () => assert.equal(sdkVersion, 6));
 async function once(raw = source, mode: Mode = 'polling') {
   const h = harness(raw, futureVersion);
   await h.cycle(mode, async () => {

@@ -6,6 +6,7 @@ import { useStore } from '../store';
 import { toast, toastError } from '../toast';
 import { dmBlockText, serverFedDm } from '../dmRules';
 import { Avatar } from './Avatar';
+import { BotActivityLine } from './BotActivityLine';
 import { CrownMark, crownGlow, useCrownId } from './Crown';
 import { useAnimatedAvatarsEnabled } from '../avatarAnimation';
 import { GuestMark } from './GuestMark';
@@ -16,7 +17,7 @@ import { useUserMenu } from './UserContextMenu';
 /**
  * Right-hand server member list, grouped by online / offline (online = active gateway socket).
  * Боты (#231, решение владельца 26.10) — отдельной группой «Боты» сверху (как роль «показывать отдельно» у Discord): у бота
- * нет «в сети», вместо статуса — что он видит (Telegram `edit_participants_box.cpp:2458` «has access to messages»).
+ * нет «в сети». При отсутствии активности строка показывает режим чтения сообщений.
  */
 export function ServerMembersPanel() {
   const bootstrap = useStore((s) => s.bootstrap);
@@ -79,6 +80,7 @@ export function ServerMembersPanel() {
     const name = m.nickname || m.user.displayName;
     const self = m.user.id === me?.id;
     const bot = !!m.user.bot;
+    const target = { userId: m.user.id, name, avatarUrl: m.user.avatarUrl, bot, activityServerId: serverId };
     const dot = bot ? 'online' : dotOf(m);
     const custom = customOf(m);
     const showCustom = !!(custom && (custom.emoji || custom.text)) && customStatusVisible(statusOf(m), onlineSet.has(m.user.id), self);
@@ -99,12 +101,12 @@ export function ServerMembersPanel() {
         }
         onClick={
           mobile || phoneUi
-            ? (e) => openMenu(e, { userId: m.user.id, name, avatarUrl: m.user.avatarUrl, username: m.user.username }, 'profile')
+            ? (e) => openMenu(e, { ...target, username: m.user.username }, 'profile')
             : self
               ? undefined
               : () => openDm(m)
         }
-        onContextMenu={(e) => openMenu(e, { userId: m.user.id, name, avatarUrl: m.user.avatarUrl })}
+        onContextMenu={(e) => openMenu(e, target)}
       >
         <span className="mp-ava">
           <Avatar
@@ -134,7 +136,8 @@ export function ServerMembersPanel() {
             )}
           </span>
           {bot ? (
-            <span className="mp-custom">{m.botReadsAll ? 'видит все сообщения' : 'видит только обращения'}</span>
+            <BotActivityLine botId={m.user.id} serverId={serverId} variant="member"
+              fallback={<span className="mp-custom">{m.botReadsAll ? 'видит все сообщения' : 'видит только обращения'}</span>} />
           ) : game ? (
             <span className="mp-game" title={`Играет в ${game.name}`}>
               <Icon name="gamepad" size={12} />

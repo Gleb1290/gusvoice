@@ -349,7 +349,7 @@ export async function deleteScheduled(me: string, access: ConvAccess, id: string
 interface SentScheduled {
   s: ScheduledRow;
   access: ConvAccess;
-  row: { id: string; createdAt: Date; attachments: readonly unknown[] };
+  row: { id: string; createdAt: Date; content: string; attachments: readonly unknown[] };
   delivery: Delivery;
   plan: DmDeliveryPlan;
   created: boolean;
@@ -444,6 +444,7 @@ async function sendRowTx(tx: Tx, s: ScheduledRow): Promise<RowOutcome> {
     s.authorId,
     access,
     {
+      playGameEmoji: true,
       clientId: s.clientId,
       content: s.content,
       attachments: files,
@@ -479,7 +480,7 @@ async function afterSent(x: SentScheduled): Promise<void> {
     row: x.row,
     delivery: x.delivery,
     notifyRecipient: x.plan.notifyRecipient,
-    content: x.s.content,
+    content: x.row.content,
     // Вложения строки сообщения, а не число: пуш назовёт их словами («Фото», «Видео», «Файл: имя»), как у отправки.
     attachments: x.row.attachments,
     silent: x.s.silent,

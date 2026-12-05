@@ -60,6 +60,21 @@ function frame(dmId = 'dm', action?: Message['action']): Message {
   return { t: 'typing', dmId, userId: 'alice', ...(action === undefined ? {} : { action }) };
 }
 
+it('действие бота различает аудио и файл, соблюдая блокировку и видимость беседы', async () => {
+  const f = fixture();
+  const send = () => relayTyping(f.deps, f.conn, { dmId: 'dm', action: 'file' }, 'upload_audio');
+  f.hide();
+  await send();
+  assert.equal(f.published.length, 0);
+  f.show();
+  f.blocked.add('bob');
+  await send();
+  assert.equal(f.published.length, 0);
+  f.blocked.clear();
+  await send();
+  assert.deepEqual(f.published, [{ userId: 'bob', msg: { ...frame('dm', 'file'), botAction: 'upload_audio' } }]);
+});
+
 async function onePublish(relay: Relay = relayTyping) {
   const f = fixture();
   await relay(f.deps, f.conn, { dmId: 'dm', action: 'sticker' });

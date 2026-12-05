@@ -355,15 +355,20 @@ const typingDeps: TypingDeps<WsLike> = {
  * (`relayTyping`: участник беседы, блокировка, показ беседы, предел `typing:<id>`, `round` → `voice` старым соединениям).
  */
 export function relayFedTyping(shadowId: string, dmId: string, action: string | undefined): Promise<void> {
-  return relayTyping(typingDeps, { userId: shadowId, servers: new Set<string>() }, { dmId, action });
+  return relayDmTyping(shadowId, dmId, action);
+}
+
+type BotTypingFields = Pick<Extract<GatewayServerMessage, { t: 'typing' }>, 'action' | 'botAction'>;
+function relayDmTyping(userId: string, dmId: string, action?: string, botAction?: BotTypingFields['botAction']): Promise<void> {
+  return relayTyping(typingDeps, { userId, servers: new Set<string>() }, { dmId, action }, botAction);
 }
 
 /**
  * Боты (#229, `sendChatAction`): «печатает» бота в беседе — тем же путём, что у человека без своих соединений (участник
  * беседы, блокировка, показ беседы, предел `typing:<id>`).
  */
-export function relayBotTyping(botId: string, dmId: string): Promise<void> {
-  return relayFedTyping(botId, dmId, undefined);
+export function relayBotTyping(botId: string, dmId: string, fields: BotTypingFields = {}): Promise<void> {
+  return relayDmTyping(botId, dmId, fields.action, fields.botAction);
 }
 
 /**
