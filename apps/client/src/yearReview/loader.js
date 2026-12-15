@@ -77,18 +77,31 @@ const sails=(()=>{
     if(!size||total>0&&size!==total)throw Error('incomplete media');
     while(steps<weight-1)count(id+steps++,1);
     const url=URL.createObjectURL(new Blob(chunks,{type:id==='film'?'video/mp4':'audio/mpeg'}));
-    const el=document.createElement(id==='film'?'video':'audio');
+    // Keep the real player primed while the islands load. A temporary video
+    // validates metadata but discards the decoder before the first frame.
+    const movie=id==='film',el=movie?film:document.createElement('audio');
+    const events=new AbortController();
+    let timeout,grace;
     try{
        await new Promise((resolve,reject)=>{
-          const timeout=setTimeout(()=>reject(Error('media timeout '+id)),20000);
-          el.onloadedmetadata=()=>{clearTimeout(timeout);resolve()};
-          el.onerror=()=>{clearTimeout(timeout);reject(Error('media '+id))};
-          el.preload='metadata';el.src=url
+          const opts={once:true,signal:events.signal};
+          timeout=setTimeout(()=>reject(Error('media timeout '+id)),20000);
+          el.addEventListener('loadedmetadata',()=>{
+             if(!movie||el.readyState>=HTMLMediaElement.HAVE_FUTURE_DATA)return resolve();
+             // Some mobile engines defer decoding hidden video until a gesture.
+             grace=setTimeout(resolve,1500)
+          },opts);
+          if(movie)el.addEventListener('canplay',resolve,opts);
+          el.addEventListener('error',()=>reject(Error('media '+id)),opts);
+          el.preload=movie?'auto':'metadata';el.src=url
        });
        if(!Number.isFinite(el.duration)||!el.duration)throw Error('duration '+id);
        mediaUrls.set(id,url);count(id,1)
     }catch(error){URL.revokeObjectURL(url);throw error}
-    finally{el.onloadedmetadata=el.onerror=null;el.removeAttribute('src');el.load()}
+    finally{
+       clearTimeout(timeout);clearTimeout(grace);events.abort();
+       if(!movie||!mediaUrls.has(id)){el.removeAttribute('src');el.load()}
+    }
  }
  // Bounded parallel decoding keeps memory peaks down, especially on mobile.
  async function pool(list,limit,work){

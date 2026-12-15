@@ -28,7 +28,6 @@ type Sample = [string, number, boolean];
 export type VoiceGroup = {
   day: string;
   hour: number;
-  channel: string;
   samples: Sample[];
   repetitions: number;
 };
@@ -60,37 +59,32 @@ function together(pair: Pair, day: string, seconds: number): boolean {
 const pair = (): Pair => ({ days: 0, seconds: 0, met: false });
 
 /** Ordered batches. Peer identifiers are used only during this fold and never enter a snapshot. */
-export function reviewTotals(members: ReviewMember[], publicRooms: Set<string>) {
+export function reviewTotals(members: ReviewMember[]) {
   const people = new Map(members.filter(m => !m.hidden).map(m => [m.id, { ...emptyReview(), gamesHidden: !m.games }]));
   const team = { ...emptyReview(), users: 0, hunters: 0, players: 0 };
   const speakers = new Set<string>();
   const regulars = new Set<string>();
-  const pairs = new Map<string, Map<string, { personal: Pair; public: Pair }>>();
+  const pairs = new Map<string, Map<string, Pair>>();
 
   function voice(group: VoiceGroup) {
-    const visible = publicRooms.has(group.channel);
     const room = group.samples.filter(([id]) => people.has(id));
     for (let i = 0; i < room.length; i++) {
       const [id, seconds, screen] = room[i];
       const me = people.get(id)!;
       me.first ??= { date: group.day, hour: group.hour };
       credit(me, group, seconds * group.repetitions, room.length > 1, screen);
-      if (visible) {
-        speakers.add(id);
-        credit(team, group, seconds * group.repetitions, room.length > 1, screen);
-      }
+      speakers.add(id);
+      credit(team, group, seconds * group.repetitions, room.length > 1, screen);
       for (let j = i + 1; j < room.length; j++) {
         const [other, duration] = room[j];
         const overlap = Math.min(seconds, duration) * group.repetitions;
         let peers = pairs.get(id);
         if (!peers) pairs.set(id, peers = new Map());
         let entry = peers.get(other);
-        if (!entry) peers.set(other, entry = { personal: pair(), public: pair() });
-        if (together(entry.personal, group.day, overlap)) {
+        if (!entry) peers.set(other, entry = pair());
+        if (together(entry, group.day, overlap)) {
           me.regular++;
           people.get(other)!.regular++;
-        }
-        if (visible && together(entry.public, group.day, overlap)) {
           regulars.add(id);
           regulars.add(other);
         }
@@ -99,7 +93,7 @@ export function reviewTotals(members: ReviewMember[], publicRooms: Set<string>) 
   }
 
   function result() {
-    // Voice, catches and games need independent cohorts, including when there are no public voice samples.
+    // Voice, catches and games have independent anonymity thresholds.
     const shared = speakers.size >= 3
       ? { ...team, users: speakers.size, regular: regulars.size }
       : { ...emptyReview(), users: 0, hunters: 0, players: 0 };

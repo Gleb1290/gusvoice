@@ -80,7 +80,7 @@ test('Личные итоги доступны только действующи
   assert.doesNotMatch(JSON.stringify(a), /owl|fox|guest|pier|cabin|hidden|closed/);
 });
 
-test('Повторные срезы и дубль в другом канале дают один вход, закрытый канал попадает только в свои минуты', async () => {
+test('Дубли дают один вход, минуты из закрытого канала попадают и в личное, и в общее время', async () => {
   await t.raw.exec(`
     INSERT INTO voice_activity (id, server_id, user_id, channel_id, seconds, peers, created_at) VALUES
       ('duplicate','a','me','pier',60,1,'2026-11-30 21:00+00'),
@@ -99,10 +99,50 @@ test('Повторные срезы и дубль в другом канале �
   assert.equal(me.hours[0], 3600);
   assert.equal(team.users, 3);
   assert.equal(team.regular, 3);
-  assert.equal(team.seconds, 10800);
-  assert.equal(team.days['2026-12-04'], undefined);
+  assert.equal(team.seconds, 10860);
+  assert.equal(team.company, 10800);
+  assert.deepEqual(team.days['2026-12-04'], { s: 60, c: 0 });
+  assert.equal(team.hours[13], 60);
   assert.equal((await review('hidden'))?.me.seconds, 0);
-  assert.equal((await review('hidden'))?.team.seconds, 10800);
+  assert.equal((await review('hidden'))?.team.seconds, 10860);
+});
+
+test('Три участника только в приватном голосе дают общую сводку без имён, каналов и чужих личных данных', async () => {
+  await t.raw.exec("UPDATE voice_activity SET channel_id = 'cabin'");
+  const viewer = await review('silent');
+  assert.ok(viewer);
+  assert.equal(viewer.me.seconds, 0);
+  assert.equal(viewer.team.users, 3);
+  assert.equal(viewer.team.seconds, 10800);
+  assert.equal(viewer.team.sharing, 3600);
+  assert.equal(viewer.team.company, 10800);
+  assert.equal(viewer.team.regular, 3);
+  assert.equal(viewer.team.first, null);
+  assert.equal(viewer.team.hours[0], 10800);
+  assert.deepEqual(viewer.team, (await review('fox'))?.team);
+  assert.doesNotMatch(JSON.stringify(viewer.team), /"me"|owl|fox|hidden|guest|cabin|Каюта|channel|userId/);
+  const saved = await t.raw.query('SELECT team FROM year_reviews');
+  assert.deepEqual(saved.rows, [{ team: viewer.team }]);
+});
+
+test('Разные комнаты в один момент не делают людей попутчиками, а отказ третьего скрывает общую сводку', async () => {
+  await t.raw.exec("UPDATE voice_activity SET channel_id = 'cabin' WHERE user_id = 'fox'");
+  const r = await review('fox');
+  assert.ok(r);
+  assert.equal(r.team.users, 3);
+  assert.equal(r.team.seconds, 10800);
+  assert.equal(r.team.company, 7200);
+  assert.equal(r.team.regular, 2);
+  assert.equal(r.me.company, 0);
+  assert.equal(r.me.regular, 0);
+  await t.raw.exec("INSERT INTO coin_balances (server_id,user_id,opted_out) VALUES ('a','fox',true)");
+  const small = await review();
+  assert.ok(small);
+  assert.equal(small.me.seconds, 3600);
+  assert.equal(small.team.users, 0);
+  assert.equal(small.team.seconds, 0);
+  assert.deepEqual(small.team.days, {});
+  assert.deepEqual(small.team.hours, Array(24).fill(0));
 });
 
 test('Один час за два дня ещё не делает человека постоянным попутчиком', async () => {
@@ -150,7 +190,7 @@ test('Гуси без награды, отдельные ставки, общи�
   assert.equal(noEconomy?.me.seconds, 3600);
 });
 
-test('Общий выпуск переживает повторное чтение, обновляется в полночь и закрывает статистику при смене прав', async () => {
+test('Общий выпуск обновляется в полночь, смена прав канала не меняет итог и не раскрывает его вклад', async () => {
   const [a,b] = await Promise.all([review(),review('owl')]);
   assert.ok(a && b);
   assert.deepEqual(a.team,b.team);
@@ -164,7 +204,23 @@ test('Общий выпуск переживает повторное чтени
   assert.equal(next?.through, '2026-12-05');
   assert.equal(next?.me.seconds, 3660);
   await t.raw.exec("INSERT INTO channel_overwrites(channel_id,target_id,target_type,deny) VALUES ('pier','all','role','1')");
-  assert.equal((await review('me','a',tomorrow))?.team.users, 0);
+  assert.deepEqual((await review('me','a',tomorrow))?.team, next?.team);
+});
+
+test('Старый снимок за ту же дату автоматически заменяется при первом открытии участником', async () => {
+  await t.raw.exec(`
+    UPDATE voice_activity SET channel_id = 'cabin';
+    INSERT INTO year_reviews(server_id,year,through,fingerprint,team)
+    VALUES ('a',2026,'2026-12-04','previous-edition','{"seconds":0,"users":0}');
+  `);
+  const [a, b] = await Promise.all([review(), review('silent')]);
+  assert.ok(a && b);
+  assert.equal(a.through, '2026-12-04');
+  assert.equal(a.me.seconds, 3600);
+  assert.equal(a.team.users, 3);
+  assert.equal(a.team.seconds, 10800);
+  assert.deepEqual(a.team, b.team);
+  assert.equal(b.me.seconds, 0);
 });
 
 test('Выход стирает личную часть и снова скрывает малую группу', async () => {

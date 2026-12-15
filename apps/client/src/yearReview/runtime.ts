@@ -38,6 +38,7 @@ function run(frame: HTMLIFrameElement, source: string, inputs: object, failed: (
 export function mountReview(frame: HTMLIFrameElement, options: {
   report: unknown;
   media: boolean;
+  webview2: boolean;
   signal: AbortSignal;
   load: (pack: string, signal: AbortSignal) => Promise<Response>;
   close: () => void;
@@ -66,7 +67,7 @@ export function mountReview(frame: HTMLIFrameElement, options: {
   }
 
   const reviewHost = {
-    assets, ending, files, asset, media: options.media, close: options.close,
+    assets, ending, files, asset, media: options.media, webview2: options.webview2, close: options.close,
     worker: (tag: keyof typeof engines) => worker.replace('/*ENGINE*/', () => engines[tag]),
     playEnding(box: HTMLIFrameElement, initialStep: number, allowPlay: boolean, backgrounds: string[]) {
       run(box, finale, { initialStep, allowPlay, backgrounds }, failed);

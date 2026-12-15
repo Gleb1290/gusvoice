@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api';
 import { useDialogChrome } from '../dialogChrome';
+import { isDesktop } from '../hotkeys';
 import { Icon } from './Icon';
 import './yearReviewDialog.css';
 
@@ -33,6 +34,7 @@ export function YearReviewDialog({ serverId, media, onClose }: Props) {
         if (signal.aborted) return;
         viewer.mountReview(screen, {
           report, media, signal, failed, close: onClose,
+          webview2: isDesktop() && navigator.userAgent.includes('Windows'),
           load: (pack, request) => api.yearReviewAsset(serverId, pack, request),
         });
       }).catch(failed);

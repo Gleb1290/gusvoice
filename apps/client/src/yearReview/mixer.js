@@ -517,16 +517,44 @@ cinema.id='cinema';cinema.setAttribute('aria-label','Мультфильм «На
 cinema.innerHTML='<video playsinline controls preload="none" aria-label="На слух"></video><button type="button" class="mapNow">К карте '+icon('right')+'</button><button type="button" hidden class="playNow gold">Смотреть мультик</button><p hidden role="status">Не удалось открыть мультфильм. Можно сразу перейти к карте.</p>';
 document.body.appendChild(cinema);
 const film=cinema.querySelector('video'),manual=cinema.querySelector('.playNow'),failure=cinema.querySelector('p');
+let introStart;
+function cancelIntroStart(){
+   if(!introStart)return;
+   cancelAnimationFrame(introStart.frame);clearTimeout(introStart.timer);introStart=null
+}
+function startIntro(){
+   cancelIntroStart();
+   if(!cinema.open||document.hidden||film.error||!film.paused)return;
+   film.play().catch(()=>{if(cinema.open&&failure.hidden&&film.paused)manual.hidden=false})
+}
+film.addEventListener('play',cancelIntroStart);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelIntroStart()});
 function openChart(){
-   if(cinema.open){cinema.close();film.pause();film.removeAttribute('src');film.load()}
+   cancelIntroStart();
+   if(cinema.open)cinema.close();
+   // Release the decoder on both skip paths. The verified Blob is reusable.
+   if(film.hasAttribute('src')){film.pause();film.removeAttribute('src');film.load()}
    mixer.enableFx();scene(2);
 }
 function playIntro(){
    if(cinema.open)return;
+   stopSceneFrames();
    voyageScore.set(0);silenceRoom();roomName='';mixer.enableFx();manual.hidden=failure.hidden=true;
-   film.src=sails.media('film');film.volume=.65;
+   const url=sails.media('film');
+   if(film.getAttribute('src')!==url||film.error)film.src=url;
+   film.volume=.65;
    cinema.showModal();film.focus();
-   film.play().catch(()=>{if(cinema.open&&failure.hidden)manual.hidden=false})
+   // Cold Windows Chromium can block compositing for several frames while promoting
+   // the video and its controls. Present the paused first frame before the
+   // audio clock runs. Mobile browsers need play() inside the user gesture.
+   const webview=window.reviewHost.webview2;
+   if(!webview&&!/Windows NT.*Chrome\//.test(navigator.userAgent))return startIntro();
+   let paints=webview?5:8;
+   const next=()=>{
+      if(--paints===0)return startIntro();
+      introStart.frame=requestAnimationFrame(next)
+   };
+   introStart={frame:requestAnimationFrame(next),timer:setTimeout(startIntro,350)}
 }
 manual.onclick=()=>film.play().catch(()=>{failure.hidden=false;manual.hidden=true});
 film.onplaying=()=>{manual.hidden=true};

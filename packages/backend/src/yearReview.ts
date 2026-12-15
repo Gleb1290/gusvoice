@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
-import { basePermissions, has, Permission, permsFromString, previewAllows } from '@gusvoice/shared';
+import { previewAllows } from '@gusvoice/shared';
 import { sql } from 'drizzle-orm';
-import { resolveLayered, type OverwriteRow } from './audienceRules.js';
 import { db } from './db/index.js';
 import { env } from './env.js';
 import { federation } from './federation/instance.js';
@@ -21,29 +20,6 @@ export async function canViewYearReview(serverId: string, userId: string): Promi
   return result.rows.length !== 0;
 }
 
-/** Only rooms open to everyone contribute to the public figures. A member can still see their own total. */
-async function openRooms(query: Query, serverId: string) {
-  type Room = { id: string; role: string; permissions: string; category: OverwriteRow[]; channel: OverwriteRow[] };
-  const rooms = await query.execute<Room>(sql`
-    SELECT c.id, r.id AS role, r.permissions,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('targetType', target_type, 'targetId', target_id,
-        'allow', allow, 'deny', deny)) FROM category_overwrites WHERE category_id = c.category_id), '[]') AS category,
-      COALESCE((SELECT jsonb_agg(jsonb_build_object('targetType', target_type, 'targetId', target_id,
-        'allow', allow, 'deny', deny)) FROM channel_overwrites WHERE channel_id = c.id), '[]') AS channel
-    FROM channels c JOIN roles r ON r.server_id = c.server_id AND r.is_everyone
-    WHERE c.server_id = ${serverId} AND c.type = 'voice' ORDER BY c.id`);
-  const result = new Set<string>();
-  for (const room of rooms.rows) {
-    const access = Permission.VIEW_CHANNEL | Permission.CONNECT;
-    if ([...room.category, ...room.channel].some(row =>
-      (row.targetType !== 'role' || row.targetId !== room.role) && (permsFromString(row.deny) & access) !== 0n)) continue;
-    const base = basePermissions([{ permissions: permsFromString(room.permissions) }]);
-    const permissions = resolveLayered(base, { roleIds: [], everyoneRoleId: room.role, userId: '' }, room.category, room.channel);
-    if (has(permissions, Permission.VIEW_CHANNEL) && has(permissions, Permission.CONNECT)) result.add(room.id);
-  }
-  return result;
-}
-
 async function audience(query: Query, serverId: string) {
   type Member = { id: string; joined: string; hidden: boolean; skip: boolean };
   const { rows: [server] } = await query.execute<{ name: string; created: string; coins: boolean; games: boolean }>(sql`
@@ -60,15 +36,16 @@ async function audience(query: Query, serverId: string) {
     const coins = !hidden && server.coins && previewAllows(env.economyPreviewUsers, id);
     return { id, joined, hidden, coins, games: coins && server.games && !skip };
   });
-  const rooms = await openRooms(query, serverId);
-  return { server, members, rooms, fingerprint: digest([1, members, [...rooms]]) };
+  // v2 includes all voice activity. Invalidate open-room-only snapshots even on the same day.
+  return { server, members, fingerprint: digest([2, members]) };
 }
 
 type Audience = NonNullable<Awaited<ReturnType<typeof audience>>>;
 async function compileReview(query: Query, serverId: string, a: Audience, period: Period) {
-  const totals = reviewTotals(a.members, a.rooms);
+  const totals = reviewTotals(a.members);
   const start = new Date(period.start), end = new Date(period.end);
-  // One sample per person and tick. Collapse identical rosters within the hour, retaining exact durations.
+  // One sample per person and tick. Room IDs separate simultaneous conversations
+  // in SQL but never leave the query, even for private or since-deleted rooms.
   const day = 86_400_000;
   const first = Math.max(period.start, period.start + Math.floor((+new Date(a.server.created) - period.start) / day) * day);
   for (let from = first; from < period.end; from += 7 * day) {
@@ -84,8 +61,8 @@ async function compileReview(query: Query, serverId: string, a: Audience, period
           jsonb_agg(jsonb_build_array(user_id, seconds, screen) ORDER BY user_id) AS samples
         FROM users_per_tick GROUP BY created_at, channel_id
       )
-      SELECT to_char(local_time,'YYYY-MM-DD') AS day, extract(hour FROM local_time)::int AS hour, channel, samples,
-        count(*)::int AS repetitions FROM ticks GROUP BY 1, 2, 3, 4 ORDER BY 1, 2`);
+      SELECT to_char(local_time,'YYYY-MM-DD') AS day, extract(hour FROM local_time)::int AS hour, samples,
+        count(*)::int AS repetitions FROM ticks GROUP BY 1, 2, channel, 3 ORDER BY 1, 2`);
     for (const group of groups.rows) totals.voice(group);
   }
 
@@ -171,7 +148,7 @@ async function refresh(serverId: string, period: Period) {
       SELECT 1 FROM year_reviews WHERE server_id = ${serverId} AND through = ${period.through} AND fingerprint = ${a.fingerprint}`);
     if (valid.rows.length) return;
     const snapshot = await compileReview(tx, serverId, a, period);
-    // Discard the result if membership, visibility or consent changed during the longer read.
+    // Discard the result if membership or consent changed during the longer read.
     if ((await audience(tx, serverId))?.fingerprint !== a.fingerprint) return;
     await saveReview(tx, serverId, period, a.fingerprint, snapshot);
   }).finally(() => building.delete(serverId));

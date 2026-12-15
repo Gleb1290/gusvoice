@@ -138,7 +138,7 @@ window.returnChart=(playAgain)=>{
 homeFilm.oncancel=e=>{e.preventDefault();window.returnChart()};
 function homeComing(step){
  if(homeFilm.open)return;
- cancelAnimationFrame(frame);frame=0;last=0;
+ stopSceneFrames();
  const box=document.createElement('iframe');box.title='Возвращение в бухту';box.style.cssText="display:block;width:100%;height:100%;border:0";
  box.srcdoc=sails.resolveEnd(window.reviewHost.ending);
  box.onload=()=>window.reviewHost.playEnding(box,step,!quiet,['back','sea','glass'].map(k=>sails.resolveEnd('@@'+k+'@@')));
@@ -311,7 +311,11 @@ for(const [x,y] of view?[[142,419],[110,610],[382,145],[963,433],[1124,320],[152
  if(view||x===419)glitter(g,x,y,.6+.26*Math.sin(y+t*2))
 }
 if(celebrating)for(let j=0;j<66;j++){g.save();g.translate((j*321+t*42)%1672,(j*545+t*(46+j%45))%940);g.rotate(t*2+j);g.fillStyle=['#ffd359','#f05435','#7bdfc9'][j%3];g.fillRect(0,0,5,11);g.restore()}g.restore()}
-function draw(now){frame=0;if(document.hidden)return;if(!quiet)anim+=Math.min(.06,(now-(last||now))/1000);last=now;
+function stopSceneFrames(){cancelAnimationFrame(frame);frame=0;last=0}
+function sceneCovered(){
+ return document.hidden||document.getElementById('cinema')?.open||document.getElementById('returnWindow')?.open
+}
+function draw(now){frame=0;if(sceneCovered())return;if(!quiet)anim+=Math.min(.06,(now-(last||now))/1000);last=now;
 if(view===2){water(travel?presented(travel,now,travel.t0):now,anim);if(view===2)voyageBook.paint(anim);}
 else if(view!==4)ambience(anim);
 if(voyage||view===4){
@@ -320,7 +324,7 @@ if(voyage||view===4){
  harbour(leg?presented(leg,now,leg.start):now,anim);
 }
 if(!quiet)redraw()}
-function redraw(){if(!document.getElementById('returnWindow')?.open&&!frame)frame=requestAnimationFrame(draw)}
+function redraw(){if(!frame&&!sceneCovered())frame=requestAnimationFrame(draw)}
 function postcard(){
 const c=document.createElement('canvas');c.width=1672;c.height=1250;const b=c.getContext('2d');b.fillStyle='#091928';b.fillRect(0,0,c.width,c.height);b.drawImage($('inside'),0,0,1672,940);b.textAlign='center';b.fillStyle='#ffcf77';b.font='bold 64px Georgia';b.fillText(edition.marker,836,1032,1560);
 b.fillStyle='#fff2dd';b.font='800 36px Manrope,Arial';b.fillText(edition.postcard,836,1113,1560);
