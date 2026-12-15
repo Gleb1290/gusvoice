@@ -46,6 +46,8 @@ import {
   setFedDmPolicy,
   setInstanceMeta,
   setRegistrationPolicy,
+  setYearReviewEnabled,
+  yearReviewEnabled,
 } from '../instanceSetup.js';
 import { instanceUpdateInfo, writeUpdateRequest } from '../instanceUpdate.js';
 import { closeDmReport, listDmReports } from '../dmReports.js';
@@ -382,10 +384,12 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
   // --- Инстанс: название, иконка, политика регистрации (мастер установки #142 и админ-панель) ---------------
   // и (05.10) кто может начать личную переписку — `dmPolicy` (`dmRules.ts`; нет записи = `shared`).
   app.get('/admin/instance', async (): Promise<AdminInstanceSettings> => {
-    const [meta, policy, smtp, dm] = await Promise.all([instanceMeta(), registrationPolicy(), isSmtpConfigured(), dmPolicy()]);
+    const [meta, policy, smtp, dm, review] = await Promise.all([
+      instanceMeta(), registrationPolicy(), isSmtpConfigured(), dmPolicy(), yearReviewEnabled(),
+    ]);
     // Э1 ЛС между инстансами (Ф6): поле есть, только пока включён `FEDERATION_DM_ENABLED` — иначе выбора в панели нет.
     const fedDm = env.federation.dmEnabled ? { fedDmPolicy: await fedDmPolicy() } : {};
-    return { name: meta.name, iconUrl: meta.iconUrl, registration: policy, smtpConfigured: smtp, dmPolicy: dm, ...fedDm };
+    return { name: meta.name, iconUrl: meta.iconUrl, registration: policy, smtpConfigured: smtp, dmPolicy: dm, yearReviewEnabled: review, ...fedDm };
   });
 
   app.put('/admin/instance', async (req, reply) => {
@@ -395,6 +399,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         registration: z.enum(REGISTRATION_POLICIES).optional(),
         dmPolicy: z.enum(DM_POLICIES).optional(),
         fedDmPolicy: z.enum(FED_DM_POLICIES).optional(),
+        yearReviewEnabled: z.boolean().optional(),
       })
       .parse(req.body ?? {});
     if (body.name !== undefined) {
@@ -405,6 +410,7 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
     if (body.registration) await setRegistrationPolicy(body.registration);
     if (body.dmPolicy) await setDmPolicy(body.dmPolicy);
     if (body.fedDmPolicy && env.federation.dmEnabled) await setFedDmPolicy(body.fedDmPolicy);
+    if (body.yearReviewEnabled !== undefined) await setYearReviewEnabled(body.yearReviewEnabled);
     return reply.send({ ok: true });
   });
 

@@ -20,8 +20,17 @@ interface GameEmojiOptions {
   downloadSticker: typeof downloadSticker;
   clientIp(req: FastifyRequest): string;
   rateHit(key: string, max: number, windowS: number): Promise<number>;
+  sharedClips?: {
+    read(key: string): Promise<Buffer | null>;
+    write(key: string, buffer: Buffer): Promise<unknown>;
+  };
   now?: () => number;
   upstreamTimeoutMs?: number;
+}
+
+function isTgs(buffer: Buffer | null): buffer is Buffer {
+  return !!buffer && buffer.length >= 18 && buffer.length <= STICKER_MAX_BYTES &&
+    buffer[0] === 0x1f && buffer[1] === 0x8b && buffer[2] === 8;
 }
 
 async function withDeadline<T>(work: Promise<T>, timeoutMs: number): Promise<T> {
@@ -89,7 +98,12 @@ export async function gameEmojiRoutes(app: FastifyInstance, options: GameEmojiOp
     }
     if (wait) return reply.code(429).header('Retry-After', String(wait)).send({ error: retryMessage(wait) });
 
-    const asset = await getAsset(`${pack.name}:${index}`, async () => {
+    const key = `game-emoji:tgs:v1:${pack.name}:${index}`;
+    const asset = await getAsset(key, async () => {
+      if (options.sharedClips) {
+        const saved = await withDeadline(options.sharedClips.read(key), RATE_TIMEOUT_MS).catch(() => null);
+        if (isTgs(saved)) return saved;
+      }
       const set = await getPack(pack.name, async () => {
         const found = await withDeadline(options.getStickerSet(pack.name), upstreamTimeoutMs);
         return Array.isArray(found?.stickers) && found.stickers.length === pack.count ? found : null;
@@ -100,8 +114,10 @@ export async function gameEmojiRoutes(app: FastifyInstance, options: GameEmojiOp
       const file = await withDeadline(options.downloadSticker(sticker.file_id), upstreamTimeoutMs);
       if (file?.format !== 'tgs') return null;
       const { buffer } = file;
-      if (buffer.length < 18 || buffer.length > STICKER_MAX_BYTES ||
-          buffer[0] !== 0x1f || buffer[1] !== 0x8b || buffer[2] !== 8) return null;
+      if (!isTgs(buffer)) return null;
+      if (options.sharedClips) {
+        await withDeadline(options.sharedClips.write(key, buffer), RATE_TIMEOUT_MS).catch(() => {});
+      }
       return buffer;
     });
 

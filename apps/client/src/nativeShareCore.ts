@@ -54,6 +54,8 @@ export interface NativeShareSession {
    */
   setAudioStop(fn: (() => Promise<void>) | null, retarget?: ((next?: { sourceId: string }) => Promise<void>) | null): void;
   hasAudio(): boolean;
+  onBrowserShareEnded(state: MediaStreamTrackState | undefined): Promise<void>;
+  clearAudioIfCurrent(stop: () => Promise<void>): void;
   stopAudio(): Promise<void>;
   markSharing(source?: NativeSource | null): void;
   isSharing(): boolean;
@@ -108,6 +110,13 @@ export function createNativeShareSession(deps: NativeShareDeps): NativeShareSess
   return {
     setAudioStop,
     hasAudio: () => audioStop !== null,
+    onBrowserShareEnded: async (state) => {
+      // LiveKit republishAllTracks снимает публикацию, сохраняя исходный трек живым.
+      if (state !== 'live' && !deps.getSharing()) await stopAudio();
+    },
+    clearAudioIfCurrent: (stop) => {
+      if (audioStop === stop) setAudioStop(null);
+    },
     stopAudio,
     markSharing: (src) => {
       source = src ?? null;
@@ -119,6 +128,7 @@ export function createNativeShareSession(deps: NativeShareDeps): NativeShareSess
     switchTo: async (next, switchVideo, audio) => {
       if (!deps.getSharing()) throw new Error('показ не идёт');
       const outcome = await switchVideo(next); // отказ — наружу; source/звук не тронуты
+      if (!deps.getSharing()) throw new Error('показ завершён');
       if (outcome === 'same') {
         source = next;
         return { outcome, audio: 'none' };

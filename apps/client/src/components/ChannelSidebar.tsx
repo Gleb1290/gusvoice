@@ -1,6 +1,8 @@
 import type { Channel } from '@gusvoice/shared';
 import { has, Permission, permsFromString } from '@gusvoice/shared';
-import { Fragment, useRef, useState } from 'react';
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { useFocusTrap } from '../focusTrap';
 import { api } from '../api';
 import { toggleCategoryCollapse, useCollapsedCategories, useMutedChannels } from '../channelPrefs';
 import { channelForceMuted, isFeedOnScreen } from '../channelRules';
@@ -20,6 +22,7 @@ import { ChannelGlyph, Icon } from './Icon';
 import { ChannelTimer } from './ChannelTimer';
 import { ChannelSettingsModal } from './ChannelSettingsModal';
 import { CoinChip } from './CoinChip';
+import { YearReviewEntry } from './YearReviewEntry';
 import { CreateChannelModal } from './CreateChannelModal';
 import { SearchModal } from './SearchModal';
 import { InviteCodeModal } from './ServerActionModals';
@@ -39,7 +42,30 @@ import { computeReorder, dropHintForRow, rowClickOpensCard } from '../channelSid
 import { economyVisible } from '../economyVisible';
 import { botAcceptsSocial, botsAfterHumans, isVoiceGuest, showDeafened, showMicOff } from '../voiceRules';
 
-export function ChannelSidebar() {
+function ServerActions({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null);
+  const phone = usePhoneLayout();
+  useFocusTrap(panel, !phone);
+  if (phone) return <BottomSheet title={title} onClose={onClose}>{children}</BottomSheet>;
+  return createPortal(
+    <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div ref={panel} className="modal server-actions" role="dialog" aria-modal="true" aria-label={title}
+        onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
+        <div className="server-actions-title">
+          <strong>{title}</strong>
+          <button type="button" className="head-icon" aria-label="Закрыть" onClick={onClose}><Icon name="close" size={18} /></button>
+        </div>
+        {children}
+      </div>
+    </div>, document.body,
+  );
+}
+
+export function ChannelSidebar({ onCompactChange, roster, intro }: {
+  intro?: ReactNode;
+  onCompactChange?: (compact: boolean) => void;
+  roster?: ReactNode;
+} = {}) {
   const bootstrap = useStore((s) => s.bootstrap);
   const switching = useStore((s) => s.switching);
   // Корону берём ОДИН раз на компонент: хук нельзя звать внутри списка участников.
@@ -115,7 +141,31 @@ export function ChannelSidebar() {
   const showSearch = useStore((s) => s.searchOpen);
   const setShowSearch = useStore((s) => s.setSearchOpen);
   const [showInvite, setShowInvite] = useState(false);
-  const [showMore, setShowMore] = useState(false); // mobile "⋯ More" bottom-sheet (design-step8 A3)
+  const [showMore, setShowMore] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const drawer = useRef<HTMLDivElement>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  useFocusTrap(drawer, !!roster && drawerOpen);
+  const hasDrawer = !!roster;
+  useLayoutEffect(() => setDrawerOpen(false), [hasDrawer, bootstrap?.server.id]);
+  // The sidebar and the grid have widths independent of the roster. Observing
+  // the chat instead would oscillate as the fourth column opens and closes.
+  useLayoutEffect(() => {
+    const sidebar = root.current;
+    const app = sidebar?.closest<HTMLElement>('.app');
+    if (!sidebar || !app || !onCompactChange || phoneLayout || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const css = getComputedStyle(app);
+      const width = app.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+      // 72 rail, 220 roster and 420 for the composer with its actions.
+      onCompactChange(width - sidebar.offsetWidth < 72 + 220 + 420);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(app);
+    observer.observe(sidebar);
+    return () => observer.disconnect();
+  }, [phoneLayout, bootstrap?.server.id, onCompactChange]);
   const [editingChannel, setEditingChannel] = useState<Channel | null>(null);
   // 🔴 Жест «тип» в САЙДБАРЕ (решение 03.09): зажатый Alt обводит ники рамкой, Alt+ЛКМ по нику
   // отправляет. Сцена остаётся как была — там кнопка на плитке. Состояние Alt и отправка общие
@@ -557,7 +607,7 @@ export function ChannelSidebar() {
   };
 
   return (
-    <div className="channels">
+    <div className="channels" ref={root}>
       <div className="server-head">
         {/* Телефон (#218): «Назад» к списку серверов — как стрелка в шапке беседы; системная «назад» делает то же (`androidBack.stepBack`). */}
         {phoneLayout && (
@@ -565,73 +615,43 @@ export function ChannelSidebar() {
             <Icon name="chevron-left" size={24} />
           </button>
         )}
-        <strong>{bootstrap.server.name}</strong>
-        <CoinChip serverId={bootstrap.server.id} />
-        {/* Mobile (design-step8 A): a single primary + (create) and a ⋯ that opens the "More" sheet with
-            the rare actions — no cramped 6-icon row. Desktop keeps the full compact row below. */}
-        {isMobile() || phoneLayout ? (
-          <div className="head-actions mobile">
-            {/* «+» — только тем, у кого есть право MANAGE_CHANNELS (`canManage`); размер — как у «⋯» рядом (#218: было 54 px и мёдом). */}
-            {canManage && (
-              <button className="head-icon" title="Новый канал" aria-label="Новый канал" onClick={() => setShowCreate(true)}>
-                <Icon name="plus" size={22} />
-              </button>
-            )}
-            <button className="head-icon" title="Ещё" onClick={() => setShowMore(true)}>
-              <Icon name="more" size={22} />
-            </button>
-          </div>
-        ) : (
-          <div className="head-actions">
-          <button className="head-icon" title="Поиск" onClick={() => setShowSearch(true)}>
-            <Icon name="search" size={18} />
-          </button>
-          {/* Кнопки шпаргалки в шапке сервера больше нет (20.10, решение владельца: «мусор в меню»). Дверь к ней — кнопка
-              «Все сочетания клавиш» в настройках (группа «Горячие клавиши»), клавиши `?` и Ctrl+/ (как в Discord). */}
-          {canInvite && (
-            <button className="head-icon" title="Пригласить" onClick={() => setShowInvite(true)}>
-              <Icon name="user-plus" size={18} />
+        <strong title={bootstrap.server.name}>{bootstrap.server.name}</strong>
+        <div className="server-shortcuts">
+          <CoinChip serverId={bootstrap.server.id} />
+          {isMobile() || phoneLayout ? (
+            <div className="mobile-create">
+              {canManage && (
+                <button className="head-icon" title="Новый канал" aria-label="Новый канал" onClick={() => setShowCreate(true)}>
+                  <Icon name="plus" size={22} />
+                </button>
+              )}
+            </div>
+          ) : (
+            <button type="button" className="head-icon" title="Поиск сообщений" aria-label="Поиск сообщений" onClick={() => setShowSearch(true)}>
+              <Icon name="search" size={18} />
             </button>
           )}
-          {canManage && (
-            <button
-              className={`head-icon ${dragUnlocked ? 'armed' : ''}`}
-              title={
-                dragUnlocked
-                  ? 'Перемещение каналов разблокировано — нажмите, чтобы заблокировать'
-                  : 'Разблокировать перемещение каналов'
-              }
-              onClick={() => setDragUnlocked((v) => !v)}
-            >
-              <Icon name={dragUnlocked ? 'lock-open' : 'lock'} size={18} />
-            </button>
-          )}
-          {canManage && (
-            <button className="head-icon" title="Новый канал" onClick={() => setShowCreate(true)}>
-              <Icon name="plus" size={18} />
-            </button>
-          )}
-          {canPeople && (
-            <button className="head-icon" title="Роли и участники" onClick={() => openServerSettings(peopleTab)}>
+          {roster && (
+            <button type="button" className="head-icon" title="Участники" aria-label="Участники" aria-haspopup="dialog" onClick={() => setDrawerOpen(true)}>
               <Icon name="users" size={18} />
             </button>
           )}
-          <button
-            className={`head-icon ${serverPushMuted ? 'armed' : ''}`}
-            title={serverPushMuted ? 'Пуши сервера отключены — включить' : 'Отключить пуши этого сервера'}
-            onClick={toggleServerPush}
-          >
-            <Icon name={serverPushMuted ? 'bell-off' : 'bell'} size={18} />
-          </button>
-          {canServerSettings && (
-            <button className="head-icon" title="Настройки сервера" onClick={() => openServerSettings()}>
-              <Icon name="settings" size={18} />
+          {canManage && dragUnlocked && (
+            <button type="button" className="head-icon armed" title="Заблокировать перемещение каналов" onClick={() => setDragUnlocked(false)}>
+              <Icon name="lock-open" size={18} />
             </button>
           )}
-          </div>
-        )}
+          <button type="button" className="head-icon" aria-label={`Действия сервера ${bootstrap.server.name}`} title="Действия сервера"
+            aria-haspopup="dialog" aria-expanded={showMore} onClick={() => setShowMore(true)}>
+            <Icon name="more" size={22} />
+          </button>
+        </div>
       </div>
       <div className="channel-list">
+        {!switching && user && !user.bot && !user.homeInstance && bootstrap.member.userId === user.id && (
+          <YearReviewEntry key={JSON.stringify([serverId, user.id])} serverId={serverId} />
+        )}
+        {intro}
         <div className="cat-zone" data-catzone="">
           {renderList(null)}
         </div>
@@ -701,9 +721,30 @@ export function ChannelSidebar() {
       )}
       {showSearch && <SearchModal serverId={bootstrap.server.id} onClose={() => setShowSearch(false)} />}
       {showInvite && <InviteCodeModal serverId={bootstrap.server.id} onClose={() => setShowInvite(false)} />}
+      {roster && drawerOpen && createPortal(
+        <div className="roster-scrim" onMouseDown={(e) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>
+          <div className="roster-drawer" ref={drawer} role="dialog" aria-modal="true" aria-label="Участники"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) {
+                e.stopPropagation();
+                setDrawerOpen(false);
+              }
+            }}>
+            <div className="server-actions-title">
+              <strong>Участники</strong>
+              <button type="button" className="head-icon" aria-label="Закрыть" onClick={() => setDrawerOpen(false)}>
+                <Icon name="close" size={18} />
+              </button>
+            </div>
+            {roster}
+          </div>
+        </div>,
+        document.body,
+      )}
       {showMore && (
-        <BottomSheet title={bootstrap.server.name} onClose={() => setShowMore(false)}>
-          <SheetRow icon="search" label="Поиск сообщений" onClick={() => { setShowMore(false); setShowSearch(true); }} />
+        <ServerActions title={bootstrap.server.name} onClose={() => setShowMore(false)}>
+          {(isMobile() || phoneLayout) && <SheetRow icon="search" label="Поиск сообщений" onClick={() => { setShowMore(false); setShowSearch(true); }} />}
+          {canManage && <SheetRow icon="plus" label="Новый канал" onClick={() => { setShowMore(false); setShowCreate(true); }} />}
           <SheetRow
             icon={serverPushMuted ? 'bell-off' : 'bell'}
             label={serverPushMuted ? 'Включить пуши сервера' : 'Отключить пуши сервера'}
@@ -725,7 +766,7 @@ export function ChannelSidebar() {
           {canServerSettings && (
             <SheetRow icon="settings" label="Настройки сервера" onClick={() => { setShowMore(false); openServerSettings(); }} />
           )}
-        </BottomSheet>
+        </ServerActions>
       )}
       {userMenu}
       {previewTip}

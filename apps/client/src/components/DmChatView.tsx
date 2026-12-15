@@ -933,6 +933,7 @@ export function DmChatView({ dm }: { dm: DmChannel }) {
 
   return (
     <MessagePane
+      key={user?.id}
       focusComposerOnOpen
       nameOf={nameOf}
       quoteNames
@@ -1491,24 +1492,26 @@ export function DmChatView({ dm }: { dm: DmChannel }) {
       voiceOnce={voiceOnceOn}
       mediaOnce={mediaOnceOn}
       roundOk={roundOn && !filesHint}
-      onSendVoice={filesHint ? undefined : async (take, opts, onProgress) => {
-        // ЛС голосовые умеют: это не серверная настройка, в отличие от стикеров и ников (#20).
-        const att = await api.convUpload(dm.id, take.file, { onProgress });
-        // Кружок (`circles1`, G68): квадратное видео с пометкой `round`; огибающей у него нет.
-        const ref = take.round
-          ? {
-              ...toOutboxRef({ ...att, width: take.round.side, height: take.round.side, durationMs: take.durationMs }),
-              waveform: null,
-              round: true as const,
-            }
-          : toOutboxRef({ ...att, waveform: take.waveform, durationMs: take.durationMs });
+      onSendVoice={filesHint ? undefined : async (take, opts, onProgress, attempt) => {
+        let attachment = attempt?.attachment;
+        if (!attachment) {
+          const att = await api.convUpload(dm.id, take.file, { signal: attempt?.signal, onProgress });
+          if (!att.id) throw new Error('Сервер не подтвердил загрузку записи');
+          attachment = take.round
+            ? { ...att, url: '', width: take.round.side, height: take.round.side, durationMs: take.durationMs, waveform: null, round: true }
+            : { ...att, url: '', waveform: take.waveform, durationMs: take.durationMs };
+        }
+        const ref = { ...toOutboxRef(attachment), ...(attachment.round ? { round: true as const } : {}) };
+        await attempt?.beforePost(attachment);
+        attempt?.signal.throwIfAborted();
+        if (attempt && !attempt.currentAccount()) throw new Error('Аккаунт записи сменился');
         const msg = await api.convSend(dm.id, {
-          clientId: newClientId(),
+          clientId: attempt?.key ?? newClientId(),
           content: '',
-          // «Один раз» (`voice3`) — пометка у ссылки на вложение; сервер оставит её только в личке 1:1.
-          attachments: [voiceOnceOn && opts?.once ? { ...ref, once: true } : ref],
+          attachments: [opts?.once ? { ...ref, once: true } : ref],
         });
-        useStore.getState().convAfterSend(dm.id, msg);
+        if (!msg?.id) throw new Error('Сервер не подтвердил отправку записи');
+        if (!attempt || attempt.currentAccount()) useStore.getState().convAfterSend(dm.id, msg);
       }}
       onEdit={async (m, content) => {
         if (viaOn) throw new Error(FED_VIA_TEXT_ONLY);

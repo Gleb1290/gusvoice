@@ -19,8 +19,8 @@ const REVOKE_DEADLINE_MS = 2500;
 type ListeningAccount = { client: Api; accountId: string };
 type Change = ListeningAccount & { botId: string; allowed?: boolean };
 type ChoiceWrite = 'granting' | 'refusing' | 'revoking' | 'revoke-unconfirmed';
-type ListeningSnapshot = { bots: BotListener[] | null; failed: boolean; unsupported: boolean };
-const loading: ListeningSnapshot = { bots: null, failed: false, unsupported: false };
+type ListeningSnapshot = { bots: BotListener[] | null; failed: boolean; showError: boolean; unsupported: boolean };
+const loading: ListeningSnapshot = { bots: null, failed: false, showError: false, unsupported: false };
 
 function useListeningChoices(client: Api | null, accountId: string, channelId?: string, room?: Room) {
   const [snapshot, setSnapshot] = useState(loading);
@@ -34,33 +34,53 @@ function useListeningChoices(client: Api | null, accountId: string, channelId?: 
     let refreshQueued = false;
     let revision = 0;
     let unsupported = false;
+    let failures = 0;
+    let timer: number | undefined;
     async function load() {
-      if (!client || unsupported) return;
+      if (!client || unsupported || (room && room.state !== 'connected')) return;
       if (inFlight) {
         refreshQueued = true;
         return;
       }
       inFlight = true;
+      window.clearTimeout(timer);
       const requestedRevision = revision;
       try {
         const bots = readBotListeners(await (channelId ? client.channelBotListeners(channelId) : client.myBotListening()));
-        if (active && requestedRevision === revision) setSnapshot({ bots, failed: false, unsupported: false });
+        if (active && requestedRevision === revision) {
+          failures = 0;
+          setSnapshot({ ...loading, bots });
+        }
       } catch (error) {
         if (active && requestedRevision === revision) {
           const status = (error as { status?: number }).status;
           unsupported = (!room && status === 404) || status === 501;
-          setSnapshot((prev) => ({ bots: prev.bots, failed: !unsupported, unsupported }));
+          failures++;
+          if (room && !unsupported && failures === 1) {
+            const reason = status ? `HTTP ${status}` : (error as { timeout?: boolean }).timeout ? 'timeout' :
+              error instanceof TypeError ? 'network' : 'response';
+            console.warn('[bot-listeners] Не удалось обновить список в голосовом канале:', reason);
+          }
+          const showError = !unsupported && (!room || failures >= 3);
+          setSnapshot((prev) => ({ bots: prev.bots, failed: !unsupported, showError, unsupported }));
         }
       } finally {
         inFlight = false;
-        if (active && refreshQueued) {
+        if (active && refreshQueued && !failures) {
           refreshQueued = false;
           void load();
+        } else if (active && room && !unsupported) {
+          refreshQueued = false;
+          const delay = failures ? Math.min(60_000, 3000 * 2 ** Math.min(failures - 1, 5)) : 12_000;
+          timer = window.setTimeout(refresh, delay);
         }
       }
     }
 
     const refresh = () => void load();
+    const backgroundRefresh = () => {
+      if (!room || !failures) refresh();
+    };
     const onChange = (event: Event) => {
       const { client: origin, accountId: subject, botId, allowed } = (event as CustomEvent<Change>).detail;
       if (origin !== client || subject !== accountId) return;
@@ -75,19 +95,18 @@ function useListeningChoices(client: Api | null, accountId: string, channelId?: 
     };
     retry.current = refresh;
     changes.addEventListener('change', onChange);
-    window.addEventListener('focus', refresh);
-    const timer = room ? window.setInterval(refresh, 12_000) : undefined;
-    room?.on(RoomEvent.ParticipantConnected, refresh)
-      .on(RoomEvent.ParticipantDisconnected, refresh)
+    window.addEventListener('focus', backgroundRefresh);
+    room?.on(RoomEvent.ParticipantConnected, backgroundRefresh)
+      .on(RoomEvent.ParticipantDisconnected, backgroundRefresh)
       .on(RoomEvent.Reconnected, refresh);
     refresh();
     return () => {
       active = false;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       changes.removeEventListener('change', onChange);
-      window.removeEventListener('focus', refresh);
-      room?.off(RoomEvent.ParticipantConnected, refresh)
-        .off(RoomEvent.ParticipantDisconnected, refresh)
+      window.removeEventListener('focus', backgroundRefresh);
+      room?.off(RoomEvent.ParticipantConnected, backgroundRefresh)
+        .off(RoomEvent.ParticipantDisconnected, backgroundRefresh)
         .off(RoomEvent.Reconnected, refresh);
     };
   }, [client, accountId, channelId, room]);
@@ -309,7 +328,7 @@ export function VoiceBotListening({ client, accountId, channelId, room, particip
   proof: string;
   voiceToken?: string;
 }) {
-  const { bots, failed, retry } = useListeningChoices(participantSid ? client : null, accountId, channelId, room);
+  const { bots, failed, showError, retry } = useListeningChoices(participantSid ? client : null, accountId, channelId, room);
   const choiceWrites = useChoiceWrites({ client, accountId });
   const revokePending = [...choiceWrites.values()].some((write) => write === 'revoking' || write === 'revoke-unconfirmed');
   // Доказательство входа краткоживущее. Подтверждаем поддержку UI сразу после получения
@@ -380,12 +399,12 @@ export function VoiceBotListening({ client, accountId, channelId, room, particip
     };
   }, [bots, channelId, choiceWrites, confirmedHere, failed, participantSid, voiceToken]);
 
-  const requests = bots?.filter((bot) => bot.allowed === null) ?? [];
+  const requests = failed ? [] : bots?.filter((bot) => bot.allowed === null) ?? [];
   const needsReconnect = canConfirm && confirmationError && bots?.some((bot) => bot.allowed === true);
-  if (!participantSid || (!requests.length && !failed && !needsReconnect)) return null;
+  if (!participantSid || (!requests.length && !showError && !needsReconnect)) return null;
   return createPortal(
     <section className="voice-bot-listening" aria-label="Доступ ботов к микрофону">
-      {failed && <p role="status">Список ботов не обновился. <button type="button" onClick={retry}>Повторить</button></p>}
+      {showError && <p role="status">Не удалось проверить доступ ботов к микрофону. <button type="button" onClick={retry}>Повторить</button></p>}
       {needsReconnect && (
         <p role="status">Сервер не подтвердил доступ ботов для этого подключения.{' '}
           <button type="button" onClick={() => void useStore.getState().refreshVoiceToken()}>Обновить голосовое подключение</button>

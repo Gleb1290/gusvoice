@@ -11,11 +11,12 @@ import { Avatar } from './Avatar';
 import { BottomSheet } from './BottomSheet';
 import { Icon } from './Icon';
 import { GameRules } from './GameRules';
+import './duelSetupDeck.css';
 
 /**
  * Гусиная дуэль (ГусКoины 2, этап 3) — лёгкие части, которые живут вне сцены: форма вызова в «Активностях», карточка
  * входящего вызова, полоса партии в голосовом канале (`DuelCard`) и тост-полка игр. Сцена с кубиками и судьёй —
- * `DuelScene.tsx` (lazy, только она тянет арт). Подключаются через `Activities.tsx` (там же хост).
+ * `DuelScene.tsx` (lazy). Подключаются через `Activities.tsx` (там же хост).
  */
 
 /**
@@ -87,13 +88,7 @@ export function PotLine({ amount, feePercent, iconUrl }: { amount: number; feePe
   );
 }
 
-/**
- * Форма вызова: соперник (сидящие в канале без меня и ботов), игра (Кубики / Камень-ножницы-бумага / Жадный гусь —
- * строка правил под каждой; игры с выбором — только если сервер объявил `duel2` в `/auth/me features`), ставка, «Вызвать».
- * Соперника нет — «Тренировка с капитаном» (`onPractice`): те же игры с ботом без ставки, ставка скрыта; соперники
- * есть — тренировка ссылкой под «Вызвать». Тренировка живёт на клиенте (`duelPractice.ts`), сервер о ней не знает,
- * поэтому все три игры доступны и у старого сервера.
- */
+/** Форма выбора соперника, игры и ставки или локальной тренировки с капитаном. */
 export function DuelNewCard({
   serverId,
   targetId: initialTarget,
@@ -137,8 +132,8 @@ export function DuelNewCard({
   const seriesOn = useStore((s) => !!s.serverFeatures?.includes('duel-series1'));
   const [series, setSeries] = useState(false);
   const [gamePick, setGame] = useState<DuelGame>(initialGame ?? 'dice');
-  const [practiceMode, setPracticeMode] = useState(initialPractice ?? (rivals.length === 0 && !!onPractice));
-  // Не с кем — форма становится тренировкой: игры локальные, им сервер не нужен.
+  // При входе без соперников предлагаем локальную тренировку, если режим не задан.
+  const [practiceMode, setPracticeMode] = useState(() => initialPractice ?? (rivals.length === 0 && !!onPractice));
   const solo = practiceMode && !!onPractice;
   const game: DuelGame = solo || (gamePick === 'twentyone' ? twentyOneOn : choiceOn) ? gamePick : 'dice';
 
@@ -170,153 +165,176 @@ export function DuelNewCard({
   }
 
   const body = (
-    <div className="duel-new">
-      {onPractice && (
-        <div className="duel-mode" role="group" aria-label="Режим игры">
-          <button type="button" className={`ew-btn${!solo ? ' ew-btn-main' : ''}`} aria-pressed={!solo} disabled={busy} onClick={() => setPracticeMode(false)}>С людьми</button>
-          <button type="button" className={`ew-btn${solo ? ' ew-btn-main' : ''}`} aria-pressed={solo} disabled={busy} onClick={() => setPracticeMode(true)}>Тренировка</button>
-        </div>
-      )}
-      {!solo && <>
-      <h3 className="wh-h">Соперник</h3>
-      {rivals.length === 0 ? (
-        <p className="wh-empty">
-          В канале больше никого — позови гуся в голос, и будет с кем сразиться.
-          {solo && ' А пока можно потренироваться с капитаном.'}
-        </p>
-      ) : (
-        <div className="duel-rivals" role="radiogroup" aria-label="Соперник">
-          {rivals.map((r) => (
-            <button
-              key={r.userId}
-              type="button"
-              role="radio"
-              aria-checked={chosen === r.userId}
-              className={`duel-rival${chosen === r.userId ? ' sel' : ''}`}
-              disabled={busy}
-              onClick={() => setTarget(r.userId)}
-            >
-              <Avatar url={r.avatarUrl} name={r.displayName} size={36} />
-              <span className="duel-rival-name">{r.displayName}</span>
+    <div className="duel-new duel-setup-deck">
+      <div className="duel-deck-scroll">
+        {onPractice && (
+          <div className="duel-mode" role="group" aria-label="Режим игры">
+            <button type="button" className="ew-btn" aria-pressed={!solo} disabled={busy} onClick={() => setPracticeMode(false)}>
+              <Icon name="users" size={16} /> С людьми
             </button>
-          ))}
-        </div>
-      )}
-      </>}
-
-      <h3 className="wh-h">Игра</h3>
-      <div className="duel-games" role="radiogroup" aria-label="Игра">
-        {DUEL_GAMES.map((g) => {
-          const off = !solo && (g === 'twentyone' ? !twentyOneOn : g !== 'dice' && !choiceOn);
-          return (
-            <button
-              key={g}
-              type="button"
-              role="radio"
-              aria-checked={game === g}
-              disabled={off || busy}
-              className={`duel-game${game === g ? ' sel' : ''}`}
-              onClick={() => setGame(g)}
-            >
-              <span className="duel-game-title">{DUEL_GAME_INFO[g].title}</span>
-              <span className="duel-game-rule">{DUEL_GAME_INFO[g].rule}</span>
+            <button type="button" className="ew-btn" aria-pressed={solo} disabled={busy} onClick={() => setPracticeMode(true)}>
+              <Icon name="flag" size={16} /> Тренировка
             </button>
-          );
-        })}
-      </div>
-      {/* Подсказка к игре — в одной ячейке с местом под две строки (владелец 29.10: окно не прыгает): у кубиков она пустая,
-          у КНБ и гуся — правило хода, у старого сервера — «появятся, когда обновят». */}
-      <p className="wh-hint duel-game-hint">
-        {game === 'twentyone'
-          ? 'На решение — 20 секунд. Не успел — «Стоп» на набранном. Сравним очки, когда оба закончат.'
-          : !choiceOn && !solo
-          ? 'Камень-ножницы-бумага и «21» появятся, когда обновят сервер.'
-          : game === 'rps'
-            ? `На ход — ${DUEL_MOVE_MS / 1000} секунд. Не выбрал вовремя — поражение${solo ? '.' : '; промолчали оба — ставки вернутся.'}`
-            : game === 'greedy'
-              ? `На ход — ${DUEL_MOVE_MS / 1000} секунд. Не успел — за тебя сходит ${solo ? 'судья' : 'капитан'}; ${GREEDY_MAX_TIMEOUTS} пропуска подряд — поражение.`
-              : `На бросок — ${DUEL_ROLL_TURN_MS / 1000} секунд. Не успел — за тебя бросит судья.`}
-      </p>
-      <GameRules game={game} />
-
-      {solo ? (
-        <>
-          <h3 className="wh-h">Ставка</h3>
-          <p className="wh-hint duel-practice-stake">Без ставки — тренировка: монеты не двигаются, в таблицу игр не идёт.</p>
-        </>
-      ) : (
-        <>
-          <h3 className="wh-h">Ставка</h3>
-          <div className="wh-amount">
-            {presets.map((v) => (
-              <button key={v} type="button" className={`wh-chip${amount === v ? ' sel' : ''}`} disabled={busy} onClick={() => setAmountRaw(String(v))}>
-                {v}
-              </button>
-            ))}
-            <input
-              className="wh-amount-input"
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={cap || undefined}
-              placeholder="Своя"
-              aria-label="Сумма ставки"
-              value={amountRaw}
-              disabled={busy}
-              onChange={(e) => setAmountRaw(e.target.value)}
-            />
           </div>
-          <p className="wh-hint">
-            Ставки равные: соперник ставит столько же. Максимум {betMax}
-            {lossLeft !== null && ` · сегодня можно проиграть ещё ${lossLeft}`} · в кошельке {balance}
-          </p>
-          {/* Банк — строка с местом всегда: пустая сумма не сдвигает кнопку вниз. */}
-          <div className="duel-pot-slot">{amount > 0 && <PotLine amount={amount} feePercent={feePercent} iconUrl={iconUrl} />}</div>
-          {seriesOn && (
-            <label className="duel-series-option">
-              <input type="checkbox" checked={series} disabled={busy} onChange={(e) => setSeries(e.target.checked)} />
-              <span><b>Играть серией</b><span className="wh-hint">Ставка {amount} с каждого в каждом раунде. Следующий — автоматически, пока оба продолжают. Счёт — для этой пары и игры.</span></span>
-            </label>
-          )}
-        </>
-      )}
-      {busyChannel && channelId && (
-        <p className="wh-err">
-          В канале уже идёт дуэль.{' '}
-          <button type="button" className="duel-link" onClick={() => onOpenScene(channelId)}>
-            Смотреть
-          </button>
-        </p>
-      )}
-      {err && (
-        <p className="wh-err" role="alert">
-          {err}
-        </p>
-      )}
-      {/* Кнопка — внизу окна при любой игре и любой длине правил (`margin-top: auto`, владелец 29.10). */}
-      <div className="game-actions">
-        {solo ? (
-          <button type="button" className="ew-btn ew-btn-main wh-place game-actions-main" onClick={() => onPractice?.(game)}>
-            Тренировка с капитаном
-          </button>
-        ) : (
-          <>
-            {onPractice && (
-              <button type="button" className="ew-btn game-actions-back" title="Тренировка с капитаном — без ставки" disabled={busy} onClick={() => onPractice(game)}>
-                Тренировка
-              </button>
-            )}
-            <button
-              type="button"
-              className="ew-btn ew-btn-main wh-place game-actions-main"
-              disabled={busy || busyChannel || !chosen || amount < 1}
-              onClick={() => void challenge()}
-            >
-              {chosen ? seriesOn && series ? `Пригласить в серию · ${amount || '…'} за раунд` : `Вызвать на ${amount || '…'}` : 'Выбери соперника'}
-            </button>
-          </>
         )}
+        <div className="duel-deck-options">
+          <section className="duel-deck-crew" aria-labelledby="duel-crew-title">
+            {solo ? (
+              <div className="duel-deck-captain">
+                <h3 id="duel-crew-title">Капитан</h3>
+                <p>Пробная партия. Результат не попадёт в таблицу игр.</p>
+              </div>
+            ) : (
+              <>
+                <h3 id="duel-crew-title" className="wh-h">Соперник</h3>
+                {rivals.length === 0 ? (
+                  <p className="wh-empty">Позови кого-нибудь в голосовой канал, чтобы начать дуэль.</p>
+                ) : (
+                  <div className="duel-rivals" role="radiogroup" aria-labelledby="duel-crew-title">
+                    {rivals.map((r) => (
+                      <button
+                        key={r.userId}
+                        type="button"
+                        role="radio"
+                        aria-checked={chosen === r.userId}
+                        className={`duel-rival${chosen === r.userId ? ' sel' : ''}`}
+                        disabled={busy}
+                        onClick={() => setTarget(r.userId)}
+                      >
+                        <Avatar url={r.avatarUrl} name={r.displayName} size={28} />
+                        <span className="duel-rival-name">{r.displayName}</span>
+                        {chosen === r.userId && <Icon name="check" size={16} />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+
+          <section className="duel-deck-games" aria-labelledby="duel-games-title">
+            <h3 id="duel-games-title" className="wh-h">Игра</h3>
+            <div className="duel-games" role="radiogroup" aria-labelledby="duel-games-title">
+              {DUEL_GAMES.map((g) => {
+                const off = !solo && (g === 'twentyone' ? !twentyOneOn : g !== 'dice' && !choiceOn);
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    role="radio"
+                    aria-checked={game === g}
+                    disabled={off || busy}
+                    className={`duel-game${game === g ? ' sel' : ''}`}
+                    onClick={() => setGame(g)}
+                  >
+                    <span className={`duel-deck-game-mark duel-deck-game-mark--${g}`} aria-hidden="true">
+                      {g === 'twentyone' ? '21' : g !== 'dice' && <Icon name="gamepad" size={19} />}
+                    </span>
+                    <span className="duel-game-title">{DUEL_GAME_INFO[g].title}</span>
+                    {off && <Icon name="lock" size={14} />}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="duel-deck-rule">
+              <p className="duel-game-rule">{DUEL_GAME_INFO[game].rule}</p>
+              <p className="wh-hint duel-game-hint">
+                {game === 'twentyone'
+                  ? 'На решение — 20 секунд. Не успел — «Стоп» на набранном. Сравним очки, когда оба закончат.'
+                  : game === 'rps'
+                    ? `На ход — ${DUEL_MOVE_MS / 1000} секунд. Не выбрал вовремя — поражение${solo ? '.' : '; промолчали оба — ставки вернутся.'}`
+                    : game === 'greedy'
+                      ? `На ход — ${DUEL_MOVE_MS / 1000} секунд. Не успел — за тебя сходит ${solo ? 'судья' : 'капитан'}; ${GREEDY_MAX_TIMEOUTS} пропуска подряд — поражение.`
+                      : `На бросок — ${DUEL_ROLL_TURN_MS / 1000} секунд. Не успел — за тебя бросит судья.`}
+              </p>
+              {!solo && (!choiceOn || !twentyOneOn) && <p className="wh-hint">Закрытые игры станут доступны после обновления сервера.</p>}
+              <GameRules game={game} />
+            </div>
+          </section>
+          {!solo && (
+            <div className="duel-deck-match">
+              {seriesOn && (
+                <label className="duel-series-option">
+                  <input type="checkbox" checked={series} disabled={busy} onChange={(e) => setSeries(e.target.checked)} />
+                  <span>
+                    <b>Играть серией</b>
+                    <span className="wh-hint">Та же ставка в каждом раунде. Следующий раунд начнётся автоматически, пока оба продолжают. Счёт сохраняется для этой пары и игры.</span>
+                  </span>
+                </label>
+              )}
+              <p className="wh-hint">
+                Лимит сервера {betMax} · в кошельке {balance}
+                {lossLeft !== null && ` · остаток дневного лимита проигрыша ${lossLeft}`}
+              </p>
+            </div>
+          )}
+        </div>
       </div>
+
+      <footer className="duel-deck-footer" aria-label="Ставка и начало игры">
+        {solo ? (
+          <p className="duel-deck-stake-title">Без ставки</p>
+        ) : (
+          <div className="duel-deck-wager">
+            <div className="duel-deck-stake-title">
+              <span>{seriesOn && series ? 'С каждого за раунд' : 'Ставка с каждого'}</span>
+              <strong>{amount}<img src={iconUrl || coinDefaultIcon} alt="" className="wh-coin" /></strong>
+            </div>
+            <div className="wh-amount" role="group" aria-label="Размер ставки">
+              {presets.map((v) => (
+                <button key={v} type="button" className={`wh-chip${amount === v ? ' sel' : ''}`} aria-pressed={amount === v} disabled={busy} onClick={() => setAmountRaw(String(v))}>
+                  {v}
+                </button>
+              ))}
+              <input
+                className="wh-amount-input"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={cap || undefined}
+                placeholder="Своя"
+                aria-label="Сумма ставки"
+                value={amountRaw}
+                disabled={busy}
+                onChange={(e) => setAmountRaw(e.target.value)}
+              />
+            </div>
+            {amount > 0 && <PotLine amount={amount} feePercent={feePercent} iconUrl={iconUrl} />}
+          </div>
+        )}
+        <div className="duel-deck-command">
+          {err && !solo && <p className="wh-err" role="alert">{err}</p>}
+          <div className="game-actions">
+            {solo ? (
+              <button type="button" className="ew-btn ew-btn-main wh-place game-actions-main" onClick={() => onPractice?.(game)}>
+                Тренировка с капитаном
+              </button>
+            ) : (
+              <>
+                {onPractice && (
+                  <button type="button" className="ew-btn game-actions-back" title="Тренировка с капитаном — без ставки" disabled={busy} onClick={() => onPractice(game)}>
+                    Тренировка
+                  </button>
+                )}
+                {busyChannel && channelId ? (
+                  <button type="button" className="ew-btn ew-btn-main wh-place game-actions-main" onClick={() => onOpenScene(channelId)}>
+                    Смотреть дуэль
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="ew-btn ew-btn-main wh-place game-actions-main"
+                    disabled={busy || busyChannel || !chosen || amount < 1}
+                    onClick={() => void challenge()}
+                  >
+                    {busy ? 'Отправляем…' : !chosen ? 'Выбери соперника' : amount < 1 ? 'Нужна ставка' : seriesOn && series ? 'Пригласить в серию' : 'Отправить вызов'}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </footer>
     </div>
   );
 
@@ -329,19 +347,17 @@ export function DuelNewCard({
   }
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <section className="modal eco-welcome act-card game-frame duel-new-card" role="dialog" aria-modal="true" aria-labelledby="duel-new-title" onClick={(e) => e.stopPropagation()}>
+      <section className="modal eco-welcome act-card game-frame duel-new-card duel-setup-deck" role="dialog" aria-modal="true" aria-labelledby="duel-new-title" onClick={(e) => e.stopPropagation()}>
         <div className="ew-head">
           <button type="button" className="wh-back" onClick={onBack}>
             <Icon name="chevron-left" size={16} />
             Активности
           </button>
+          <h2 id="duel-new-title" className="ew-title">Гусиная дуэль</h2>
           <button type="button" className="icon-close" title="Закрыть" onClick={onClose}>
             <Icon name="close" size={18} />
           </button>
         </div>
-        <h2 id="duel-new-title" className="ew-title">
-          Гусиная дуэль
-        </h2>
         {body}
       </section>
     </div>
@@ -431,35 +447,31 @@ export function DuelInvite({ onOpenScene }: { onOpenScene: (serverId: string, ch
   if (!d || !who || hidden === d.id || otherModalOpen()) return null;
   return (
     <div className="modal-overlay duel-invite-overlay">
-      <section className="modal eco-welcome duel-invite" role="alertdialog" aria-modal="true" aria-labelledby="duel-invite-title">
+      <section className="modal eco-welcome duel-invite duel-setup-deck" role="alertdialog" aria-modal="true" aria-labelledby="duel-invite-title">
         <div className="ew-head">
-          <span className="ew-eyebrow">
-            <Icon name="gamepad" size={14} />
-            Гусиная дуэль
-          </span>
+          <h2 id="duel-invite-title" className="ew-title">Вызов на дуэль</h2>
           <button type="button" className="icon-close" title="Скрыть" onClick={() => setHidden(d.id)}>
             <Icon name="close" size={18} />
           </button>
         </div>
-        <div className="duel-invite-who">
-          <Avatar url={who.avatar} name={who.name} size={56} />
-          <CountRing leftMs={left} totalMs={DUEL_INVITE_MS} />
+        <div className="duel-deck-invite-scroll">
+          <div className="duel-invite-who">
+            <Avatar url={who.avatar} name={who.name} size={40} />
+            <strong>{who.name}</strong>
+            <CountRing leftMs={left} totalMs={DUEL_INVITE_MS} />
+          </div>
+          <dl className="duel-deck-invite-terms">
+            <div><dt>Игра</dt><dd>{duelGameTitle(d.game)}</dd></div>
+            <div>
+              <dt>{d.series?.status === 'offered' ? 'С каждого за раунд' : 'Ставка с каждого'}</dt>
+              <dd>{d.amount}<img src={iconUrl || coinDefaultIcon} alt="" className="wh-coin" /></dd>
+            </div>
+          </dl>
+          <PotLine amount={d.amount} feePercent={d.feePercent} iconUrl={iconUrl} />
+          {d.series?.status === 'offered' && <p className="wh-hint">Раунды продолжаются автоматически. «К выбору игр» завершает серию. Счёт сохраняется для вашей пары и игры.</p>}
+          {err && <p className="wh-err" role="alert">{err}</p>}
         </div>
-        <h2 id="duel-invite-title" className="ew-title">
-          {who.name} вызывает тебя на дуэль
-        </h2>
-        <p className="ew-text">
-          Игра — {duelGameWord(d.game)}. Ставка {d.amount}
-          <img src={iconUrl || coinDefaultIcon} alt="" className="wh-coin" /> с каждого.
-        </p>
-        <PotLine amount={d.amount} feePercent={d.feePercent} iconUrl={iconUrl} />
-        {d.series?.status === 'offered' && <p className="wh-hint">Серия: {d.amount} с каждого за каждый раунд. После итога — продолжение автоматически; «К выбору игр» завершает серию. Счёт сохраняется для вас двоих в этой игре.</p>}
         {buttons}
-        {err && (
-          <p className="wh-err" role="alert">
-            {err}
-          </p>
-        )}
       </section>
     </div>
   );
@@ -470,7 +482,7 @@ function InviteToast({ onOpenScene }: { onOpenScene: (serverId: string, channelI
   const { d, left, who, err, buttons } = useIncomingDuel(onOpenScene);
   if (!d || !who || !otherModalOpen()) return null;
   return (
-    <div className="game-toast duel-invite-toast" role="alertdialog" aria-label="Вызов на дуэль">
+    <div className="game-toast duel-invite-toast duel-setup-deck" role="alertdialog" aria-label="Вызов на дуэль">
       <Avatar url={who.avatar} name={who.name} size={32} />
       <span className="game-toast-text">
         <b>{who.name}</b> вызывает на дуэль · {duelGameWord(d.game)} · {d.amount}

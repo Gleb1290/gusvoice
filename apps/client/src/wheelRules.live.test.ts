@@ -25,8 +25,8 @@ const rules = (raw = source) => load<Rules>(raw, { '@gusvoice/shared': shared })
 const mod = (a: number, m: number) => ((a % m) + m) % m;
 const close = (a: number, b: number, message: string, epsilon = 1e-8) => assert.ok(Math.abs(a - b) <= epsilon, message);
 const plan = (r: Rules, duration = 6000, sector = 4) => {
-  const from = r.wheelLandAngle(0);
-  return r.wheelSpinPlan(from, r.wheelLandTarget(from, sector, 5), duration);
+  const from = shared.wheelRestAngle(0);
+  return r.wheelSpinPlan(from, r.spinTarget(from, sector, 5), duration);
 };
 
 for (const duration of [1, 1499, 1500, 3000, 5699, 5700, 6000]) {
@@ -37,14 +37,12 @@ for (const duration of [1, 1499, 1500, 3000, 5699, 5700, 6000]) {
     close(r.wheelAngleAt(p, -1), p.from, P + 'angle/before');
     close(r.wheelAngleAt(p, duration + 1), p.to, P + 'angle/after');
     let previous = r.wheelAngleAt(p, p.windupMs);
-    for (let t = p.windupMs; t <= p.dur - p.settleMs; t++) {
+    for (let t = p.windupMs; t <= p.dur; t++) {
       const angle = r.wheelAngleAt(p, t);
       assert.ok(angle >= previous - 1e-9, P + 'angle/main-monotonic');
       previous = angle;
     }
-    assert.equal(p.windupDeg > 0, duration >= 5700, P + 'angle/fresh-only');
-    if (duration >= 1500) assert.ok(p.settleMs > 0 && p.overDeg > 0, P + 'angle/live-settle');
-    else assert.equal(p.settleMs, 0, P + 'angle/short-no-settle');
+    if (duration < 5700) assert.equal(p.windupMs, 0, P + 'angle/no-windup-midflight');
   });
 }
 
@@ -52,7 +50,7 @@ test('R358 замах на границе 5700 мс ограничен своб�
   const r = rules(raw);
   for (const free of [0, 0.3, 0.9, 1.1, 3, 8, 14.3]) {
     const from = 720 + r.WHEEL_PEG_RELEASE_DEG + free;
-    const to = r.wheelLandTarget(from, 3, 5);
+    const to = r.spinTarget(from, 3, 5);
     for (const dur of [3000, 5699, 5700, 6000]) {
       const p = r.wheelSpinPlan(from, to, dur);
       const allowed = Math.max(0, mod(from - r.WHEEL_PEG_RELEASE_DEG, 14.4) - 0.5);
@@ -74,20 +72,19 @@ function stableSector(r: Rules, sector: number): void {
 }
 
 for (let sector = 0; sector < 25; sector++) {
-  test(`R358 сектор ${sector}: остановка +4,6° от центра и ни одного перехода кромки после последнего срыва`, () => {
+  test(`R358 сектор ${sector}: перо и подсветка по центру и ни одного перехода кромки после последнего срыва`, () => {
     const r = rules();
     for (const from of [-725, -1, 0, 13.2, 1371]) for (const turns of [0, 1, 5]) {
-      const to = r.wheelLandTarget(from, sector, turns);
+      const to = r.spinTarget(from, sector, turns);
       assert.ok(to >= from + turns * 360 - 1e-8, P + 'landing/forward-only');
       assert.equal(r.wheelSectorAt(to), sector, P + 'landing/server-sector');
-      close(mod(to - shared.wheelRestAngle(sector), 360), 4.6, P + 'landing/not-center');
+      const centerError = mod(to + (sector + 0.5) * 360 / shared.WHEEL_SECTORS.length + 180, 360) - 180;
+      close(centerError, 0, P + 'landing/center');
+      close(r.featherRestDeg(to), 0, P + 'landing/pointer-vertical');
     }
     stableSector(r, sector);
   });
 }
-
-test('R358 перекат на три градуса запрещён: иначе на откате показывался бы чужой сектор', () => paired(source,
-  raw => stableSector(rules(raw), 0), [['export const WHEEL_SETTLE_OVER_DEG = 1.9;', 'export const WHEEL_SETTLE_OVER_DEG = 3;']], P + 'settle/'));
 
 test('R358 щелчки стоят на срывах штырьков, разделены 70 мс и не добавляют звук остановки', () => paired(source, raw => {
   const r = rules(raw), p = plan(r), clicks = r.wheelPegClicks(p), releases = r.wheelPegReleases(p);

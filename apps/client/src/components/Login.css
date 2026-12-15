@@ -1,0 +1,72 @@
+.login-wrap .auth-field input {
+  min-width: 0;
+}
+
+.login-wrap .login-label {
+  display: block;
+}
+
+.login-wrap .login-password-field {
+  padding-inline-end: 0;
+}
+
+.login-wrap .login-password-toggle {
+  flex: 0 0 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  padding: 0;
+}
+
+.login-wrap .code-box {
+  display: block;
+  box-sizing: border-box;
+  width: min(100%, 16.25ch);
+  margin: 0 auto 18px;
+  padding: 0 0.25ch 0 0.75ch;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background:
+    repeating-linear-gradient(to right, var(--muted-2) 0 1.8ch, transparent 1.8ch 2.5ch)
+    0.35ch calc(100% - 8px) / 15ch 1px no-repeat var(--bg);
+  color: var(--text);
+  font: 600 clamp(1rem, 6vw, 1.375rem) var(--font-mono);
+  letter-spacing: 1.5ch;
+  text-align: left;
+}
+
+.login-wrap .code-box:focus {
+  border-color: var(--accent);
+}
+
+@media (max-width: 400px) {
+  .login-wrap.auth-wrap {
+    padding-inline: 16px;
+  }
+
+  .login-wrap .auth-field input {
+    font-size: 16px;
+  }
+}
+
+@media (max-height: 640px) {
+  .login-wrap.auth-wrap {
+    align-items: flex-start;
+    padding-block: 12px;
+  }
+
+  .login-wrap .auth-brand {
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+
+  .login-wrap .auth-badge {
+    width: 56px;
+    height: 56px;
+  }
+
+  .login-wrap .auth-sub {
+    margin-bottom: 12px;
+  }
+}

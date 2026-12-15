@@ -17,8 +17,8 @@ import {
   VideoQuality,
 } from 'livekit-client';
 import { api } from '../api';
-import { useEffect, useRef, useState } from 'react';
-import { isMobile } from '../hotkeys';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { isMobile, isTauri } from '../hotkeys';
 import {
   CAMERA_PRESET_ORDER,
   CAMERA_PRESETS,
@@ -30,7 +30,8 @@ import {
 } from '../cameraSettings';
 import { useNameResolver, useVoiceName } from '../memberName';
 import { ensureEconomy } from '../economyClient';
-import { useStore } from '../store';
+import { useStore, voiceIsHere } from '../store';
+import { SoundboardPicker } from './SoundboardPicker';
 import { ownerOf } from '../streamAudioRules';
 import { isInPip, streamsInView } from '../streamPipRules';
 import { canSnapshotStream, streamCardCycle } from '../streamCardRules';
@@ -388,7 +389,17 @@ function ScreenViewer({
     { pref: 'auto', sub: STREAM_QUALITY_HINT.auto },
     ...choices.map((c) => ({ pref: c.pref, sub: c.label })),
   ];
-  const [qualityMenu, setQualityMenu] = useState<MenuPos | null>(null);
+  const [qualityMenu, setQualityMenu] = useState<(MenuPos & { button: HTMLButtonElement; keyboard: boolean }) | null>(null);
+  const qualityItems = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!qualityMenu?.keyboard) return;
+    const frame = requestAnimationFrame(() => qualityItems.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [qualityMenu]);
+  const closeQuality = (restoreFocus = false) => {
+    if (restoreFocus || qualityItems.current?.contains(document.activeElement)) qualityMenu?.button.focus();
+    setQualityMenu(null);
+  };
   const [receiving, setReceiving] = useState<string | null>(null);
   // «Плохая картинка» (06.10, #207): отметка момента + статистика приёма — `badPicture.ts`.
   const badPicture = useBadPictureAvailable();
@@ -487,6 +498,10 @@ function ScreenViewer({
       className={`screen-viewer${pseudo ? ' pseudo-fs' : ''}${reveal.revealClass}`}
       ref={ref}
       data-stage-key={pseudo ? undefined : stageKey}
+      data-view-stream={track.participant.identity}
+      tabIndex={0}
+      role="group"
+      aria-label={`Показ экрана: ${name}`}
       onClick={reveal.onClick}
     >
       {inPip ? <StreamPipStub id={track.participant.identity} /> : <VideoTrack trackRef={track} className="screen-video" />}
@@ -533,7 +548,7 @@ function ScreenViewer({
             aria-haspopup="menu"
             onClick={(e) => {
               const r = e.currentTarget.getBoundingClientRect();
-              setQualityMenu({ x: r.left, y: r.top });
+              setQualityMenu({ x: r.left, y: r.top, button: e.currentTarget, keyboard: e.detail === 0 });
             }}
           >
             <Icon name="settings" size={18} />
@@ -557,34 +572,37 @@ function ScreenViewer({
         </button>
       </div>
       {qualityMenu && (
-        <ContextMenu pos={qualityMenu} onClose={() => setQualityMenu(null)} width={250}>
+        <ContextMenu pos={qualityMenu} onClose={() => closeQuality()} width={250}
+          portalTarget={pseudo || document.fullscreenElement === ref.current ? ref.current ?? undefined : undefined}>
           <MenuSection>Качество показа</MenuSection>
-          {menuItems.map(({ pref: q, sub }) => (
-            <MenuItem
-              key={q}
-              icon={q === checked ? 'check' : undefined}
-              label={STREAM_QUALITY_LABEL[q]}
-              sub={sub}
-              active={q === checked}
-              onClick={() => {
-                setStreamQuality(q);
-                setQualityMenu(null);
-              }}
-            />
-          ))}
-          {choices.length === 0 && <MenuSection>Показывающий шлёт один слой — понизить нельзя</MenuSection>}
-          {receiving && <MenuSection>Сейчас приходит {receiving}</MenuSection>}
-          {badPicture && (
-            <MenuItem
-              icon="activity"
-              label="Плохая картинка"
-              sub="отметить момент: уйдёт статистика приёма"
-              onClick={() => {
-                setQualityMenu(null);
-                void reportBadPicture(pubForQuality, track.participant.identity, qualityPref);
-              }}
-            />
-          )}
+          <div ref={qualityItems}>
+            {menuItems.map(({ pref: q, sub }) => (
+              <MenuItem
+                key={q}
+                icon={q === checked ? 'check' : undefined}
+                label={STREAM_QUALITY_LABEL[q]}
+                sub={sub}
+                active={q === checked}
+                onClick={() => {
+                  setStreamQuality(q);
+                  closeQuality(true);
+                }}
+              />
+            ))}
+            {choices.length === 0 && <MenuSection>Показывающий шлёт один слой — понизить нельзя</MenuSection>}
+            {receiving && <MenuSection>Сейчас приходит {receiving}</MenuSection>}
+            {badPicture && (
+              <MenuItem
+                icon="activity"
+                label="Плохая картинка"
+                sub="отметить момент: уйдёт статистика приёма"
+                onClick={() => {
+                  closeQuality(true);
+                  void reportBadPicture(pubForQuality, track.participant.identity, qualityPref);
+                }}
+              />
+            )}
+          </div>
         </ContextMenu>
       )}
     </div>
@@ -612,7 +630,7 @@ function StreamCard({
 }: {
   trackRef: TrackReference;
   name: string;
-  onWatch: () => void;
+  onWatch: (e: React.MouseEvent<HTMLButtonElement>) => void;
   /** Ключ в порядке сетки сцены (`streamTileKey`) — по нему плитку находит перетаскивание. */
   stageKey?: string;
 }) {
@@ -660,6 +678,7 @@ function StreamCard({
       type="button"
       className="stream-card"
       data-stage-key={stageKey}
+      data-watch-stream={trackRef.participant.identity}
       onClick={onWatch}
       title={`${name} — смотреть трансляцию`}
     >
@@ -698,7 +717,15 @@ function CameraViewer({ track, onClose }: { track: TrackReference; onClose: () =
   const name = voiceNameOf(track.participant);
   const reveal = useControlsReveal(false);
   return (
-    <div className={`screen-viewer${pseudo ? ' pseudo-fs' : ''}${reveal.revealClass}`} ref={ref} onClick={reveal.onClick}>
+    <div
+      className={`screen-viewer${pseudo ? ' pseudo-fs' : ''}${reveal.revealClass}`}
+      ref={ref}
+      data-view-camera={track.participant.identity}
+      tabIndex={0}
+      role="group"
+      aria-label={`Камера: ${name}`}
+      onClick={reveal.onClick}
+    >
       <VideoTrack trackRef={track} className="screen-video" />
       {/* Подсказки «кто кого» — иначе при открытом стриме о типах в канале не узнать вовсе. */}
       <StreamTipFeed />
@@ -763,7 +790,7 @@ function StageTile({
   camera?: TrackReference;
   channelId: string | null;
   openMenu: (e: React.MouseEvent, target: UserMenuTarget) => void;
-  onExpand: () => void;
+  onExpand: (e: React.MouseEvent<HTMLButtonElement>) => void;
   tipMode: TipInteraction;
   /** Разовая подсказка «Удерживайте» (`tipHoldHintPending`): телефон, первое появление плиток на устройстве. */
   holdHint: boolean;
@@ -835,10 +862,11 @@ function StageTile({
         <button
           type="button"
           className="stage-expand"
+          data-expand-camera={p.identity}
           title="Развернуть камеру"
           onClick={(e) => {
             e.stopPropagation();
-            onExpand();
+            onExpand(e);
           }}
         >
           <Icon name="maximize" size={16} />
@@ -1021,6 +1049,7 @@ function VoiceStage() {
   // со сцены человек уносил с собой правило «неоткрытый стрим молчит», и звук чужого стрима
   // включался сам. Здесь теперь только НАМЕРЕНИЕ; к трекам его применяет `VoiceConnection`.
   const watchedIds = useStore((s) => s.watchedStreams);
+  const stageRef = useRef<HTMLDivElement>(null);
   const mutedIds = useStore((s) => s.mutedStreams);
   const volumes = useStore((s) => s.streamVolumes);
   const watch = useStore((s) => s.watchStream);
@@ -1304,13 +1333,29 @@ function VoiceStage() {
   });
   const shownOrder = drag.preview ? applyStageOrder(defaultKeys, drag.preview) : appliedOrder;
 
+  const focusStageControl = (attribute: string, id: string, fallback = false) => {
+    const previouslyFocused = document.activeElement;
+    requestAnimationFrame(() => {
+      if (document.activeElement !== previouslyFocused && document.activeElement !== document.body) return;
+      const stage = stageRef.current;
+      const target = stage?.querySelector<HTMLElement>(`[${attribute}="${CSS.escape(id)}"]`);
+      (target ?? (fallback ? stage : null))?.focus();
+    });
+  };
+  const expandCamera = (id: string, e: React.MouseEvent<HTMLButtonElement>) => {
+    openCamera(id);
+    if (e.detail === 0) focusStageControl('data-view-camera', id);
+  };
   const streamCards = unwatchedScreens.map((s, i) => (
     <StreamCard
       key={s.publication?.trackSid}
       stageKey={streamKeys[i]}
       trackRef={s}
       name={nameOf(ownerOf(s.participant.identity), s.participant.name || s.participant.identity)}
-      onWatch={() => openStream(s.participant.identity)}
+      onWatch={(e) => {
+        openStream(s.participant.identity);
+        if (e.detail === 0) focusStageControl('data-view-stream', s.participant.identity);
+      }}
     />
   ));
   const tiles = people.map((p, i) => (
@@ -1321,7 +1366,7 @@ function VoiceStage() {
       camera={camByIdentity.get(p.identity)}
       channelId={channelId}
       openMenu={openUserMenu}
-      onExpand={() => openCamera(p.identity)}
+      onExpand={(e) => expandCamera(p.identity, e)}
       tipMode={activeTipMode}
       holdHint={holdHint}
       tipBusy={tipBusyId === p.identity}
@@ -1346,7 +1391,7 @@ function VoiceStage() {
 
   if (fit) {
     return (
-      <div className="voice-stage fit">
+      <div className="voice-stage fit" ref={stageRef} tabIndex={-1}>
         {activeTipMode !== 'none' && economy && (
           <span className="voice-tip-balance" aria-live="polite">
             Тип · {economy.wallet.balance} {economy.currencyName}
@@ -1368,7 +1413,10 @@ function VoiceStage() {
     <>
       {focusCam && (
         <div className="stage-watch-grid count-1">
-          <CameraViewer track={focusCam} onClose={() => setFocusCamId(null)} />
+          <CameraViewer track={focusCam} onClose={() => {
+            setFocusCamId(null);
+            focusStageControl('data-expand-camera', focusCam.participant.identity, true);
+          }} />
         </div>
       )}
       {watchedScreens.length > 0 && (
@@ -1392,7 +1440,10 @@ function VoiceStage() {
                 viewers={viewersOf(id)}
                 onToggleAudio={() => toggleMute(id)}
                 onVolume={(v) => setVolume(id, v)}
-                onClose={() => unwatch(id)}
+                onClose={() => {
+                  unwatch(id);
+                  focusStageControl('data-watch-stream', id, true);
+                }}
               />
             );
           }))}
@@ -1406,7 +1457,7 @@ function VoiceStage() {
             camera={camByIdentity.get(bigPerson.identity)}
             channelId={channelId}
             openMenu={openUserMenu}
-            onExpand={() => openCamera(bigPerson.identity)}
+            onExpand={(e) => expandCamera(bigPerson.identity, e)}
             tipMode={activeTipMode}
             holdHint={holdHint}
             tipBusy={tipBusyId === bigPerson.identity}
@@ -1437,7 +1488,7 @@ function VoiceStage() {
   );
 
   return (
-    <div className={`voice-stage${watching ? ' watching' : ''}${side ? ' side' : ''}`}>
+    <div className={`voice-stage${watching ? ' watching' : ''}${side ? ' side' : ''}`} ref={stageRef} tabIndex={-1}>
       {/* Пилюля баланса — признак Alt-режима ПК; на телефоне режима нет (удержание карточки доступно всегда), постоянная пилюля лежала поверх плиток. */}
       {activeTipMode === 'button' && economy && (
         <span className="voice-tip-balance" aria-live="polite">
@@ -1463,7 +1514,26 @@ function VoiceStage() {
 // Mobile in-call control bar (design-step8 B1): the 60dp Микрофон / Звук / Камера / Отключиться row at
 // the bottom of the voice stage. On mobile the content pane has no self-bar (it lives in the channel
 // list), so this is where you mute / deafen / toggle camera / hang up while looking at the call.
+function MobileSoundboard({ channelId }: { channelId: string }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <button type="button" className={`call-btn${open ? ' on' : ''}`} title="Саундборд" aria-label="Саундборд"
+      aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(true)}>
+      <Icon name="music" size={24} />
+    </button>
+    {open && <SoundboardPicker channelId={channelId} onClose={() => setOpen(false)} />}
+  </>;
+}
+
 function MobileCallBar() {
+  const soundChannel = useStore(s => {
+    const sid = s.bootstrap?.server.id;
+    const voice = s.voice;
+    if (!sid || !voice || (voice.serverId && voice.serverId !== sid)) return null;
+    const eco = s.economy[sid];
+    if (!eco?.enabled || !eco.shop?.some(e => e.item === 'soundboard' && e.enabled)) return null;
+    return voiceIsHere(voice) ? voice.channelId : null;
+  });
   const micButton = usePttMicButton();
   const { localParticipant, isCameraEnabled } = useLocalParticipant();
   const selfMuted = useStore((s) => s.selfMuted);
@@ -1549,7 +1619,7 @@ function MobileCallBar() {
       <button
         type="button"
         className={`call-btn ${selfDeafened ? 'off' : ''}`}
-        title={selfDeafened ? 'Включить звук' : 'Заглушить звук'}
+        title={selfDeafened ? 'Снять деафен' : 'Заглушить звук'}
         onClick={toggleSelfDeafen}
       >
         <Icon name={selfDeafened ? 'headphones-off' : 'headphones'} size={26} />
@@ -1571,6 +1641,7 @@ function MobileCallBar() {
           <Icon name="camera-flip" size={26} />
         </button>
       )}
+      {soundChannel && <MobileSoundboard key={soundChannel} channelId={soundChannel} />}
       {/* «Активности» (колесо гусей-пиратов) — телефонное место кнопки: дока голоса (`VoiceControls`) здесь нет. */}
       <ActivitiesButton variant="call" />
       <button type="button" className="call-btn leave" title="Отключиться" onClick={() => leaveVoice()}>
@@ -1630,6 +1701,31 @@ function ConnectedVoiceHeader({ channel }: { channel: Channel }) {
   );
 }
 
+/** Разблокировка автовоспроизведения для обеих панелей. Деафен и громкость не участвуют. */
+export function VoicePlaybackButton() {
+  const room = useRoomContext();
+  const subscribe = useCallback((notify: () => void) => {
+    if (typeof room.canPlaybackAudio !== 'boolean' || isTauri()) return () => {};
+    room.on(RoomEvent.AudioPlaybackStatusChanged, notify);
+    room.on(RoomEvent.ConnectionStateChanged, notify);
+    return () => {
+      room.off(RoomEvent.AudioPlaybackStatusChanged, notify);
+      room.off(RoomEvent.ConnectionStateChanged, notify);
+    };
+  }, [room]);
+  const blocked = useSyncExternalStore(subscribe, () =>
+    room.state === 'connected' && room.canPlaybackAudio === false && !isTauri());
+  if (!blocked) return null;
+
+  return (
+    <button type="button" className="btn voice-playback-unlock"
+      onClick={() => void room.startAudio().catch((e) => toastError(e, 'Браузер не включил звук'))}>
+      <Icon name="volume" size={18} />
+      Включить звук
+    </button>
+  );
+}
+
 /**
  * Панель звонка там, где нет дока голоса, — в раскладке телефона: приложение на телефоне И окно ≤ 760 px (`usePhoneLayout`:
  * вкладка браузера телефона, узкое окно ПК). 🔴 29.10: было только `isMobile()` (истинно лишь в приложении) — в Chrome на
@@ -1638,7 +1734,7 @@ function ConnectedVoiceHeader({ channel }: { channel: Channel }) {
  */
 function PhoneCallBar() {
   const phoneLayout = usePhoneLayout();
-  return isMobile() || phoneLayout ? <MobileCallBar /> : null;
+  return isMobile() || phoneLayout ? <><VoicePlaybackButton /><MobileCallBar /></> : null;
 }
 
 export function VoiceChannelView({ channel, connected }: { channel: Channel; connected?: boolean }) {

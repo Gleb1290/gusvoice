@@ -93,3 +93,13 @@ test('R358 у очень короткой записи offset не выходи�
   f.api.scheduleWheelTicks([0]);
   assert.deepEqual(f.starts, [[17, 0.01]], P + 'short/offset-safe');
 });
+
+test('задержка Bluetooth не собирает первые удары колеса в один громкий щелчок', async () => {
+  const f = await fixture(source, () => ({ contextTime: 16.8, performanceTime: 1000 }));
+  const cancel = f.api.scheduleWheelRoll([0, 25, 50, 125, 160, 190, 225, 300, 500], 1000);
+  assert.equal(f.starts.length, 3);
+  close(f.starts[0][0], 17.025, 'первый щелчок');
+  close(f.starts[2][0], 17.3, 'последний щелчок');
+  cancel();
+  assert.equal(f.stopped.length, 3);
+});

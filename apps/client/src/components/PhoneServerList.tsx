@@ -16,7 +16,6 @@ import { GuestGroupMenu, selectServer, ServerMenu, type GuestGroupMenuState, typ
  * как «Написать» в списке бесед. Строки и меню (долгое нажатие) — общие с рейлом ПК: `RailGroups rows`, `ServerMenu`.
  */
 export function PhoneServerList() {
-  const servers = useStore((s) => s.servers);
   const user = useStore((s) => s.user);
   const switching = useStore((s) => s.switching);
   const loadServers = useStore((s) => s.loadServers);
@@ -35,22 +34,22 @@ export function PhoneServerList() {
     await selectServer(serverId);
   }
 
-  const empty = servers.length === 0 && !switching;
   return (
     <div className="channels srv-list-screen">
       <div className="server-head dm-list-head">
         <strong>Серверы</strong>
       </div>
       <div className="channel-list dm-list dm-list-touch">
-        {empty && (
-          <div className="empty-goose srv-empty">
-            <Goose pose="wave" size={120} />
-            <div className="eg-title">Серверов пока нет</div>
-            <div className="eg-sub">Нажмите «+», чтобы войти по приглашению{canCreate ? ' или создать свой сервер' : ''}.</div>
-          </div>
-        )}
         <RailGroups
           rows
+          emptyRows={
+            <div className="empty-goose srv-empty">
+              <Goose pose="wave" size={120} />
+              <div className="eg-title">Серверов пока нет</div>
+              <button type="button" onClick={() => setShowJoin(true)}>Войти по приглашению</button>
+              {canCreate && <button type="button" className="link" onClick={() => setShowCreate(true)}>Создать сервер</button>}
+            </div>
+          }
           onOpenLive={(id) => void selectServer(id)}
           onMenu={(e, s) => setMenu({ pos: { x: e.clientX, y: e.clientY }, id: s.id, name: s.name, ownerId: s.ownerId })}
           onGroupMenu={(e, group) => setGroupMenu({ pos: { x: e.clientX, y: e.clientY }, group })}

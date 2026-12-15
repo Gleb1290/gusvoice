@@ -2,7 +2,7 @@ import { type Attachment, formatDuration, musicSubtitle, musicTitle } from '@gus
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { attachmentKey } from '../fileActions';
 import { useStore } from '../store';
-import { resampleWaveform, voiceBarCount, voiceHeardKey, voiceTrackKey, voiceUnheard, voiceWaveWidth } from '../voicePlayback';
+import { audioSeekMs, resampleWaveform, voiceBarCount, voiceHeardKey, voiceTrackKey, voiceUnheard, voiceWaveWidth } from '../voicePlayback';
 import { usePhoneLayout } from '../phoneLayout';
 import { VoiceSpeedButton } from './VoiceSpeedButton';
 import { releaseLocalVoice, rememberVoice, seekVoice, toggleVoice, useVoiceBubble, type VoiceSource, type VoiceTrack } from '../voicePlayer';
@@ -39,6 +39,27 @@ export type VoiceMeta = VoiceSource;
 /** Длительность по адресу файла, мс: карточка, вернувшаяся в ленту, не качает метаданные заново. */
 /** Лента в режиме выбора: нажатие уходит строке (выбор), а не перемотке — как у волны голосового. */
 const inSelectMode = (el: Element) => !!el.closest('.messages.sel-mode');
+
+function seekSlider(key: string, label: string, position: number, total: number, visible = true) {
+  const at = Math.max(0, Math.min(position, total));
+  return {
+    role: 'slider',
+    tabIndex: visible ? 0 : -1,
+    'aria-label': label,
+    'aria-valuemin': 0,
+    'aria-valuemax': total / 1000,
+    'aria-valuenow': at / 1000,
+    'aria-valuetext': `${formatDuration(at)} из ${formatDuration(total)}`,
+    onKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
+      if (!visible || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || inSelectMode(e.currentTarget)) return;
+      const next = audioSeekMs(e.key, at, total);
+      if (next === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      seekVoice(key, next / 1000);
+    },
+  };
+}
 
 const durations = new Map<string, number>();
 
@@ -117,11 +138,7 @@ export function MusicFileCard({ a, sizeLabel, meta, badge }: { a: Attachment; si
           <div
             className={started ? 'att-audio-seek' : 'att-audio-seek hidden'}
             aria-hidden={started ? undefined : true}
-            role="slider"
-            aria-label="Перемотка"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(progress * 100)}
+            {...seekSlider(key, `Перемотка · ${title}`, view.at, total, started)}
             onPointerDown={(e) => {
               if (!started) return;
               // Режим выбора: нажатие — выбор сообщения, не перемотка (как у голосового, D21).
@@ -179,7 +196,7 @@ export function VoicePlayer({
    * Обрезка записи перед отправкой (08.10, G13; tdesktop `ListenWrap` — две ручки по огибающей): доли 0..1 и смена.
    * Нет — плеер без ручек (лента, запись короче двух секунд или файл, который не режется).
    */
-  trim?: { from: number; to: number; onChange: (from: number, to: number) => void };
+  trim?: { from: number; to: number; readOnly?: boolean; onChange: (from: number, to: number) => void };
 }) {
   const dragRef = useRef(false);
 
@@ -256,19 +273,23 @@ export function VoicePlayer({
    */
   const trimRef = useRef(trim);
   trimRef.current = trim;
+  function setTrimEdge(which: 'from' | 'to', ratio: number) {
+    const t = trimRef.current;
+    if (!t || t.readOnly || total <= 0) return;
+    const gap = Math.min(1, VOICE_TRIM_MIN_MS / total);
+    if (which === 'from') t.onChange(Math.max(0, Math.min(ratio, t.to - gap)), t.to);
+    else t.onChange(t.from, Math.min(1, Math.max(ratio, t.from + gap)));
+  }
   function startTrimDrag(e: React.PointerEvent<HTMLElement>, which: 'from' | 'to') {
     const wave = e.currentTarget.closest('.voice-wave');
     if (!wave || !trimRef.current || total <= 0) return;
     e.stopPropagation();
+    if (trimRef.current.readOnly) return;
     e.preventDefault();
+    e.currentTarget.focus();
     const apply = (clientX: number) => {
-      const t = trimRef.current;
-      if (!t) return;
       const r = wave.getBoundingClientRect();
-      const ratio = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
-      const gap = Math.min(1, VOICE_TRIM_MIN_MS / total);
-      if (which === 'from') t.onChange(Math.max(0, Math.min(ratio, t.to - gap)), t.to);
-      else t.onChange(t.from, Math.min(1, Math.max(ratio, t.from + gap)));
+      setTrimEdge(which, (clientX - r.left) / r.width);
     };
     const move = (ev: PointerEvent) => {
       if (ev.pointerId === e.pointerId) apply(ev.clientX);
@@ -291,7 +312,27 @@ export function VoicePlayer({
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round((trim ? trim[which] : 0) * 100)}
+      aria-disabled={trim?.readOnly || undefined}
+      tabIndex={trim?.readOnly ? -1 : 0}
       onPointerDown={(e) => startTrimDrag(e, which)}
+      onKeyDown={(e) => {
+        if (!trim || trim.readOnly || e.ctrlKey || e.metaKey || e.altKey) return;
+        const value = trim[which];
+        const step = Math.min(1, (e.shiftKey ? 1000 : 100) / total);
+        switch (e.key) {
+          case 'ArrowLeft':
+          case 'ArrowDown': setTrimEdge(which, value - step); break;
+          case 'ArrowRight':
+          case 'ArrowUp': setTrimEdge(which, value + step); break;
+          case 'Home': setTrimEdge(which, 0); break;
+          case 'End': setTrimEdge(which, 1); break;
+          case 'Enter':
+          case ' ': break;
+          default: return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+      }}
     />
   );
   const cut = trim && (trim.from > 0.001 || trim.to < 0.999);
@@ -305,7 +346,7 @@ export function VoicePlayer({
       // Ширина огибающей от длительности (`voiceWaveWidth`): читают только стили пузыря ЛС, каналы и запись — как были.
       style={{ '--voice-w': `${voiceWaveWidth(total, false)}px`, '--voice-w-m': `${voiceWaveWidth(total, true)}px` } as React.CSSProperties}
     >
-      <button type="button" className="voice-play" title={isPlaying ? 'Пауза' : 'Слушать'} onClick={toggle}>
+      <button type="button" className="voice-play" aria-label={isPlaying ? 'Пауза' : 'Слушать'} title={isPlaying ? 'Пауза' : 'Слушать'} onClick={toggle}>
         <Icon name={isPlaying ? 'pause' : 'play'} size={16} />
         {/* «Один раз» (Telegram: «1» на кнопке, `lng_ttl_voice_tooltip_in` / `VoiceOnceOutHint`). */}
         {meta?.once ? (
@@ -321,7 +362,9 @@ export function VoicePlayer({
       <div
         ref={waveRef}
         className={`voice-wave${tgBars && barsN > 0 ? ' tg-bars' : ''}`}
-        role="presentation"
+        {...(!trim && total > 0 && Number.isFinite(total)
+          ? seekSlider(key, 'Перемотка голосового сообщения', at, total)
+          : { role: 'presentation' })}
         // Перемотка и протяжкой (AD-02): палец/мышь захвачены полоской, пока зажаты.
         onPointerDown={(e) => {
           /* D21 (приёмка S20+, 09.10): в режиме выбора тап по сообщению — только выбор (Telegram: `isInSelectMode` гасит действия

@@ -31,6 +31,7 @@ type ViewProps = { channel: { id: string; name: string; type: 'voice' }; connect
 async function withView(width: number, mobile: boolean, check: (frame: {
   host: HTMLDivElement;
   calls: string[];
+  soundboard(enabled: boolean, channel?: string, local?: boolean): void;
   render(connected: boolean): Promise<void>;
 }) => Promise<void>) {
   const fetchBefore = globalThis.fetch;
@@ -47,7 +48,9 @@ async function withView(width: number, mobile: boolean, check: (frame: {
   const noop = () => {};
   const emptyComponent = () => null;
   const state = {
-    voice: { channelId: 'voice' }, bootstrap: null, presence: {},
+    voice: { channelId: 'voice', serverId: 'server', local: true },
+    bootstrap: null as null | { server: { id: string } }, presence: {},
+    economy: { server: { enabled: true, shop: [{ item: 'soundboard', enabled: false }], wallet: { balance: 10 } } },
     selfMuted: false, selfDeafened: false,
     watchedStreams: [], mutedStreams: [], streamVolumes: {}, pipStreams: [], pendingWatch: null,
     clearWatchedStreams: noop, leaveVoice: () => { calls.push('leave'); }, joinVoice: async () => {},
@@ -69,9 +72,24 @@ async function withView(width: number, mobile: boolean, check: (frame: {
   try {
     // Настоящий usePhoneLayout читает matchMedia happy-dom, а не повторяет порог в тесте.
     const phoneLayout = load(layoutCode, layoutUrl, { react: React, './hotkeys': hotkeys });
+    const store = { useStore: (select: (s: typeof state) => unknown) => select(state),
+      voiceIsHere: (voice: typeof state.voice) => voice.local };
+    const pickerUrl = new URL('./SoundboardPicker.tsx', import.meta.url);
+    const picker = load(compile(pickerUrl), pickerUrl, {
+      react: React, 'react/jsx-runtime': jsx, '../store': store, './Icon': { Icon: emptyComponent },
+      './BottomSheet': { BottomSheet: ({ children }: { children: React.ReactNode }) => React.createElement('section', null, children) },
+      '../api': { api: {
+        listSoundboard: async (id: string) => {
+          calls.push('list:' + id);
+          return { clips: [{ id: 'one', name: 'Гудок', priceCoins: 10 }, { id: 'two', name: 'Труба', priceCoins: 11 }] };
+        },
+        fireSoundboard: async (channel: string, id: string) => { calls.push('play:' + channel + ':' + id); },
+      } },
+    });
     const loaded = load(viewCode, viewUrl, {
       react: React, 'react/jsx-runtime': jsx, '../hotkeys': hotkeys, '../phoneLayout': phoneLayout,
-      '../store': { useStore: (select: (s: typeof state) => unknown) => select(state) },
+      '../store': store, './SoundboardPicker': picker,
+      '../economyClient': { ensureEconomy: noop },
       '@livekit/components-react': {
         useTracks: () => [], useParticipants: () => [], useRoomContext: () => room,
         useLocalParticipant: () => ({ localParticipant, isCameraEnabled: false }),
@@ -114,7 +132,11 @@ async function withView(width: number, mobile: boolean, check: (frame: {
       })));
     };
     await render(true);
-    await check({ host, calls, render });
+    await check({ host, calls, render, soundboard(enabled, channel = 'voice', local = true) {
+      state.bootstrap = { server: { id: 'server' } };
+      state.voice = { channelId: channel, serverId: 'server', local };
+      state.economy.server.shop[0].enabled = enabled;
+    } });
   } finally {
     try { await React.act(async () => root.unmount()); }
     finally {
@@ -131,6 +153,34 @@ it('браузер показывает панель звонка при 384/760
   for (const [width, expected] of [[384, 1], [760, 1], [761, 0], [1280, 0]]) {
     await withView(width, false, async ({ host }) => {
       assert.equal(host.querySelectorAll('.voice-call-bar').length, expected, `ширина ${width}`);
+    });
+  }
+});
+
+it('саундборд на телефоне учитывает каталог, инстанс и баланс, при переходе в другой канал закрывается', async () => {
+  for (const mobile of [false, true]) {
+    await withView(360, mobile, async ({ host, calls, soundboard, render }) => {
+      const button = () => host.querySelector<HTMLButtonElement>('[aria-label="Саундборд"]');
+      soundboard(false);
+      await render(true);
+      assert.equal(button(), null);
+      soundboard(true, 'other', false);
+      await render(true);
+      assert.equal(button(), null);
+      soundboard(true);
+      await render(true);
+      await React.act(async () => button()!.click());
+      const clips = host.querySelectorAll<HTMLButtonElement>('.sb-btn');
+      assert.equal(clips.length, 2);
+      assert.equal(clips[1].disabled, true);
+      assert.equal(clips[0].disabled, false);
+      await React.act(async () => clips[0].click());
+      assert.deepEqual(calls, ['list:server', 'play:voice:one']);
+      soundboard(true, 'new');
+      await render(true);
+      assert.equal(host.querySelector('.sb-btn'), null);
+      await render(false);
+      assert.equal(button(), null);
     });
   }
 });

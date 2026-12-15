@@ -10,6 +10,7 @@ export interface WheelBetsProps {
   meId: string | null;
   emptyText?: string;
   title?: string;
+  countKnown?: boolean;
 }
 
 const amountFormat = new Intl.NumberFormat('ru-RU');
@@ -24,7 +25,7 @@ export function WheelBets(props: WheelBetsProps) {
   return <WheelBetsPage key={props.roundId ?? 'no-round'} {...props} />;
 }
 
-function WheelBetsPage({ roundId, bets, nameOf, avatarOf, meId, emptyText = 'Пока никто не поставил', title = 'Ставки раунда' }: WheelBetsProps) {
+function WheelBetsPage({ roundId, bets, nameOf, avatarOf, meId, emptyText = 'Пока никто не поставил', title = 'Ставки раунда', countKnown = true }: WheelBetsProps) {
   const groups = betsByUser(roundId === null ? [] : bets);
   const pages = Math.max(1, Math.ceil(groups.length / 4));
   const [requestedPage, setPage] = useState(0);
@@ -35,8 +36,8 @@ function WheelBetsPage({ roundId, bets, nameOf, avatarOf, meId, emptyText = 'П�
 
   return <section className="wh-live-bets" aria-label={title}>
     <header className="wh-live-bets-head">
-      <h3 className="wh-live-bets-heading" title={title}>{title} · {groups.length}</h3>
-      <div className="wh-live-bets-pager" role="group" aria-label="Страницы ставок">
+      <h3 className="wh-live-bets-heading" title={title}>{title}{countKnown && ` · ${groups.length}`}</h3>
+      <div className="wh-live-bets-pager" role="group" aria-label="Страницы ставок" hidden={pages === 1}>
         <button type="button" aria-label="Предыдущая страница ставок" disabled={page === 0}
           onClick={() => setPage(page - 1)}>‹</button>
         <span className="wh-live-bets-page" aria-live="polite" aria-atomic="true">{page + 1}/{pages}</span>

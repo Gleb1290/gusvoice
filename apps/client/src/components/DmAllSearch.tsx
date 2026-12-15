@@ -22,25 +22,33 @@ interface Side<T> {
   more: boolean;
 }
 
+export interface AllSearchSnapshot {
+  dm: Side<ConvSearchAllHit>;
+  srv: Side<ServerSearchHit>;
+}
+
 const idle = <T,>(): Side<T> => ({ status: 'idle', hits: [], next: null, more: false });
 
 export function AllMessageHits({
   q,
   dms,
   meId,
+  resume,
   onOpenDm,
   onOpenServer,
 }: {
   q: string;
   dms: readonly DmChannel[];
   meId: string | undefined;
+  resume?: AllSearchSnapshot;
   onOpenDm: (hit: ConvSearchAllHit) => void;
-  onOpenServer: (hit: ServerSearchHit) => void;
+  onOpenServer: (hit: ServerSearchHit, snapshot: AllSearchSnapshot) => void;
 }) {
-  const [dm, setDm] = useState<Side<ConvSearchAllHit>>(idle);
-  const [srv, setSrv] = useState<Side<ServerSearchHit>>(idle);
+  const [dm, setDm] = useState<Side<ConvSearchAllHit>>(() => resume?.dm ?? idle());
+  const [srv, setSrv] = useState<Side<ServerSearchHit>>(() => resume?.srv ?? idle());
   const seq = useRef(0);
   const text = q.trim();
+  const restored = useRef(resume ? { text, dm: resume.dm.status === 'done', srv: resume.srv.status === 'done' } : null);
   const byId = useMemo(() => new Map(dms.map((d) => [d.id, d])), [dms]);
 
   useEffect(() => {
@@ -50,20 +58,31 @@ export function AllMessageHits({
       setSrv(idle());
       return;
     }
+    if (restored.current?.text !== text) restored.current = null;
+    const searchDm = !restored.current?.dm;
+    const searchSrv = !restored.current?.srv;
+    if (!searchDm && !searchSrv) return;
     const mine = ++seq.current;
-    setDm((s) => ({ ...s, status: 'loading' }));
-    setSrv((s) => ({ ...s, status: 'loading' }));
+    if (searchDm) setDm({ ...idle<ConvSearchAllHit>(), status: 'loading' });
+    if (searchSrv) setSrv({ ...idle<ServerSearchHit>(), status: 'loading' });
     const t = window.setTimeout(() => {
-      api
-        .convSearchAll({ q: text, limit: MESSAGE_SEARCH_PAGE })
-        .then((r) => seq.current === mine && setDm({ status: 'done', hits: r.hits, next: r.next, more: false }))
-        .catch(() => seq.current === mine && setDm({ status: 'error', hits: [], next: null, more: false }));
-      api
-        .searchServers({ q: text, limit: MESSAGE_SEARCH_PAGE })
-        .then((r) => seq.current === mine && setSrv({ status: 'done', hits: r.hits, next: r.next, more: false }))
-        .catch(() => seq.current === mine && setSrv({ status: 'error', hits: [], next: null, more: false }));
+      if (searchDm) {
+        api
+          .convSearchAll({ q: text, limit: MESSAGE_SEARCH_PAGE })
+          .then((r) => seq.current === mine && setDm({ status: 'done', hits: r.hits, next: r.next, more: false }))
+          .catch(() => seq.current === mine && setDm({ status: 'error', hits: [], next: null, more: false }));
+      }
+      if (searchSrv) {
+        api
+          .searchServers({ q: text, limit: MESSAGE_SEARCH_PAGE })
+          .then((r) => seq.current === mine && setSrv({ status: 'done', hits: r.hits, next: r.next, more: false }))
+          .catch(() => seq.current === mine && setSrv({ status: 'error', hits: [], next: null, more: false }));
+      }
     }, MESSAGE_SEARCH_DELAY_MS);
-    return () => window.clearTimeout(t);
+    return () => {
+      seq.current += 1;
+      window.clearTimeout(t);
+    };
   }, [text]);
 
   const merged = useMemo(() => mergeSearchHits(dm, srv), [dm, srv]);
@@ -112,7 +131,16 @@ export function AllMessageHits({
         <span>Сообщения</span>
       </div>
       {rows.map((r) => {
-        if (r.from === 'servers') return <ServerHitRow key={`s${r.hit.id}`} h={r.hit} text={text} onOpen={onOpenServer} />;
+        if (r.from === 'servers') {
+          return (
+            <ServerHitRow
+              key={`s${r.hit.id}`}
+              h={r.hit}
+              text={text}
+              onOpen={(h) => onOpenServer(h, { dm: { ...dm, more: false }, srv: { ...srv, more: false } })}
+            />
+          );
+        }
         const d = byId.get(r.hit.conversationId);
         return d ? <DmHitRow key={`d${r.hit.id}`} h={r.hit} dm={d} text={text} kind={undefined} meId={meId} onOpen={onOpenDm} /> : null;
       })}

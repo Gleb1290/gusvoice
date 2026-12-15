@@ -28,6 +28,9 @@ import { Goose } from './Goose';
 import { RecountNotice } from './RecountNotice';
 import { Icon } from './Icon';
 
+// Сборка для браузера подгружает стили кошелька, проверки JSX запускаются без DOM.
+if (typeof document !== 'undefined') void import('./walletDeck.css');
+
 /**
  * Почему за это время начислено именно столько.
  *
@@ -53,7 +56,7 @@ function AloneCapLine({ view }: { view: EconomyView }) {
   if (!view.canManage || !s || s.aloneCap === undefined || s.aloneCap <= 0 || earned === undefined) return null;
   const hours = aloneCapHours(s.aloneCap, s.ratePer5min, s.alonePercent);
   return (
-    <p className="muted" style={{ margin: '0 0 16px' }}>
+    <p className="muted wallet-deck-cap">
       За ожидание одному сегодня: {Math.min(earned, s.aloneCap)} из {s.aloneCap} {view.currencyName}
       {hours !== null && <> (порог — это ≈ {hoursLabel(hours)} одному с включённым микрофоном)</>}
     </p>
@@ -404,23 +407,26 @@ function PermanentLevelBlock({ level, stages, currency }: { level: LevelState; s
       <div className="level-bar" role="progressbar" aria-label="Прогресс постоянного уровня" aria-valuenow={Math.round(level.progress * 100)} aria-valuemin={0} aria-valuemax={100}>
         <span style={{ width: `${Math.round(level.progress * 100)}%` }} />
       </div>
-      {/* Лестница: пройденные ступени — обычным цветом, текущая — акцентом, будущие — приглушённо.
-          Числа — заработанные монеты, никакого перевода. */}
-      <ol className="level-stages" aria-label="Звания и сколько монет нужно">
-        {stages.map((s) => (
-          <li
-            key={s.title}
-            className={s.title === level.title ? 'level-stage-now' : s.at <= level.points ? 'level-stage-done' : undefined}
-          >
-            <span>{s.title}</span>
-            <b>{economyNumber.format(s.at)}</b>
-          </li>
-        ))}
-      </ol>
-      <div className="level-hint">
-        Считается от заработанных {currency}: за время в голосовом канале, пойманных гусей, дни подряд и начисление за прошлые вечера. Полученные типы в уровень
-        не идут — их дарят, а не зарабатывают.
-      </div>
+      <details className="level-details">
+        <summary>Правила постоянного уровня</summary>
+        {/* Лестница: пройденные ступени — обычным цветом, текущая — акцентом, будущие — приглушённо.
+            Числа — заработанные монеты, никакого перевода. */}
+        <ol className="level-stages" aria-label="Звания и сколько монет нужно">
+          {stages.map((s) => (
+            <li
+              key={s.title}
+              className={s.title === level.title ? 'level-stage-now' : s.at <= level.points ? 'level-stage-done' : undefined}
+            >
+              <span>{s.title}</span>
+              <b>{economyNumber.format(s.at)}</b>
+            </li>
+          ))}
+        </ol>
+        <div className="level-hint">
+          Считается от заработанных {currency}: за время в голосовом канале, пойманных гусей, дни подряд и начисление за прошлые вечера. Полученные типы в уровень
+          не идут — их дарят, а не зарабатывают.
+        </div>
+      </details>
     </div>
   );
 }
@@ -450,7 +456,10 @@ function StreakBlock({ streak, currency }: { streak: StreakView; currency: strin
         </span>
       </div>
       <div className="streak-caption">{streakCaption(streak, currency)}</div>
-      <div className="level-hint">{streakExplain(streak, currency)}</div>
+      <details className="level-details">
+        <summary>Как начисляется бонус серии</summary>
+        <div className="level-hint">{streakExplain(streak, currency)}</div>
+      </details>
     </div>
   );
 }
@@ -626,71 +635,15 @@ export function CoinWalletModal({
     }
   }
 
-  return (
-    <>
-    <div className="modal-overlay" onClick={onClose}>
-      <section className="modal wallet-modal" role="dialog" aria-modal="true" aria-labelledby="wallet-title" onClick={(e) => e.stopPropagation()}>
-        <div className="admin-head">
-          <h2 id="wallet-title">Мой кошелёк</h2>
-          {/* Приветствие можно перечитать: первый показ один на человека, а вопрос «откуда монеты»
-              возникает и через месяц. */}
-          <button type="button" className="wallet-how" onClick={() => setWelcomeOpen(true)}>
-            Как это работает
-          </button>
-          {recapKind && (
-            <button type="button" className="wallet-how wallet-recap" onClick={() => openRecap({ serverId, kind: recapKind })}>
-              Итоги
-            </button>
-          )}
-          <button type="button" className="icon-close" title="Закрыть" onClick={onClose}>
-            <Icon name="close" size={18} />
-          </button>
-        </div>
-
-        {/* 🔴 Статус «отошёл» стоит денег — и человек должен видеть это ЗДЕСЬ, а не догадываться по
-            медленно растущему числу. Первый же день показал, как тихо это бывает: двое застряли в
-            «Отошёл» ещё со старой сборки (она не помечала авто-уход как авто, поэтому автоматика их
-            не возвращала) — играли и получали четверть, не зная об этом. */}
-        {me?.status === 'away' && view.awayPercent !== null && view.awayPercent < 100 && (
-          <div className="wallet-away" role="status">
-            Ты в статусе «Отошёл» — начисляется {view.awayPercent} % ставки. Смени статус на «В сети»,
-            если ты на месте.
-          </div>
-        )}
-
-        <div className="wallet-summary">
-          <div><span>Баланс</span><strong>{economyNumber.format(view.wallet.balance)} {view.currencyName}</strong></div>
-          <div><span>За всё время</span><strong>{economyNumber.format(view.wallet.earnedTotal)} {view.currencyName}</strong></div>
-          {!view.seasonRank && (
-            <div><span>{view.season.name}</span><strong>{economyNumber.format(view.wallet.seasonEarned)} {view.currencyName}</strong></div>
-          )}
-        </div>
-        <AloneCapLine view={view} />
-
-        {view.seasonRank
-          ? <LevelBlock rank={view.seasonRank} level={view.level} currency={view.currencyName} seasonName={view.season.name} />
-          : view.level && <PermanentLevelBlock level={view.level} stages={view.levelStages ?? []} currency={view.currencyName} />}
-        {view.streak && <StreakBlock streak={view.streak} currency={view.currencyName} />}
-
-        {gamesOn && <MyGameTitles serverId={serverId} />}
-        {gamesOn && (
-          <div className="seg gb-seg wallet-board-tabs" role="tablist" aria-label="Таблица">
-            <button type="button" role="tab" aria-selected={boardTab === 'earned'} className={boardTab === 'earned' ? 'on' : ''} onClick={() => setBoardTab('earned')}>
-              Заработок
-            </button>
-            <button type="button" role="tab" aria-selected={boardTab === 'games'} className={boardTab === 'games' ? 'on' : ''} onClick={() => setBoardTab('games')}>
-              Игры
-            </button>
-          </div>
-        )}
-        {gamesOn && boardTab === 'games' ? (
-          <GameBoardSection serverId={serverId} currency={view.currencyName} />
-        ) : (
-          <LeaderboardSection board={board} meId={me?.id} currency={view.currencyName} />
-        )}
-
-        <ShopSection view={view} serverId={serverId} />
-
+  const latest = ledger?.[0];
+  const history = (
+    <details className="wallet-deck-disclosure wallet-deck-history">
+      <summary>
+        <Icon name="clock" size={17} />
+        <span>История операций</span>
+        <Icon name="chevron-down" size={17} />
+      </summary>
+      <div className="wallet-deck-disclosure-body">
         <h3>Последние операции</h3>
         {/* 🔴 Двадцати хватает на «что было только что» — за этим сюда и заходят. Длинный список
             отжимал бы вниз всё остальное и всё равно не читался бы (решение 03.09).
@@ -744,30 +697,143 @@ export function CoinWalletModal({
             )}
           </div>
         )}
+      </div>
+    </details>
+  );
 
-        {/* 🔴 Два РАЗНЫХ выключателя. Тому, кому надоели типы, не за что переставать зарабатывать —
-            поэтому «не принимать типы» отдельно от «не участвовать» (#122). */}
-        <label className="wallet-opt-out">
-          <input
-            type="checkbox"
-            checked={view.wallet.tipsOptOut}
-            disabled={optOutBusy || view.wallet.optedOut}
-            onChange={(e) => void patchMe({ tipsOptOut: e.target.checked })}
-          />
-          <span>
-            <strong>Не принимать типы</strong>
-            <small>Монеты продолжают начисляться. Отправителю не сообщаем, что вы отключили приём.</small>
-          </span>
-        </label>
-        <label className="wallet-opt-out">
-          <input type="checkbox" checked={view.wallet.optedOut} disabled={optOutBusy} onChange={(e) => void patchMe({ optedOut: e.target.checked })} />
-          <span>
-            <strong>Не участвовать в экономике</strong>
-            <small>Монеты не начисляются и вам нельзя типнуть. И сами вы, пока это включено, не сможете ни типать, ни покупать в лавке, ни ловить гуся.</small>
-          </span>
-        </label>
-        {optOutError && <div className="error">Не удалось изменить участие: {optOutError}</div>}
-        <GamesBlock serverId={serverId} view={view} onViewChange={onViewChange} />
+  return (
+    <>
+    <div className="modal-overlay" onClick={onClose}>
+      <section className="modal wallet-modal wallet-deck" role="dialog" aria-modal="true" aria-labelledby="wallet-title" onClick={(e) => e.stopPropagation()}>
+        <header className="wallet-deck-head">
+          <h2 id="wallet-title">Мой кошелёк</h2>
+          <div className="wallet-deck-actions">
+            <button type="button" className="wallet-how" onClick={() => setWelcomeOpen(true)}>
+              Как это работает
+            </button>
+            {recapKind && (
+              <button type="button" className="wallet-how wallet-recap" onClick={() => openRecap({ serverId, kind: recapKind })}>
+                Итоги
+              </button>
+            )}
+            <button type="button" className="icon-close" title="Закрыть" aria-label="Закрыть кошелёк" onClick={onClose}>
+              <Icon name="close" size={18} />
+            </button>
+          </div>
+        </header>
+
+        {/* 🔴 Статус «отошёл» стоит денег — и человек должен видеть это ЗДЕСЬ, а не догадываться по
+            медленно растущему числу. Первый же день показал, как тихо это бывает: двое застряли в
+            «Отошёл» ещё со старой сборки (она не помечала авто-уход как авто, поэтому автоматика их
+            не возвращала) — играли и получали четверть, не зная об этом. */}
+        {me?.status === 'away' && view.awayPercent !== null && view.awayPercent < 100 && (
+          <div className="wallet-away" role="status">
+            Ты в статусе «Отошёл» — начисляется {view.awayPercent} % ставки. Смени статус на «В сети»,
+            если ты на месте.
+          </div>
+        )}
+
+        <div className="wallet-deck-overview">
+          <div className="wallet-deck-balance">
+            <div className="wallet-deck-balance-copy">
+              <h3>Баланс</h3>
+              <strong>{economyNumber.format(view.wallet.balance)} <span>{view.currencyName}</span></strong>
+            </div>
+            <span className="wallet-deck-coin" aria-hidden="true">
+              {view.iconUrl && <img src={view.iconUrl} alt="" />}
+            </span>
+          </div>
+          <div className="wallet-deck-latest">
+            <h3>Последняя операция</h3>
+            {latest ? (
+              <>
+                <div className="wallet-deck-latest-line">
+                  <strong>{ledgerText(latest, nameOf)}</strong>
+                  <b className={latest.amount < 0 ? 'wallet-negative' : 'wallet-positive'}>
+                    {amountText(latest.amount)}
+                  </b>
+                </div>
+                <time dateTime={latest.createdAt}>
+                  {new Date(latest.createdAt).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' })}
+                </time>
+              </>
+            ) : (
+              <p>{ledgerError ? 'Журнал недоступен' : ledger ? 'Операций пока нет' : 'Загружаю журнал…'}</p>
+            )}
+          </div>
+          {history}
+        </div>
+
+        <section className="wallet-deck-panel" aria-labelledby="wallet-season-title">
+          <h3 id="wallet-season-title">Сезон и уровень</h3>
+          <dl className="wallet-deck-totals">
+            {!view.seasonRank && (
+              <div><dt>{view.season.name}</dt><dd>{economyNumber.format(view.wallet.seasonEarned)} {view.currencyName}</dd></div>
+            )}
+            <div><dt>Заработано за всё время</dt><dd>{economyNumber.format(view.wallet.earnedTotal)} {view.currencyName}</dd></div>
+          </dl>
+          {view.seasonRank
+            ? <LevelBlock rank={view.seasonRank} level={view.level} currency={view.currencyName} seasonName={view.season.name} />
+            : view.level && <PermanentLevelBlock level={view.level} stages={view.levelStages ?? []} currency={view.currencyName} />}
+          {view.streak && <StreakBlock streak={view.streak} currency={view.currencyName} />}
+        </section>
+
+        <div className="wallet-deck-panel wallet-deck-board">
+          {gamesOn && <MyGameTitles serverId={serverId} />}
+          {gamesOn && (
+            <div className="seg gb-seg wallet-board-tabs" role="tablist" aria-label="Таблица">
+              <button type="button" role="tab" aria-selected={boardTab === 'earned'} className={boardTab === 'earned' ? 'on' : ''} onClick={() => setBoardTab('earned')}>
+                Заработок
+              </button>
+              <button type="button" role="tab" aria-selected={boardTab === 'games'} className={boardTab === 'games' ? 'on' : ''} onClick={() => setBoardTab('games')}>
+                Игры
+              </button>
+            </div>
+          )}
+          {gamesOn && boardTab === 'games' ? (
+            <GameBoardSection serverId={serverId} currency={view.currencyName} />
+          ) : (
+            <LeaderboardSection board={board} meId={me?.id} currency={view.currencyName} />
+          )}
+        </div>
+
+        <section className="wallet-deck-panel">
+          <ShopSection view={view} serverId={serverId} />
+        </section>
+
+        <details className="wallet-deck-disclosure">
+          <summary>
+            <Icon name="settings" size={17} />
+            <span>Настройки участия</span>
+            <Icon name="chevron-down" size={17} />
+          </summary>
+          <div className="wallet-deck-disclosure-body wallet-deck-settings">
+            <AloneCapLine view={view} />
+            {/* 🔴 Два РАЗНЫХ выключателя. Тому, кому надоели типы, не за что переставать зарабатывать —
+                поэтому «не принимать типы» отдельно от «не участвовать» (#122). */}
+            <label className="wallet-opt-out">
+              <input
+                type="checkbox"
+                checked={view.wallet.tipsOptOut}
+                disabled={optOutBusy || view.wallet.optedOut}
+                onChange={(e) => void patchMe({ tipsOptOut: e.target.checked })}
+              />
+              <span>
+                <strong>Не принимать типы</strong>
+                <small>Монеты продолжают начисляться. Отправителю не сообщаем, что вы отключили приём.</small>
+              </span>
+            </label>
+            <label className="wallet-opt-out">
+              <input type="checkbox" checked={view.wallet.optedOut} disabled={optOutBusy} onChange={(e) => void patchMe({ optedOut: e.target.checked })} />
+              <span>
+                <strong>Не участвовать в экономике</strong>
+                <small>Монеты не начисляются и вам нельзя типнуть. И сами вы, пока это включено, не сможете ни типать, ни покупать в лавке, ни ловить гуся.</small>
+              </span>
+            </label>
+            {optOutError && <div className="error">Не удалось изменить участие: {optOutError}</div>}
+            <GamesBlock serverId={serverId} view={view} onViewChange={onViewChange} />
+          </div>
+        </details>
       </section>
     </div>
     {/* Сосед окна кошелька, а не потомок: клик по подложке карточки иначе всплыл бы и закрыл кошелёк. */}

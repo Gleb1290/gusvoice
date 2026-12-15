@@ -718,7 +718,7 @@ export function connectGateway(): void {
         if (!store.applyWheelEvent(msg)) ensureWheel(msg.serverId);
         const me = store.user?.id;
         const sceneOpen = store.activitiesOpen?.serverId === msg.serverId && store.activitiesOpen.view === 'wheel';
-        const iBet = !!me && !!before?.round?.bets.some((b) => b.userId === me);
+        const iBet = !!me && before?.round?.id === msg.last.id && before.round.bets.some((b) => b.userId === me);
         // Сундук сорван, а человек ставил в раунде — пушечный выстрел (этап 7) вместо обычного выигрыша.
         if (!sceneOpen && iBet && msg.last.jackpotHit && !store.selfDeafened) playSound('wheelJackpot');
         else if (!sceneOpen && iBet && msg.last.winners.some((w) => w.userId === me) && !store.selfDeafened) playSound('wheelWin');

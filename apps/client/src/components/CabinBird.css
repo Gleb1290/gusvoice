@@ -1,0 +1,21 @@
+.cabin-bird { display:block; width:100%; height:100%; pointer-events:none; overflow:visible; position:relative; top:-5%; }
+/* The PNG and the vector layers must appear together on a cold load. */
+.dc-goose .cabin-bird[data-pending] { visibility:hidden }
+.cabin-bird .breath { transform-origin:150px 319px }
+.cabin-bird .head { transform-origin:152px 176px }
+.cabin-bird .ribbon { transform-origin:101px 273px }
+.cabin-bird .folded { transform-origin:101px 199px }
+.cabin-bird .salute { transform-origin:191px 201px }
+@media(prefers-reduced-motion:no-preference) {
+ .cabin-bird .breath { animation: cabin-breathe 3.8s ease-in-out infinite }
+ .cabin-bird .ribbon { animation: cabin-wind 1.9s ease-in-out infinite alternate-reverse }
+ .cabin-bird .folded { animation: cabin-wind 3.8s ease-in-out infinite alternate }
+ .cabin-bird .head { animation: cabin-tilt 7s ease-in-out infinite }
+ .cabin-bird .salute { animation: cabin-salute 7s ease-in-out infinite }
+ .cabin-bird.sea :is(.head,.breath,.ribbon,.folded,.salute) { animation-delay:-3.2s }
+ .lost .cabin-bird .salute { animation:none }
+}
+@keyframes cabin-breathe { 0%,100% {transform:scaleY(1)} 50% {transform:scaleY(.984)} }
+@keyframes cabin-wind { from {transform:rotate(-3deg)} to {transform:rotate(5deg)} }
+@keyframes cabin-tilt { 0%,55%,100% {transform:rotate(0)} 67% {transform:rotate(3deg)} 79% {transform:rotate(-3deg)} }
+@keyframes cabin-salute { 0%,55%,95%,100% {transform:rotate(0)} 63% {transform:rotate(2deg)} 74% {transform:rotate(-6deg)} 83% {transform:rotate(-4deg)} }

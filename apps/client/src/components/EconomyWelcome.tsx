@@ -153,7 +153,7 @@ const SLIDES: Slide[] = [
   },
 ];
 
-export function EconomyWelcome({ onClose }: { onClose: () => void }) {
+export function EconomyWelcome({ onClose, compact = false }: { onClose: () => void; compact?: boolean }) {
   const [step, setStep] = useState(0);
   const economy = useStore((s) => {
     const id = s.bootstrap?.server.id;
@@ -168,14 +168,21 @@ export function EconomyWelcome({ onClose }: { onClose: () => void }) {
    * ни ронять приложение — худшее, что случится, окно покажется ещё раз при следующем входе.
    */
   function close() {
+    const { instanceEpoch, user } = useStore.getState();
     onClose();
     api
       .updateProfile({ economyWelcomeSeen: true })
-      .then((me) => setAuth(me))
+      .then((me) => {
+        const current = useStore.getState();
+        if (current.instanceEpoch === instanceEpoch && current.user && current.user.id === user?.id && user?.id === me.id) {
+          setAuth({ ...current.user, economyWelcomeSeen: true });
+        }
+      })
       .catch(() => {});
   }
 
   useEffect(() => {
+    if (compact) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
       else if (e.key === 'ArrowRight') setStep((s) => Math.min(SLIDES.length - 1, s + 1));
@@ -184,7 +191,19 @@ export function EconomyWelcome({ onClose }: { onClose: () => void }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [compact]);
+
+  if (compact) return (
+    <div className="eco-intro">
+      <button type="button" className="eco-intro-open" onClick={() => useStore.getState().setEconomyWelcomeOpen(true)}>
+        <img src={economy?.iconUrl || coinIcon} width={22} height={22} alt="" />
+        Как получить монеты?
+      </button>
+      <button type="button" className="icon-close" aria-label="Скрыть подсказку о монетах" onClick={close}>
+        <Icon name="close" size={16} />
+      </button>
+    </div>
+  );
 
   const slide = SLIDES[step];
   const rank = economy?.seasonRank;

@@ -1,11 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { formatDuration } from '../attachRules';
 import { galleryOriginal, galleryThumb, type GalleryItem } from '../nativeMedia';
 import { Icon } from './Icon';
-
 /** Что листает просмотр: элемент своей галереи или готовый файл (снимок системной камеры). */
-export type PickEntry = { kind: 'gallery'; item: GalleryItem } | { kind: 'file'; file: File; url: string; video: boolean };
+export type PickEntry= { kind: 'gallery'; item: GalleryItem } | { kind: 'file'; file: File; url: string; video: boolean };
+
+export type PickSendTarget =
+  | { kind: 'gallery'; items: readonly GalleryItem[]; selected: boolean; label: string }
+  | { kind: 'file'; entry: Extract<PickEntry, { kind: 'file' }>; label: string };
+
+/** Лента, подпись и отправка читают один набор в одном порядке. */
+export function pickSendTarget(entry: PickEntry, chosen: readonly GalleryItem[]): PickSendTarget {
+  const singleLabel = (video: boolean) => video ? 'Отправить это видео' : 'Отправить это фото';
+  if (entry.kind === 'file') return { kind: 'file', entry, label: singleLabel(entry.video) };
+  return chosen.length
+    ? { kind: 'gallery', items: chosen, selected: true, label: 'Отправить выбранные · ' + chosen.length }
+    : { kind: 'gallery', items: [entry.item], selected: false, label: singleLabel(entry.item.kind === 'video') };
+}
 
 /** Сторона картинки просмотра в пикселях устройства: экран × плотность, не больше предела моста (`MediaBridge.thumb`, 1440). */
 export function viewerPx(cssWidth: number, dpr: number): number {
@@ -22,6 +34,17 @@ const FULL_NEAR = 1;
  * см. `docs/codemap/client.md`, «порция 4»); замер эмулятора 10.10 — в карте.
  */
 export const VIEW_AUTO_VIDEO_BYTES = 64 * 1024 * 1024;
+
+const targetCellStyle = {
+  position: 'relative', display: 'grid', placeItems: 'center', flex: '0 0 48px',
+  height: 48, background: '#262626', borderRadius: 6,
+} as const;
+const targetImageStyle = { width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' } as const;
+const targetCheckStyle = {
+  position: 'absolute', right: 2, bottom: 2, display: 'flex', alignItems: 'center', gap: 1,
+  minHeight: 16, padding: '0 3px', borderRadius: 8, background: 'var(--accent)',
+  color: 'var(--accent-ink)', fontSize: 11,
+} as const;
 
 type FullJob = { url: string | null; cancel: () => void; got: number; failed: boolean; lastTick: number };
 
@@ -48,6 +71,9 @@ export function MediaPickViewer({
   caption,
   counter,
   busy,
+  note,
+  chosen = [],
+  renderThumb,
   onCaption,
   onToggle,
   onSend,
@@ -62,10 +88,12 @@ export function MediaPickViewer({
   caption: string;
   counter: { text: string; over: boolean } | null;
   busy: boolean;
+  note?: string | null;
+  chosen?: readonly GalleryItem[];
+  renderThumb?: (item: GalleryItem) => ReactNode;
   onCaption: (text: string) => void;
   onToggle: (item: GalleryItem) => void;
-  /** Отправить: `entry` — открытый сейчас (если выбора нет, уходит он). */
-  onSend: (entry: PickEntry) => void;
+  onSend: (entry: PickEntry, target: PickSendTarget) => void;
   onClose: () => void;
   /** Предел файла беседы: крупнее — не тянем (и не отправить). */
   maxBytes?: number;
@@ -177,6 +205,7 @@ export function MediaPickViewer({
   const n = entry.kind === 'gallery' ? numberOf(entry.item) : 0;
   const video = entry.kind === 'gallery' ? entry.item.kind === 'video' : entry.video;
   const many = entries.length > 1;
+  const target = pickSendTarget(entry, chosen);
   const go = (d: number) => setIndex((i) => Math.min(entries.length - 1, Math.max(0, i + d)));
 
   return createPortal(
@@ -246,6 +275,7 @@ export function MediaPickViewer({
             type="button"
             className={`pick-check${n ? ' on' : ''}`}
             aria-pressed={n > 0}
+            disabled={busy}
             aria-label={n ? `Выбрано ${n}, убрать` : 'Выбрать'}
             onClick={() => onToggle(entry.item)}
           >
@@ -253,8 +283,26 @@ export function MediaPickViewer({
           </button>
         )}
       </div>
+      <ol className="pick-send-targets" aria-label="Будут отправлены" style={{
+        display: 'flex', gap: 8, margin: 0, padding: '6px 10px', overflowX: 'auto', listStyle: 'none',
+      }}>
+        {target.kind === 'file' ? (
+          <li aria-label={target.entry.file.name} style={targetCellStyle}>
+            {target.entry.video ? <Icon name="play" size={18} /> : <img src={target.entry.url} alt="" style={targetImageStyle} />}
+            <span className="pick-target-check" aria-hidden="true" style={targetCheckStyle}><Icon name="check" size={12} /></span>
+          </li>
+        ) : target.items.map((item, position) => (
+          <li key={item.id} aria-label={item.name || (item.kind === 'video' ? 'Видео' : 'Фото')} style={targetCellStyle}>
+            {renderThumb?.(item) ?? <Icon name={item.kind === 'video' ? 'play' : 'photo'} size={18} />}
+            <span className="pick-target-check" aria-hidden="true" style={targetCheckStyle}>
+              <Icon name="check" size={12} />{target.selected && position + 1}
+            </span>
+          </li>
+        ))}
+      </ol>
+      {note && <div className="pick-send-note" role="status" style={{ padding: '0 10px' }}>{note}</div>}
       <div className="pick-bar">
-        <label className="gal-caption">
+        <label className="gal-caption" style={{ minWidth: 0 }}>
           <textarea
             rows={1}
             value={caption}
@@ -272,8 +320,10 @@ export function MediaPickViewer({
             </span>
           )}
         </label>
-        <button type="button" className="gal-send-btn" aria-label="Отправить" disabled={busy} onClick={() => onSend(entry)}>
-          <Icon name="send" size={22} />
+        <button type="button" className="gal-send-btn pick-send-action" disabled={busy}
+          style={{ width: 'auto', maxWidth: '55%', padding: '0 10px', whiteSpace: 'normal' }}
+          onClick={() => onSend(entry, target)}>
+          {target.label}
         </button>
       </div>
     </div>,

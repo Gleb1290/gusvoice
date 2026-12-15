@@ -104,18 +104,18 @@ export const purgeOldDiagReports = createDiagReportPurger({
   },
 });
 
-/**
- * Сколько держим сырые срезы присутствия в голосе (экономика GusCoins, шаг 0).
- *
- * Претензия Codex, и справедливая: у этих данных не было срока хранения вовсе. Это записи о том,
- * кто сколько часов сидел в голосе — держать их вечно нельзя ни из приличия, ни из соображений
- * объёма.
- *
- * Девяносто дней, потому что столько нужно самой задаче: неделя на первичный подбор ставки, дальше
- * запас на пересмотр, когда станет видно, как цифры плывут от месяца к месяцу. Всё старше — балласт:
- * постоянной записью станет журнал начислений (`coin_ledger`), а не эти срезы.
- */
-export const VOICE_ACTIVITY_TTL_DAYS = 90;
+/** Полный год для итогов и полгода на их подготовку. Храним срезы присутствия без аудио. */
+export const VOICE_ACTIVITY_TTL_MONTHS = 18;
+
+function voiceActivityCutoff(now: Date): Date {
+  const cutoff = new Date(now.getTime());
+  // 31 августа минус 18 месяцев — последний день февраля. Сразу сдвигать 31-е нельзя:
+  // Date перенесёт лишние дни в март и уборка удалит ещё несколько суток.
+  cutoff.setUTCMonth(now.getUTCMonth() - VOICE_ACTIVITY_TTL_MONTHS, 1);
+  const lastDay = new Date(Date.UTC(cutoff.getUTCFullYear(), cutoff.getUTCMonth() + 1, 0)).getUTCDate();
+  cutoff.setUTCDate(Math.min(now.getUTCDate(), lastDay));
+  return cutoff;
+}
 
 /**
  * Уборщик срезов присутствия. Форма та же, что у отчётов диагностики (граница СТРОГАЯ: срез ровно
@@ -125,14 +125,13 @@ export const VOICE_ACTIVITY_TTL_DAYS = 90;
  * общая функция с именем про диагностику, которая на деле чистит и голосовую статистику, читается
  * как ошибка, и однажды кто-то поправит «лишний» срок не в той таблице.
  */
-export function createVoiceActivityPurger(deps: DiagPurgerDeps): () => Promise<number> {
-  return () => deps.deleteOlderThan(diagCutoff(deps.now(), deps.ttlDays ?? VOICE_ACTIVITY_TTL_DAYS));
+export function createVoiceActivityPurger(deps: Pick<DiagPurgerDeps, 'now' | 'deleteOlderThan'>): () => Promise<number> {
+  return () => deps.deleteOlderThan(voiceActivityCutoff(deps.now()));
 }
 
 /** Убрать срезы присутствия старше срока. Возвращает, сколько удалено. */
 export const purgeOldVoiceActivity = createVoiceActivityPurger({
   now: () => new Date(),
-  ttlDays: VOICE_ACTIVITY_TTL_DAYS,
   deleteOlderThan: async (cutoff) => {
     const deleted = await db
       .delete(voiceActivity)
@@ -164,7 +163,7 @@ export function startDailyCleanup(): void {
     // Снова отдельным try — по той же причине: уборки не связаны ничем, кроме расписания.
     try {
       const n = await purgeOldVoiceActivity();
-      if (n > 0) console.log(`[cleanup] purged ${n} voice-activity sample(s) older than ${VOICE_ACTIVITY_TTL_DAYS}d`);
+      if (n > 0) console.log(`[cleanup] purged ${n} voice-activity sample(s) older than ${VOICE_ACTIVITY_TTL_MONTHS} months`);
     } catch (err) {
       console.error('[cleanup] voice-activity purge failed:', (err as Error).message);
     }

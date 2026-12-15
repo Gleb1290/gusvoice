@@ -67,6 +67,7 @@ export function StreamPipButton({ track }: { track: TrackReference }) {
     <button
       type="button"
       className={`ctl${inPip ? ' open' : ''}`}
+      data-stream-pip-trigger={track.participant.identity}
       title={title}
       aria-pressed={inPip}
       onClick={() => {
@@ -162,6 +163,18 @@ function StreamPipView({ tracks, win }: { tracks: TrackReference[]; win: Window 
   const cells = pipLayout(tracks.length, focusIndex, w, h);
   const names = tracks.map((t) => nameOf(ownerOf(t.participant.identity), t.participant.name || t.participant.identity));
   const title = names.join(', ');
+  const restoreOpener = () => {
+    requestAnimationFrame(() => {
+      for (const id of ids) {
+        const opener = document.querySelector<HTMLElement>(`[data-stream-pip-trigger="${CSS.escape(id)}"]`);
+        if (!opener) continue;
+        // A hidden control first needs the frame to reveal its toolbar.
+        opener.closest<HTMLElement>('.screen-viewer')?.focus();
+        opener.focus();
+        break;
+      }
+    });
+  };
 
   useEffect(() => {
     win.document.title = `${title} — показ`;
@@ -174,6 +187,7 @@ function StreamPipView({ tracks, win }: { tracks: TrackReference[]; win: Window 
     closeStreamPip();
     showVoiceStage();
     focusMainWindow();
+    restoreOpener();
   };
 
   return (
@@ -200,7 +214,10 @@ function StreamPipView({ tracks, win }: { tracks: TrackReference[]; win: Window 
         <button type="button" className="ctl" title="Вернуться в приложение" onClick={back}>
           <Icon name="maximize" size={18} />
         </button>
-        <button type="button" className="ctl" title="Закрыть окошко" onClick={closeStreamPip}>
+        <button type="button" className="ctl" title="Закрыть окошко" onClick={() => {
+          closeStreamPip();
+          restoreOpener();
+        }}>
           <Icon name="close" size={18} />
         </button>
       </div>
@@ -238,7 +255,7 @@ function StreamPipTile({
   const hasAudio = audios.some((a) => a.participant.identity === id || a.participant.identity === ownerOf(id));
   const volPop = useStreamVolumePop();
   const qualityPref = useStreamQuality();
-  const [qualityAt, setQualityAt] = useState<HTMLElement | null>(null);
+  const [qualityAt, setQualityAt] = useState<{ button: HTMLButtonElement; keyboard: boolean } | null>(null);
 
   // Держим подписку на кадр сами: сцены может не быть (ушли в текстовый канал), а карточка-снимок
   // отписывается. Слой выбирает `VoiceConnection` (`wantedLayer`, `inPip`).
@@ -260,7 +277,15 @@ function StreamPipTile({
       className={`screen-viewer stream-pip-tile${volPop.open || qualityAt ? ' ctl-on' : ''}`}
       style={style}
       data-pip-id={id}
+      tabIndex={0}
+      role="group"
+      aria-label={`Показ экрана: ${name}`}
       onClick={onFocus}
+      onKeyDown={(e) => {
+        if (!many || e.target !== e.currentTarget || (e.key !== 'Enter' && e.key !== ' ')) return;
+        e.preventDefault();
+        onFocus();
+      }}
     >
       <VideoTrack trackRef={track} className="screen-video" />
       <div className="screen-controls" onClick={stop} onDoubleClick={stop}>
@@ -284,19 +309,28 @@ function StreamPipTile({
           aria-haspopup="menu"
           aria-expanded={!!qualityAt}
           onClick={(e) => {
-            const btn = e.currentTarget;
-            setQualityAt((cur) => (cur ? null : btn));
+            const button = e.currentTarget;
+            const keyboard = e.detail === 0;
+            setQualityAt((cur) => (cur ? null : { button, keyboard }));
           }}
         >
           <Icon name="settings" size={18} />
         </button>
         {many && (
-          <button type="button" className="ctl" title="Убрать из окошка" onClick={() => removeFromStreamPip(id)}>
+          <button type="button" className="ctl" title="Убрать из окошка" onClick={(e) => {
+            const tile = e.currentTarget.closest('.stream-pip-tile');
+            const next = [...(tile?.parentElement?.querySelectorAll<HTMLElement>('.stream-pip-tile') ?? [])]
+              .find((el) => el !== tile);
+            removeFromStreamPip(id);
+            next?.focus();
+          }}>
             <Icon name="close" size={18} />
           </button>
         )}
       </div>
-      {qualityAt && <PipQualityMenu pub={pub} at={qualityAt} onClose={() => setQualityAt(null)} />}
+      {qualityAt && (
+        <PipQualityMenu pub={pub} at={qualityAt.button} keyboard={qualityAt.keyboard} onClose={() => setQualityAt(null)} />
+      )}
     </div>
   );
 }
@@ -314,11 +348,13 @@ const MENU_PAD = 8;
 function PipQualityMenu({
   pub,
   at,
+  keyboard,
   onClose,
 }: {
   pub: RemoteTrackPublication | undefined;
   /** Кнопка ⚙: от неё место меню; щелчок по ней — не «мимо» (она сама открывает и закрывает). */
   at: HTMLElement;
+  keyboard: boolean;
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -326,6 +362,16 @@ function PipQualityMenu({
   const { checked, choices, items } = streamQualityMenu(pref, pub);
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   const [receiving, setReceiving] = useState<string | null>(null);
+  const placed = !!place;
+
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    if (placed && keyboard) menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    return () => {
+      // Вернуть клавиатуру только если пользователь ещё не перенёс фокус за пределы меню.
+      if (menu?.contains(menu.ownerDocument.activeElement)) at.focus();
+    };
+  }, [placed, keyboard, at]);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -397,6 +443,7 @@ function PipQualityMenu({
           active={q === checked}
           onClick={() => {
             setStreamQuality(q);
+            at.focus();
             onClose();
           }}
         />

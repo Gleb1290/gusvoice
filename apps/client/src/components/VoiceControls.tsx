@@ -1,15 +1,14 @@
 import { useLocalParticipant, useRoomContext } from '@livekit/components-react';
 import { markDiag, setDiagSharing } from '../diag';
-import { createLocalScreenTracks, Track, VideoPreset, type LocalTrack, type TrackPublishOptions } from 'livekit-client';
+import { createLocalScreenTracks, Track, VideoPreset, type LocalTrack, type Room, type TrackPublishOptions } from 'livekit-client';
 import { useEffect, useRef, useState } from 'react';
-import { comboFromEvent, comboFromMouse, comboToKeyPacked, getHotkeys, isDesktop, isMobile, mouseButtonOf, subscribeHotkeys } from '../hotkeys';
+import { comboFromEvent, comboFromMouse, comboToKeyPacked, feedOwnsKey, getHotkeys, isDesktop, isMobile, mouseButtonOf, subscribeHotkeys } from '../hotkeys';
 import {
   nativeStreamAudioAvailable,
   onNativeKeyHotkey,
   onNativeMouseHotkey,
   setHotkeyKeys,
   setHotkeyMouseMask,
-  startNativeStreamAudio,
 } from '../nativeStreamAudio';
 import {
   gvForegroundWindow,
@@ -21,7 +20,7 @@ import {
   getNativeSource,
   hasNativeAudio,
   markNativeSharing,
-  setNativeAudio,
+  startNativeAudio,
   stopNativeAudio,
   stopNativeShare,
   switchNativeShare,
@@ -51,11 +50,13 @@ import { Icon } from './Icon';
 import { ScreenShareDialog, type ShareSwitchTarget } from './ScreenShareDialog';
 import { SoundboardPicker } from './SoundboardPicker';
 import { StreamDebugPanel } from './StreamDebugPanel';
+import { VoicePlaybackButton } from './VoiceChannelView';
 
-// Set once getDisplayMedia on this machine fails to start a system-audio source (common in WebView2 and
-// with some audio drivers). Subsequent shares then skip audio so the screen share itself never fails.
-// Module-level so it survives re-renders; resets on reload.
-let screenAudioBroken = false;
+function isScreenAudioSourceError(error: unknown): boolean {
+  const e = error as DOMException | undefined;
+  return e?.name === 'NotReadableError' && typeof e.message === 'string'
+    && /^could not start audio source[.!]?$/i.test(e.message.trim());
+}
 
 /**
  * Mic / deafen / screen-share controls. Deafen mutes incoming audio (handled by the
@@ -81,6 +82,7 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
   const { localParticipant, isScreenShareEnabled } = useLocalParticipant();
   const room = useRoomContext();
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [silentShareRoom, setSilentShareRoom] = useState<Room | null>(null);
   // Окно смены источника идущего показа (#237) — тот же `ScreenShareDialog` в режиме `switch`. `current` снимается
   // при открытии: пока окно открыто, источник меняется только им самим.
   const [switchDialog, setSwitchDialog] = useState<{ current: CurrentShare | null } | null>(null);
@@ -115,7 +117,8 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
   const toggleDeafen = toggleSelfDeafen;
 
   // Start the share with the user's saved quality (resolution / fps / codec / bitrate).
-  async function startShare() {
+  async function startShare(videoOnly = false) {
+    setSilentShareRoom(null);
     // Показ экрана из браузера — H.264 даже при выбранном VP9 (06.10): SDK для VP9 ломает слои (`webScreenSettings`).
     const s = webScreenSettings(getStreamSettings());
     const isCancel = (e: unknown) => {
@@ -128,7 +131,7 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
 
     // DESKTOP: share VIDEO ONLY (getDisplayMedia audio echoes our own voices and often won't start in
     // WebView2), and stream system audio NATIVELY — WASAPI capture that excludes GusVoice's voices.
-    if (isDesktop() && s.audio && nativeStreamAudioAvailable()) {
+    if (!videoOnly && isDesktop() && s.audio && nativeStreamAudioAvailable()) {
       try {
         await start(false);
         playSound('stream', useStore.getState().voice?.channelId);
@@ -137,15 +140,15 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
         return;
       }
       try {
-        setNativeAudio(await startNativeStreamAudio(room));
+        if (localParticipant.isScreenShareEnabled) await startNativeAudio(room);
       } catch (e) {
         toast('info', 'Системный звук стрима не подключён', String((e as Error)?.message ?? e));
       }
       return;
     }
 
-    // Skip audio if this machine has already proven it can't start an audio source (WebView2 / some drivers).
-    const wantAudio = s.audio && !screenAudioBroken;
+    // A confirmed source failure offers a video-only retry for this attempt.
+    const wantAudio = s.audio && !videoOnly;
     try {
       await start(wantAudio);
       playSound('stream', useStore.getState().voice?.channelId);
@@ -160,25 +163,12 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
       }
     } catch (e) {
       if (isCancel(e)) return;
-      // "Could not start audio source" (NotReadableError) and friends kill the WHOLE share. If we asked
-      // for audio, retry video-only so the stream still starts, and remember it for next time.
-      if (!wantAudio) {
-        toastError(e, 'Не удалось начать показ экрана');
+      if (wantAudio && isScreenAudioSourceError(e)) {
+        setSilentShareRoom(room);
+        toast('info', 'Источник звука не запустился', 'Повторите показ со звуком или выберите «Показать без звука».');
         return;
       }
-      screenAudioBroken = true;
-      try {
-        await start(false);
-        playSound('stream', useStore.getState().voice?.channelId);
-        toast('info', 'Показ экрана без звука', 'Источник системного звука не запустился на этом устройстве — стрим идёт без него.');
-      } catch (e2) {
-        if (isCancel(e2)) return;
-        if ((e2 as DOMException)?.name === 'InvalidStateError') {
-          toast('error', 'Нажмите «Показать экран» ещё раз', 'Запустим без системного звука.');
-          return;
-        }
-        toastError(e2, 'Не удалось начать показ экрана');
-      }
+      toastError(e, 'Не удалось начать показ экрана');
     }
   }
 
@@ -228,7 +218,7 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
     if (s.audio && nativeStreamAudioAvailable()) {
       try {
         // Window share → capture ONLY that window's process-tree audio; full-screen → everything minus us.
-        setNativeAudio(await startNativeStreamAudio(room, isWindow ? { sourceId } : undefined));
+        await startNativeAudio(room, isWindow ? { sourceId } : undefined);
       } catch (e) {
         toast('info', 'Системный звук стрима не подключён', String((e as Error)?.message ?? e));
       }
@@ -327,7 +317,7 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
         wantAudio,
         startAudio: wantAudio
           ? async () => {
-              setNativeAudio(await startNativeStreamAudio(room, target.isWindow ? { sourceId: target.sourceId } : undefined));
+              await startNativeAudio(room, target.isWindow ? { sourceId: target.sourceId } : undefined);
             }
           : null,
       });
@@ -408,7 +398,7 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
       const apub = localParticipant.getTrackPublication(Track.Source.ScreenShareAudio);
       // Звук через WASAPI (десктоп, `startShare` выше) идёт мимо браузерного захвата — его не трогаем.
       const nativeAudio = hasNativeAudio() || (isDesktop() && s.audio && nativeStreamAudioAvailable());
-      const wantAudio = s.audio && !screenAudioBroken && !nativeAudio;
+      const wantAudio = s.audio && !nativeAudio;
       try {
         fresh = await createLocalScreenTracks(webCaptureOptions({ ...s, audio: wantAudio }));
       } catch (e) {
@@ -590,11 +580,8 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
   // держать НЕЛЬЗЯ: этот компонент размонтируется при переходе в ЛС (сайдбар подменяется целиком), а
   // React зовёт cleanup и на размонтировании — трансляция обрывалась у всех зрителей.
 
-  // If the share ends some other way (the OS "stop sharing" bar, track error), tear down native audio too.
-  useEffect(() => {
-    if (!isScreenShareEnabled && hasNativeAudio()) void stopNativeAudio();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isScreenShareEnabled]);
+  // #277: у нативного показа isScreenShareEnabled всегда false. Остановку браузерного
+  // видео отслеживает VoiceConnection по снятию публикации, даже когда сайдбар закрыт.
 
   // NOTE: no "sharing your screen" indicator to hide — the native screen-share path captures via
   // libwebrtc (Rust), never getDisplayMedia, so WebView2 shows neither the picker plate nor the
@@ -649,7 +636,7 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
       if (useStore.getState().settingsOpen) return;
       const el = e.target as HTMLElement | null;
       if (el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable)) return;
-      fire(comboFromEvent(e), e);
+      if (!feedOwnsKey(e.code, el)) fire(comboFromEvent(e), e);
     };
     const onMouse = (e: MouseEvent) => {
       if (useStore.getState().settingsOpen) return; // don't fire while re-binding in settings
@@ -708,6 +695,7 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
     const onKeyDown = (packed: number) => {
       for (const combo of boundCombos()) {
         if (comboToKeyPacked(combo) === packed) {
+          if (feedOwnsKey(combo.split('+').pop() ?? null)) return;
           const fn = actionFor(combo);
           if (fn) dedupeFire(combo, fn);
           return;
@@ -757,6 +745,8 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
   // because useLocalParticipant re-renders on the local participant's TrackMuted/TrackUnmuted events.
   const streamAudioPub = localParticipant.getTrackPublication(Track.Source.ScreenShareAudio);
   const streamAudioMuted = streamAudioPub?.isMuted ?? false;
+  const browserShareWithoutAudio = isScreenShareEnabled && !nativeSharing && !isCameraShare()
+    && !streamAudioPub && getStreamSettings().audio && !(isDesktop() && nativeStreamAudioAvailable());
 
   /**
    * Кнопка саундборда (#21) — ОДНО объявление на обе раскладки дока.
@@ -832,6 +822,18 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
 
   return (
     <div className="voice-controls">
+      {silentShareRoom === room && !sharing && (
+        <button type="button" className="btn voice-share-audio-status" onClick={() => void startShare(true)}>
+          Показать без звука
+        </button>
+      )}
+      {browserShareWithoutAudio && (
+        <button type="button" className="btn voice-share-audio-status" title="Выбрать источник ещё раз со звуком"
+          onClick={() => void switchWebShare()}>
+          Идёт без звука · Повторить
+        </button>
+      )}
+      <VoicePlaybackButton />
       {/* Mic/deafen live in the always-visible SelfVoiceBar; the in-call dock passes `screenOnly` to
           avoid a second copy of them (it keeps only the screen-share). Hotkeys are a separate effect. */}
       {!screenOnly && (
@@ -846,7 +848,7 @@ export function VoiceControls({ screenOnly = false, wide = false }: { screenOnly
           <button
             type="button"
             className={`ctl ${selfDeafened ? 'off' : ''}`}
-            title={selfDeafened ? 'Включить звук' : 'Заглушить звук (деафен)'}
+            title={selfDeafened ? 'Снять деафен' : 'Заглушить звук (деафен)'}
             onClick={toggleDeafen}
           >
             <Icon name={selfDeafened ? 'headphones-off' : 'headphones'} size={20} />

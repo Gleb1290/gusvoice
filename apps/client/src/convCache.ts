@@ -145,56 +145,42 @@ export async function finishConvCacheWipes(): Promise<void> {
     return;
   }
   for (const k of keys) {
-    if (await deleteConvCache(k)) clearConvCacheWipe(k);
+    if (k.endsWith('|')) await deleteConvCacheForInstance(k.slice(0, -1));
+    else await deleteConvCache(k);
   }
+  await import('./recordedDraft').then((module) => module.finishRecordedDraftWipes(keys), () => {});
 }
 
-/**
- * Стереть запись человека (выход, удаление аккаунта, смена сервера). `true` — записи точно нет (стёрта или IndexedDB
- * тут нет вовсе); `false` — база не открылась или стирание не прошло: метку стирания НЕ снимать, иначе переписка
- * осталась бы на диске без напоминания дочистить.
- */
-export async function deleteConvCache(key: string | null): Promise<boolean> {
-  if (!key) return true;
+/** Стереть только снимок ЛС, например если его не удалось восстановить при входе. */
+export async function deleteConvCacheRecord(key: string): Promise<boolean> {
   if (noIndexedDb()) return true;
   const db = await openDb();
   if (!db) return false;
   try {
     const tx = db.transaction(STORE, 'readwrite');
     tx.objectStore(STORE).delete(key);
-    const ok = await done(tx);
-    return (await wipeVoiceDrafts()) && ok;
+    return await done(tx);
   } catch {
     return false;
   }
 }
 
-/**
- * База черновиков голосовых (`voiceDrafts.ts`, `DB_NAME`): записи там лежат по id ленты, а не человека — стираются вместе с
- * перепиской (ревью 08.10: после «Выйти» следующий вошедший в общей группе получал чужую запись в своё поле ввода).
- * Не через импорт `voiceDrafts`: модуль тянет React, а этот — нет. `false` — не стёрлась (метка стирания остаётся).
- */
-const VOICE_DRAFTS_DB = 'gv-voice-drafts';
-
-function wipeVoiceDrafts(): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.deleteDatabase(VOICE_DRAFTS_DB);
-      req.onsuccess = () => resolve(true);
-      req.onerror = () => resolve(false);
-      req.onblocked = () => resolve(false);
-    } catch {
-      resolve(false);
-    }
-  });
+/** Выход или удаление записи реестра. Метка остаётся, пока обе базы не подтвердят стирание. */
+export async function deleteConvCache(key: string | null): Promise<boolean> {
+  if (!key) return true;
+  markConvCacheWipe(key);
+  const [record, drafts] = await Promise.all([
+    deleteConvCacheRecord(key),
+    import('./recordedDraft').then((module) => module.wipeRecordedDrafts({ owner: key }), () => false),
+  ]);
+  if (record && drafts) clearConvCacheWipe(key);
+  return record && drafts;
 }
 
-/** Стереть все записи инстанса (его убрали из реестра): ключ начинается с его части. */
-export async function deleteConvCacheForInstance(instance: string | null | undefined): Promise<void> {
-  if (!instance) return;
-  const prefix = `${convCacheInstancePart(instance)}|`;
+async function deleteConvCacheRecordsByPrefix(prefix: string): Promise<boolean> {
+  if (noIndexedDb()) return true;
   const db = await openDb();
-  if (!db) return;
+  if (!db) return false;
   try {
     const tx = db.transaction(STORE, 'readwrite');
     const store = tx.objectStore(STORE);
@@ -202,10 +188,22 @@ export async function deleteConvCacheForInstance(instance: string | null | undef
     req.onsuccess = () => {
       for (const k of req.result) if (typeof k === 'string' && k.startsWith(prefix)) store.delete(k);
     };
-    await done(tx);
+    return await done(tx);
   } catch {
-    /* нечего стирать */
+    return false;
   }
+}
+
+/** Удалён весь инстанс. В метке префикса после разделителя нет id пользователя. */
+export async function deleteConvCacheForInstance(instance: string | null | undefined): Promise<void> {
+  if (!instance) return;
+  const prefix = `${convCacheInstancePart(instance)}|`;
+  markConvCacheWipe(prefix);
+  const [records, drafts] = await Promise.all([
+    deleteConvCacheRecordsByPrefix(prefix),
+    import('./recordedDraft').then((module) => module.wipeRecordedDrafts({ prefix }), () => false),
+  ]);
+  if (records && drafts) clearConvCacheWipe(prefix);
 }
 
 /**

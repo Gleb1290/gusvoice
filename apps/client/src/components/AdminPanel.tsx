@@ -196,7 +196,7 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
           onClose={onClose}
         />
 
-        {error && (
+        {currentSection.refreshable && error && (
           <div className="error" role="alert">
             {error}
           </div>
@@ -204,7 +204,7 @@ export function AdminPanel({ onClose }: { onClose: () => void }) {
 
         {tab === 'instance' ? (
           <div className="admin-scroll" id="admin-panel-body" role="tabpanel" aria-labelledby="admin-tab-instance">
-            <InstanceSettingsPanel />
+            <InstanceSettingsPanel key={homeId ?? 'active'} />
             <SoundboardAdmin />
           </div>
         ) : tab === 'reports' ? (

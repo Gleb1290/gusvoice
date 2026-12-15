@@ -1,0 +1,178 @@
+/* The glass and the joinery share a coordinate system. The horizon moves
+   inside it, while the near props stay anchored to the viewport. */
+.dc-cabin .dc-scenery {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+}
+.dc-scenery .dc-room {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  width: clamp(100%, 174cqh, 158%);
+  height: clamp(100%, 44cqw, 129%);
+  background: #10373c url('../assets/duel/cabin.webp') center / 100% 100% no-repeat;
+}
+.dc-scenery .dc-windows { display: none; }
+@supports (mask-image: url("")) or (-webkit-mask-image: url("")) {
+  .dc-scenery .dc-windows {
+    display: block;
+    position: absolute;
+    inset: 0;
+    -webkit-mask: url('../assets/duel/panes.svg') center / 100% 100% no-repeat;
+    mask: url('../assets/duel/panes.svg') center / 100% 100% no-repeat;
+  }
+}
+.dc-scenery .dc-harbour {
+  position: absolute;
+  left: 18.5%;
+  top: 7.8%;
+  width: 67.4%;
+  height: 43.8%;
+  background: url('../assets/duel/harbour.webp') center / 100% 100% no-repeat;
+}
+.dc-scenery .dc-beacon {
+  position: absolute;
+  left: 33.1%;
+  top: 38.3%;
+  width: 36%;
+  height: 20%;
+  transform-origin: left center;
+  translate: 0 -50%;
+  clip-path: polygon(0 46%, 100% 0, 100% 100%, 0 54%);
+  background: linear-gradient(90deg, #fff2a1e8, #fffac52b 72%, transparent);
+}
+.dc-scenery .dc-harbour::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 4% 12% at 33.1% 38.3%, #fffcdc, #ffae2c8a 20%, transparent 86%);
+}
+.dc-scenery .dc-sloop {
+  position: absolute;
+  left: 42%;
+  bottom: 24%;
+  width: 8.5%;
+  height: 16%;
+  aspect-ratio: 128 / 90;
+  background: url('../assets/duel/sloop.svg') center / contain no-repeat;
+}
+.dc-scenery .dc-glitter {
+  position: absolute;
+  inset: 75% 29% 1% 50%;
+  background:
+    radial-gradient(ellipse 17% 3% at 55% 11%, #fff, transparent),
+    radial-gradient(ellipse 27% 4% at 44% 34%, #fff8ac, transparent),
+    radial-gradient(ellipse 12% 2% at 65% 49%, #dbffff, transparent),
+    radial-gradient(ellipse 20% 5% at 33% 63%, #fff, transparent);
+}
+.dc-scenery .dc-room::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 52% 12% at 50% 62%, #00081d70, transparent),
+    radial-gradient(ellipse 45% 17% at 50% 74%, #2fe8aa21, transparent),
+    radial-gradient(ellipse 66% 32% at 50% 29%, transparent 28%, #0408224a 85%, transparent),
+    linear-gradient(#1b081971, transparent 26%, #0c193933 51%, transparent 70%, #0e021249);
+}
+.dc-scenery .dc-lamplight {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: radial-gradient(ellipse 14% 34% at 7% 20%, #fffbea, #ffb33475 35%, transparent),
+              radial-gradient(ellipse 14% 34% at 93% 20%, #fffbea, #ffb33475 35%, transparent);
+}
+.dc-scenery::before {
+  content: '';
+  z-index: 1;
+  position: absolute;
+  left: 50%;
+  top: 74%;
+  translate: -50% -50%;
+  width: min(24%, 39cqh);
+  height: 17%;
+  background: url('../assets/duel/windrose.svg') center / 100% 100% no-repeat;
+  opacity: .31;
+}
+.dc-scenery::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 2px #32170e88, inset 0 3px 22px 4px #0e0516a6;
+  background:
+    radial-gradient(ellipse 15% 11% at 23% 60%, #02102099, transparent),
+    radial-gradient(ellipse 15% 11% at 77% 60%, #02102099, transparent),
+    radial-gradient(ellipse 55% 55% at 50% 41%, transparent 60%, #0e011d36);
+}
+.dc-scenery .dc-compass {
+  position: absolute;
+  right: -2.7%;
+  top: 64%;
+  width: min(15%, 32cqh);
+  aspect-ratio: 3 / 2;
+  z-index: 1;
+  background: url('../assets/duel/compass.webp') center / contain no-repeat;
+  filter: drop-shadow(-2px 3px 1px #140609c9) drop-shadow(-5px 5px 5px #0e061691);
+}
+.dc-scenery .dc-lamp { display: none; }
+@container table (max-aspect-ratio: 3/2) {
+  .dc-scenery .dc-lamp {
+    display: block;
+    position: absolute;
+    z-index: 1;
+    top: -3%;
+    width: min(15%, 17cqh);
+    aspect-ratio: 90 / 162;
+    transform-origin: 50% 0;
+    background: url('../assets/duel/lantern.svg') center / contain no-repeat;
+    filter: drop-shadow(0 3px 3px #1f0212a6);
+  }
+  .dc-scenery .dc-lamp.port { left: 0; }
+  .dc-scenery .dc-lamp.starboard { right: 0; }
+  .dc-scenery .dc-lamp::after {
+    content: '';
+    position: absolute;
+    inset: 4% -58% -32%;
+    background: radial-gradient(ellipse, #fff0a5b8, #ff9a252e 39%, transparent 70%);
+  }
+  .dc-scenery .dc-compass {
+    width: min(19%, 21cqh);
+    right: -10%;
+    top: 86%;
+  }
+}
+@container table (max-height: 220px) {
+  .dc-scenery .dc-compass, .dc-scenery::before { display: none; }
+}
+@container table (max-width: 460px) {
+  .dice-board .dc-scenery .dc-compass { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dc-scenery .dc-lamplight, .dc-scenery .dc-lamp::after { animation: cabin-lantern 4s ease-in-out infinite alternate; }
+  .dc-scenery .dc-lamp { animation: cabin-pendulum 3.8s ease-in-out infinite alternate; }
+  .dc-scenery .dc-lamp.starboard { animation-delay: -1.1s; }
+  .dc-scenery .dc-harbour { animation: cabin-swell 6s ease-in-out infinite alternate; }
+  .dc-scenery .dc-beacon { animation: cabin-sweep 12s ease-in-out infinite; }
+  .dc-scenery .dc-sloop { animation: cabin-sail 69s -29s linear infinite, cabin-heave 2.9s ease-in-out infinite alternate; }
+  .dc-scenery .dc-glitter { animation: cabin-glints 2.2s ease-in-out infinite alternate; }
+}
+@keyframes cabin-pendulum { from { rotate: -4deg; } to { rotate: 4deg; } }
+@keyframes cabin-swell { from { translate: -.45% -.75%; } to { translate: .45% .75%; } }
+@keyframes cabin-heave { from { transform: translateY(-2%) rotate(-2deg); } to { transform: translateY(3%) rotate(2deg); } }
+@keyframes cabin-sail {
+  from { translate: 0 0; opacity: 0; }
+  6%, 90% { opacity: 1; }
+  to { translate: 650% 0; opacity: 0; }
+}
+@keyframes cabin-sweep {
+  0%, 100% { transform: rotate(-6deg) scaleX(1); opacity: .72; }
+  25% { transform: rotate(4deg) scaleX(.04); opacity: .28; }
+  50% { transform: rotate(6deg) scaleX(-1); opacity: .66; }
+  75% { transform: rotate(-3deg) scaleX(-.04); opacity: .14; }
+}
+@keyframes cabin-glints { from { translate: -3% -5%; opacity: .3; } to { translate: 3% 6%; opacity: 1; } }

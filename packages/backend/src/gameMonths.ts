@@ -39,7 +39,7 @@ import { awardTitles, economyRecapOf, gameBoard, gamesRecapOf, partialFrom } fro
  * сезона экономики», чтение для маршрутов (`routes/gameBoard.ts`).
  *
  * 🔴 Как сезон экономики (`seasons.ts`): итог ЗАПИСЫВАЕТСЯ один раз при смене месяца, а не считается на лету — поздняя
- * правка данных не отнимает звание задним числом, а срезы голоса живут 90 дней. Закрытие — в одной транзакции с
+ * правка данных не отнимает звание задним числом. Закрытие — в одной транзакции с
  * блокировкой строки `server_economy` (метка `closed_game_month_id`); повтор после сбоя безопасен: DELETE за месяц + INSERT.
  * Вызывается из `seasons.closeSeasonIfNeeded` — то есть там же, где сезон: тиком голоса (раз в минуту) и лидербордами.
  */
@@ -156,7 +156,7 @@ async function computeEconomyRecap(q: Querier, serverId: string, w: Range, place
 
 /**
  * Заморозить «Итоги сезона экономики» — из `seasons.freeze`, в ТОЙ ЖЕ транзакции, сразу после `season_results` (места
- * берутся оттуда). Срезы голоса живут 90 дней: квартал (92 дня) потом уже не пересчитать — морозим сразу.
+ * берутся оттуда). Итоги не должны меняться после очистки старых срезов голоса.
  */
 export async function freezeEconomyRecap(tx: Tx, serverId: string, finished: string, w: Range): Promise<void> {
   await tx

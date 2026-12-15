@@ -40,9 +40,16 @@
   flex-direction: column;
   gap: var(--sp-1);
 }
-.role-editor-entry {
+.role-editor-catalog-row {
   display: flex;
   flex: none;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.role-editor-entry {
+  display: flex;
+  flex: 1;
+  min-width: 0;
   align-items: center;
   gap: var(--sp-3);
   min-height: 52px;
@@ -162,7 +169,7 @@
 .role-editor-body > * {
   flex-shrink: 0;
 }
-.role-editor-body > :is(.role-appearance, .role-editor-group, .role-editor-order, .role-editor-remove) {
+.role-editor-body > :is(.role-appearance, .role-editor-group, .role-editor-remove) {
   margin-block-start: calc(var(--role-section-gap) - var(--sp-3));
 }
 .role-editor-group {
@@ -200,7 +207,6 @@
   overflow-wrap: anywhere;
 }
 .role-editor-group .role-editor-permission + .role-editor-permission,
-.role-editor-order,
 .role-editor-remove,
 .role-editor-actions {
   border-top: 1px solid var(--role-line);
@@ -222,19 +228,15 @@
   border-radius: var(--r-2);
 }
 .role-editor-order {
-  display: grid;
-  grid-template-columns: repeat(2, fit-content(50%));
-  gap: var(--sp-2);
+  display: flex;
+  flex: none;
+  gap: var(--sp-1);
 }
-.role-editor-order > span {
-  grid-column: 1 / -1;
-  font-weight: 600;
+.modal .role-editor-order .btn {
+  min-width: 32px;
+  min-height: 36px;
+  padding-inline: var(--sp-1);
 }
-.role-editor-order small {
-  display: block;
-  margin-top: var(--sp-1);
-}
-.role-editor-order,
 .role-editor-remove,
 .role-editor-actions {
   padding-top: var(--sp-3);

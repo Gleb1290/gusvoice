@@ -2,12 +2,13 @@ import {
   getInvite, getSession, getVoice, guestApiOrigin, GuestApiError, joinInvite, leaveSession, sessionEnded,
   type GuestInvite, type GuestParticipant,
 } from './guestApi';
-import { admissionStore, type GuestAdmission } from './admission';
+import { admissionStore, guestAdmissionState, type GuestAdmission } from './admission';
 import { guestBotChoices } from '../botListeningRules';
 import { guestListening } from './botListening';
 import type { openVoiceRoom } from './room';
 
-type Phase = 'loading' | 'ready' | 'connecting' | 'connected' | 'leaving' | 'leave-failed' | 'retry' | 'ended';
+type Phase = 'loading' | 'ready' | 'connecting' | 'connected' | 'paused' | 'leaving' | 'leave-failed' | 'retry' | 'ended';
+type VoiceAttempt = { nickname: string } | { token: string };
 
 function mount() {
   const view = document.querySelector<HTMLElement>('#voice-guest')!;
@@ -16,12 +17,12 @@ function mount() {
   const details = view.querySelector<HTMLElement>('#guest-details')!;
   const form = view.querySelector<HTMLFormElement>('#guest-join')!;
   const nickname = view.querySelector<HTMLInputElement>('#guest-nickname')!;
-  const nicknameField = view.querySelector<HTMLElement>('#guest-nickname-field')!;
-  const submit = form.querySelector<HTMLButtonElement>('button')!;
   const status = view.querySelector<HTMLElement>('#guest-status')!;
   const controls = view.querySelector<HTMLElement>('#guest-controls')!;
   const audio = view.querySelector<HTMLButtonElement>('#guest-audio')!;
   const mic = view.querySelector<HTMLButtonElement>('#guest-mic')!;
+  const pause = view.querySelector<HTMLButtonElement>('#guest-pause')!;
+  const resume = view.querySelector<HTMLButtonElement>('#guest-resume')!;
   const leave = view.querySelector<HTMLButtonElement>('#guest-leave')!;
   const retry = view.querySelector<HTMLButtonElement>('#guest-retry')!;
   const tracks = view.querySelector<HTMLElement>('#guest-tracks')!;
@@ -35,8 +36,8 @@ function mount() {
   }
   const code = match[1];
   const store = admissionStore(code);
-  const restored = store.read();
-  let admission = restored === 'ended' ? null : restored;
+  const restored = guestAdmissionState(store.read());
+  let admission = restored.phase === 'ended' ? null : restored.admission;
   let preview = admission?.invite;
   let phase: Phase = 'loading';
   let run: AbortController | undefined;
@@ -49,15 +50,14 @@ function mount() {
     phase = next;
     status.textContent = message;
     status.hidden = !message;
-    const returning = !!admission?.sessionToken;
     const pendingLeave = next === 'leave-failed';
     const joined = next === 'connected';
+    const paused = next === 'paused';
     form.hidden = next !== 'ready';
-    nicknameField.hidden = returning;
-    nickname.disabled = returning;
-    submit.textContent = returning ? 'Подключиться снова' : 'Войти гостем';
     retry.hidden = next !== 'retry';
-    controls.hidden = !joined && !pendingLeave && !(next === 'ready' && returning);
+    controls.hidden = !joined && !pendingLeave && !paused;
+    pause.hidden = !joined;
+    resume.hidden = !paused;
     leave.hidden = controls.hidden;
     leave.textContent = pendingLeave ? 'Завершить выход' : 'Выйти окончательно';
     audio.hidden = true;
@@ -94,25 +94,60 @@ function mount() {
 
   function stopAudio() {
     window.clearTimeout(pollTimer);
-    run?.abort();
+    pollTimer = undefined;
+    const connection = run;
     run = undefined;
+    connection?.abort();
     room?.close();
     room = undefined;
     if (audioContext) void audioContext.close().catch(() => {});
     audioContext = undefined;
+    roster.replaceChildren();
+  }
+
+  function pauseVoice(message: string) {
+    stopAudio();
+    show('paused', message);
   }
 
   function end(message: string) {
     stopAudio();
     store.save('ended');
     admission = null;
-    roster.replaceChildren();
     show('ended', message);
+  }
+
+  function restoreAdmission(saved: ReturnType<typeof store.read>) {
+    const current = guestAdmissionState(saved);
+    if (current.phase === 'ended') {
+      end('Гостевой доступ уже завершён. Попроси новую ссылку.');
+      return;
+    }
+    admission = current.admission;
+    if (current.phase === 'leave-failed') {
+      stopAudio();
+      show('leave-failed', 'Заверши выход из гостевого голоса.');
+      return;
+    }
+    return current;
+  }
+
+  function readVoiceAdmission(expectedToken?: string) {
+    const current = restoreAdmission(store.read());
+    if (!current) return;
+    if (current.phase !== 'paused') {
+      stopAudio();
+      show('ended', 'Гостевой вход не сохранён. Попроси новую ссылку.');
+    } else if (expectedToken && current.token !== expectedToken) {
+      pauseVoice('Гостевой вход изменился. Нажми «Вернуться в голос».');
+    } else {
+      return current;
+    }
   }
 
   function errorMessage(error: unknown): string {
     if (error instanceof GuestApiError) {
-      if (error.code === 'guest_voice_starting') return 'Голос ещё подключается. Попробуй подключиться снова.';
+      if (error.code === 'guest_voice_starting') return 'Голос ещё подключается. Попробуй ещё раз.';
       if (error.status === 503) return 'Голос временно недоступен на этом сервере. Попробуй позже.';
       if (error.status === 429) return 'Слишком много попыток. Подожди немного и попробуй снова.';
       if (error.status === 400 || error.status === 422) return 'Сервер не принял данные входа. Проверь имя и ссылку.';
@@ -123,20 +158,18 @@ function mount() {
   async function loadPreview() {
     show('loading', 'Проверяем приглашение…');
     try {
-      const info = admission?.sessionToken ? await getSession(admission.sessionToken) : await getInvite(code);
+      const info = await getInvite(code);
       showPreview(info);
       show('ready');
     } catch (error) {
       if (sessionEnded(error)) {
-        if (admission?.sessionToken) {
-          end('Гостевой доступ завершён или отозван.');
-        } else if (admission && preview) {
+        if (admission && preview) {
           show('ready', 'Можно повторить предыдущую попытку входа.');
         } else {
           show('ended', 'Приглашение закрыто, истекло или его нет. Попроси новую ссылку.');
         }
       } else {
-        show(admission?.sessionToken ? 'ready' : 'retry', errorMessage(error));
+        show('retry', errorMessage(error));
       }
     }
   }
@@ -144,13 +177,12 @@ function mount() {
   function watchSession(token: string, connection: AbortController) {
     pollTimer = window.setTimeout(async () => {
       try {
-        const updated = await getSession(token);
+        const updated = await getSession(token, connection.signal);
         if (run !== connection) return;
         const modeChanged = preview?.mode !== updated.mode;
         showPreview(updated);
         if (modeChanged) {
-          stopAudio();
-          show('ready', 'Режим гостевого доступа изменился. Подключись снова.');
+          pauseVoice('Режим гостевого доступа изменился. Нажми «Вернуться в голос».');
           return;
         }
         showPeople(updated.participants);
@@ -161,8 +193,7 @@ function mount() {
           return;
         }
         if (error instanceof GuestApiError && error.status === 503) {
-          stopAudio();
-          show('ready', errorMessage(error));
+          pauseVoice(errorMessage(error));
           return;
         }
       }
@@ -170,10 +201,10 @@ function mount() {
     }, 15_000);
   }
 
-  async function connect(name: string) {
+  async function connect(attempt: VoiceAttempt) {
     const connection = new AbortController();
     run = connection;
-    // iOS ties audio playback to the submit gesture, before the first network wait.
+    // iOS ties audio playback to the join or resume gesture, before the first network wait.
     try {
       audioContext = new AudioContext();
       void audioContext.resume().catch(() => {});
@@ -182,62 +213,50 @@ function mount() {
     }
     show('connecting', 'Подключаем гостевой голос…');
     try {
-      const record = await store.begin(name, preview);
-      if (run !== connection) return;
-      if (record === 'ended') {
-        end('Гостевой доступ уже завершён. Попроси новую ссылку.');
-        return;
-      }
-      admission = record;
-      if (record.leaving) {
-        stopAudio();
-        show('leave-failed', 'Подтверди завершение гостевого доступа.');
-        return;
-      }
-      if (!record.sessionToken) {
-        const sessionToken = await joinInvite(code, record.nickname, record.retryKey);
-        const latest = store.read();
-        if (latest === 'ended') {
-          end('Гостевой доступ уже завершён.');
+      let token: string;
+      if ('nickname' in attempt) {
+        const record = await store.begin(attempt.nickname, preview);
+        if (run !== connection) return;
+        const current = restoreAdmission(record);
+        if (!current) return;
+        if (current.phase === 'paused') {
+          pauseVoice('Гостевой вход уже сохранён. Нажми «Вернуться в голос».');
           return;
         }
-        if (latest?.leaving) {
-          if (run !== connection) return;
-          admission = latest;
-          stopAudio();
-          show('leave-failed', 'Заверши выход из гостевого голоса.');
-          return;
+        if (!current.admission) throw new Error('Missing guest admission');
+        token = await joinInvite(code, current.admission.nickname, current.admission.retryKey, connection.signal);
+        if (run !== connection) return;
+        const latest = restoreAdmission(store.read());
+        if (!latest) return;
+        if (latest.phase === 'paused') token = latest.token;
+        else {
+          admission = { ...current.admission, sessionToken: token };
+          store.save(admission);
         }
-        admission = latest?.sessionToken ? latest : { ...record, sessionToken };
-        store.save(admission);
+      } else {
+        token = attempt.token;
       }
+
+      const info = await getSession(token, connection.signal);
       if (run !== connection) return;
-      const token = admission.sessionToken!;
-      const info = await getSession(token);
-      if (run !== connection) return;
+      const current = readVoiceAdmission(token);
+      if (!current) return;
       showPreview(info);
-      const latest = store.read();
-      if (latest === 'ended') {
-        end('Гостевой доступ уже завершён.');
-        return;
-      }
-      if (latest?.leaving) {
-        admission = latest;
-        stopAudio();
-        show('leave-failed', 'Заверши выход из гостевого голоса.');
-        return;
-      }
       const { serverName, channelName, mode, expiresAt } = info;
-      admission = { ...admission, invite: { serverName, channelName, mode, expiresAt } };
+      admission = { ...current.admission, invite: { serverName, channelName, mode, expiresAt } };
       store.save(admission);
+
       const { openVoiceRoom } = await import('./room');
+      if (run !== connection) return;
       const consentUi = info.mode === 'speak' && !!botListening;
-      if (consentUi) {
-        browserChoices ??= guestBotChoices(() => window.localStorage, await guestApiOrigin());
+      if (consentUi && !browserChoices) {
+        const origin = await guestApiOrigin();
+        if (run !== connection) return;
+        browserChoices = guestBotChoices(() => window.localStorage, origin);
       }
-      if (run !== connection) return;
+      if (!readVoiceAdmission(token)) return;
       const voice = await getVoice(token, connection.signal, consentUi);
-      if (run !== connection) return;
+      if (run !== connection || !readVoiceAdmission(token)) return;
       let canPlay = true;
       room = openVoiceRoom({
         tracks, context: audioContext,
@@ -247,13 +266,12 @@ function mount() {
         },
         onDisconnected: (duplicate) => {
           if (run !== connection) return;
-          stopAudio();
-          show('ready', duplicate ? 'Гостевой голос открыт в другой вкладке.' :
-            'Связь прервалась. Нажми «Подключиться снова».');
+          pauseVoice(duplicate ? 'Гостевой голос открыт в другой вкладке.' :
+            'Связь прервалась. Нажми «Вернуться в голос».');
         },
       });
       await room.connect(voice);
-      if (run !== connection) return;
+      if (run !== connection || !readVoiceAdmission(token)) return;
       show('connected', store.isPersistent() ? 'Ты в голосе.' : 'Ты в голосе. Браузер не сохранит вход после закрытия страницы.');
       showPeople(voice.participants);
       audio.hidden = canPlay;
@@ -264,8 +282,7 @@ function mount() {
           view: botListening, session: token, participantSid, choices: browserChoices, signal: connection.signal,
           onUnconfirmedRevoke: () => {
             if (run !== connection) return;
-            stopAudio();
-            show('ready', 'Голос отключён. Сервер не подтвердил отзыв доступа к микрофону. Можно подключиться снова.');
+            pauseVoice('Голос отключён. Сервер не подтвердил отзыв доступа к микрофону. Можно вернуться в голос.');
           },
         });
       }
@@ -279,7 +296,7 @@ function mount() {
         (sessionEnded(error) || error.status === 409)) {
         show('ended', 'Приглашение недоступно или место уже занято. Попроси новую ссылку.');
       } else {
-        show('ready', errorMessage(error));
+        show(admission?.sessionToken ? 'paused' : 'ready', errorMessage(error));
       }
     }
   }
@@ -306,8 +323,8 @@ function mount() {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     if (phase !== 'ready') return;
-    const name = (admission?.sessionToken ? admission.nickname : nickname.value).trim();
-    if (name) void connect(name);
+    const name = nickname.value.trim();
+    if (name) void connect({ nickname: name });
     else {
       show('ready', 'Введи имя для голосового канала.');
       nickname.focus();
@@ -335,20 +352,36 @@ function mount() {
       if (activeRoom === room) mic.disabled = false;
     }
   });
+  pause.addEventListener('click', () => {
+    if (phase !== 'connected') return;
+    pauseVoice('Ты на перерыве.');
+    resume.focus();
+  });
+  resume.addEventListener('click', () => {
+    if (phase !== 'paused') return;
+    const current = readVoiceAdmission();
+    if (current) void connect({ token: current.token });
+  });
   leave.addEventListener('click', finish);
-  retry.addEventListener('click', loadPreview);
+  retry.addEventListener('click', () => {
+    if (phase === 'retry') void loadPreview();
+  });
   window.addEventListener('pagehide', () => {
     if (!run) return;
-    stopAudio();
-    show('ready', 'Подключись снова, чтобы вернуться в голос.');
+    if (admission?.sessionToken) pauseVoice('Нажми «Вернуться в голос», чтобы снова подключиться.');
+    else {
+      stopAudio();
+      show('ready');
+    }
   });
 
-  if (restored === 'ended') {
+  if (restored.phase === 'ended') {
     show('ended', 'Гостевой доступ завершён. Для нового входа нужна новая ссылка.');
   } else {
     if (admission) nickname.value = admission.nickname;
     if (preview) showPreview(preview);
-    if (admission?.leaving) show('leave-failed', 'Заверши выход из гостевого голоса.');
+    if (restored.phase === 'leave-failed') show('leave-failed', 'Заверши выход из гостевого голоса.');
+    else if (restored.phase === 'paused') show('paused');
     else void loadPreview();
   }
 }

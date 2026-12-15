@@ -1157,34 +1157,23 @@ fn purge_updater_leftovers() {
 }
 
 
-/**
- * Ссылка-приглашение из аргументов процесса (#139, F4, §4.2.2).
- *
- * 🔴 Берём ТОЛЬКО `gusvoice://`, и это не формальность: в аргументах приходит что угодно (ярлык,
- * флаги обновления, путь к файлу), а всё, что мы отсюда отправим в интерфейс, откроет человеку окно
- * входа на чужой сервер. Разбор самой ссылки — на стороне клиента, одним местом для всех платформ.
- */
-fn deep_link_arg(argv: &[String]) -> Option<String> {
-    argv.iter()
-        .find(|a| a.len() > 11 && a[..11].eq_ignore_ascii_case("gusvoice://"))
-        .cloned()
-}
+#[cfg(desktop)]
+mod deep_link;
 
-/**
- * Ссылка, с которой нас ЗАПУСТИЛИ (холодный старт по клику в мессенджере).
- *
- * ⚠️ Забирается один раз: клиент спрашивает её на старте. Второй такой же вопрос вернёт пусто —
- * иначе окно приглашения всплывало бы при каждом обновлении страницы.
- */
+#[cfg(desktop)]
+static PENDING_DEEP_LINK: deep_link::PendingDeepLink = deep_link::PendingDeepLink::new();
+
+/// Забрать последнее приглашение из argv или single-instance. Повторное чтение вернёт пусто.
 #[tauri::command]
 fn gv_take_deep_link() -> Option<String> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static TAKEN: AtomicBool = AtomicBool::new(false);
-    if TAKEN.swap(true, Ordering::SeqCst) {
-        return None;
+    #[cfg(desktop)]
+    {
+        PENDING_DEEP_LINK.take()
     }
-    let argv: Vec<String> = std::env::args().collect();
-    deep_link_arg(&argv)
+    #[cfg(not(desktop))]
+    {
+        None
+    }
 }
 
 /// Последнее, что сказали WebView2 про видимость: `Resized` сыплется десятками при перетаскивании
@@ -1350,6 +1339,8 @@ pub fn run() {
     //  * notification — OS toasts for mentions/DMs while the window is unfocused (notifications.ts).
     #[cfg(desktop)]
     {
+        PENDING_DEEP_LINK.offer(std::env::args_os().filter_map(|arg| arg.into_string().ok()));
+
         // ⚠️ single-instance регистрируется ПЕРВЫМ — так требует сам плагин: он должен перехватить
         // запуск до того, как остальные плагины начнут занимать ресурсы второго процесса.
         //
@@ -1365,17 +1356,15 @@ pub fn run() {
         // остаётся свёрнутым, и клик по ярлыку выглядел бы как «ничего не произошло».
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             use tauri::{Emitter, Manager};
+            let has_invite = PENDING_DEEP_LINK.offer(argv);
             if let Some(w) = app.get_webview_window("main") {
                 #[cfg(target_os = "windows")]
                 set_main_webview_shown(&w, true);
                 let _ = w.unminimize();
                 let _ = w.show();
                 let _ = w.set_focus();
-                // Ссылка-приглашение (#139, F4, §4.2.2): Windows запускает нас ВТОРЫМ процессом с
-                // `gusvoice://…` в аргументах, а живёт приложение в первом — и получает адрес
-                // ровно здесь. Схему регистрирует установщик (`installer-hooks.nsh`).
-                if let Some(url) = deep_link_arg(&argv) {
-                    let _ = w.emit("gv://deep-link", url);
+                if has_invite {
+                    let _ = w.emit("gv://deep-link", ());
                 }
             }
         }));

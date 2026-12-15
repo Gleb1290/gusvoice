@@ -48,6 +48,8 @@
     <div id="guest-controls" class="guest-actions" hidden>
       <button id="guest-audio" class="primary" type="button" hidden>Включить звук</button>
       <button id="guest-mic" type="button" hidden>Включить микрофон</button>
+      <button id="guest-pause" type="button" hidden>Сделать перерыв</button>
+      <button id="guest-resume" class="primary" type="button" hidden>Вернуться в голос</button>
       <button id="guest-leave" type="button" hidden>Выйти окончательно</button>
     </div>
     <button id="guest-retry" class="primary" type="button" hidden>Повторить проверку</button>
@@ -58,11 +60,11 @@
   <section class="hero wrap">
     <div class="intro">
       <div id="invite-intro" hidden>
-        <h1><span data-en="You’re invited">Тебя приглашают</span><br><em id="invite-host"></em></h1>
+        <h1><span data-en="GusVoice server invitation">Приглашение на сервер GusVoice</span><br><em id="invite-host"></em></h1>
         <p data-en="New to GusVoice? Join in your browser, or install the app and open this invitation again.">Впервые в GusVoice? Заходи через браузер или установи приложение и открой эту ссылку ещё раз.</p>
         <div class="actions">
-          <a class="primary" id="invite-app" data-en="Open in the app">Открыть в приложении</a>
-          <a class="text-link" data-web-cta data-en="Join in your browser">Войти в браузере</a>
+          <a class="primary" id="invite-web" data-web-cta data-en="Join in your browser">Войти в браузере</a>
+          <a class="text-link" id="invite-app" data-en="Open in the app">Открыть в приложении</a>
           <a class="text-link" href="#downloads"><span data-en="Download GusVoice">Скачать GusVoice</span> ↓</a>
         </div>
         <p id="invite-status" role="status" hidden></p>

@@ -72,6 +72,7 @@ COPY packages/backend/drizzle ./packages/backend/drizzle
 # Справка Bot API для нейронки (`GET /api/bot/v1/llms.txt`, bots/botDocs.ts) — ровно тот файл из docs/, что лежит в этом
 # коммите: источник один, копия только в образе (.dockerignore пропускает его исключением из `docs`).
 COPY docs/bots-llm.md ./docs/bots-llm.md
+COPY packages/backend/year-review ./packages/backend/year-review
 
 WORKDIR /app/packages/backend
 # Версия для вкладки «Инстанс» и кнопки «Обновить» (О2б): CI master кладёт `master-<коммит>`, выгрузка выпуска —

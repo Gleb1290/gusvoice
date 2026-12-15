@@ -11,6 +11,20 @@ export const VOICE_SPEEDS = [1, 1.5, 2] as const;
 /** Любая скорость из диапазона `VOICE_SPEED_MIN`…`VOICE_SPEED_MAX` с шагом 0,1 (на компьютере её ставит ползунок). */
 export type VoiceSpeed = number;
 
+/** Клавиатурная перемотка. Сохраняет точную длительность коротких записей, даже если на экране 0:01. */
+export function audioSeekMs(key: string, at: number, total: number): number | null {
+  if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(at)) return null;
+  switch (key) {
+    case 'Home': return 0;
+    case 'End': return total;
+    case 'ArrowLeft':
+    case 'ArrowDown': return Math.max(0, Math.min(at, total) - 5000);
+    case 'ArrowRight':
+    case 'ArrowUp': return Math.min(total, Math.max(at, 0) + 5000);
+    default: return null;
+  }
+}
+
 /** Диапазон ползунка скорости Telegram Desktop (`media/media_common.h`: `kSpeedMin` 0,5, `kSpeedMax` 2,5). */
 export const VOICE_SPEED_MIN = 0.5;
 export const VOICE_SPEED_MAX = 2.5;

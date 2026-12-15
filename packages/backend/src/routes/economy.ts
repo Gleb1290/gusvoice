@@ -117,6 +117,8 @@ const settingsSchema = z.object({
 
 /** Сколько суток истории берём для пересчёта под ползунками. */
 const PREVIEW_DAYS = 7;
+/** Увеличение архива для годовых итогов не должно расширять разовую выплату. */
+const RETRO_LOOKBACK_DAYS = 90;
 
 async function seasonRankOf(
   serverId: string,
@@ -1161,8 +1163,10 @@ async function planRetro(serverId: string, economy: ServerEconomy) {
   // 🔴 ВЕРХНЯЯ ГРАНИЦА (#124, Д1). Без неё ретро прогоняло и те вечера, за которые тикер уже
   // заплатил вживую, и люди получали за них ВТОРОЙ раз. Граница — `accrualSince`, момент первого
   // включения экономики. Её нет (ретро жмут до включения) — значит вживую ещё ничего не
-  // начислялось, и берём всё до текущего мгновения.
-  const until = retroCutoff(economy.accrualSince, new Date());
+  // начислялось, и верхней границей будет текущий момент. Нижняя всегда привязана к дате запроса.
+  const now = new Date();
+  const since = new Date(now.getTime() - RETRO_LOOKBACK_DAYS * 86_400_000);
+  const until = retroCutoff(economy.accrualSince, now);
   const rows = await db
     .select({
       userId: voiceActivity.userId,
@@ -1174,7 +1178,7 @@ async function planRetro(serverId: string, economy: ServerEconomy) {
       at: voiceActivity.createdAt,
     })
     .from(voiceActivity)
-    .where(and(eq(voiceActivity.serverId, serverId), lt(voiceActivity.createdAt, until)))
+    .where(and(eq(voiceActivity.serverId, serverId), gte(voiceActivity.createdAt, since), lt(voiceActivity.createdAt, until)))
     .orderBy(asc(voiceActivity.createdAt));
 
   // Отсекаем ещё раз, уже в коде: SQL-условие выше — оптимизация, а гарантия должна держаться там,

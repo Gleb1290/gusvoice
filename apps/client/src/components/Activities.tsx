@@ -84,6 +84,8 @@ export function ActivitiesButton({ variant }: { variant: 'dock' | 'wide' | 'call
   );
 }
 
+const GameWindow = lazy(() => import('./GameWindow'));
+const GameWindowButton = lazy(async () => ({ default: (await import('./GameWindow')).GameWindowButton }));
 const WheelScene = lazy(() => import('./WheelScene'));
 const DuelScene = lazy(() => import('./DuelScene'));
 const PredictionsScene = lazy(() => import('./Predictions'));
@@ -151,7 +153,7 @@ export function ActivitiesHost() {
     main = (
       <DuelNewCard
         serverId={act.serverId}
-        initialPractice={!!act.practiceGame}
+        initialPractice={act.practiceGame ? true : undefined}
         initialGame={act.practiceGame}
         targetId={act.targetId}
         onClose={close}
@@ -174,9 +176,10 @@ export function ActivitiesHost() {
       />
     );
   }
+  if (act.view !== 'list' && act.view !== 'wheel') return <>{main}{shared}</>;
   return (
     <>
-      {main}
+      <Suspense fallback={null}><GameWindow key={act.serverId}>{main}</GameWindow></Suspense>
       {shared}
     </>
   );
@@ -311,11 +314,11 @@ function ActivitiesCard({
           : null;
 
   const tile = (
-    <button type="button" className="act-game" onClick={onOpenWheel}>
+    <button type="button" className="act-game deck-wheel" onClick={onOpenWheel}>
       <span className="act-game-art">{captain && <img src={captain} alt="" />}</span>
       <span className="act-game-body">
         <span className="act-game-title">Колесо гусей-пиратов</span>
-        <span className="act-game-sub">Ставь на число и жди, где встанет стрелка. Выигрыш до ×23, а сундук с джекпотом пополняется с каждой ставки.</span>
+        <span className="act-game-sub">Выигрыш до ×23 и общий джекпот</span>
         {status && (
           <span className={`act-game-status${live ? ' live' : ''}`}>
             {live && <span className="act-dot inline" aria-hidden="true" />}
@@ -327,11 +330,11 @@ function ActivitiesCard({
     </button>
   );
   const duelTile = (
-    <button type="button" className="act-game" onClick={() => onOpenDuel(voiceChannelId, duelOn)}>
+    <button type="button" className="act-game deck-duel" onClick={() => onOpenDuel(voiceChannelId, duelOn)}>
       <span className="act-game-art">{judge && <img src={judge} alt="" />}</span>
       <span className="act-game-body">
         <span className="act-game-title">Гусиная дуэль</span>
-        <span className="act-game-sub">Вызови соседа по каналу: кубики, камень-ножницы-бумага или «Жадный гусь». Ставки равные — победитель забирает банк.</span>
+        <span className="act-game-sub">Кубики · КНБ · 21</span>
         {duelOn && (
           <span className="act-game-status live">
             <span className="act-dot inline" aria-hidden="true" />
@@ -346,11 +349,11 @@ function ActivitiesCard({
   const liveEvents = events?.filter((e) => predictionLive(e)).length ?? 0;
   const eventsStatus = openEvents > 0 ? 'Идёт приём ставок' : liveEvents > 0 ? 'Ждём итога события' : null;
   const eventsTile = (
-    <button type="button" className="act-game" onClick={onOpenEvents}>
+    <button type="button" className="act-game deck-events" onClick={onOpenEvents}>
       <span className="act-game-art">{host && <img src={host} alt="" />}</span>
       <span className="act-game-body">
         <span className="act-game-title">Ставки на события</span>
-        <span className="act-game-sub">Угадай исход матча, спора или стрима. Банк вопроса делят угадавшие — пропорционально ставкам.</span>
+        <span className="act-game-sub">Угадай исход и получи долю банка</span>
         {eventsStatus && (
           <span className={`act-game-status${openEvents > 0 ? ' live' : ''}`}>
             {openEvents > 0 && <span className="act-dot inline" aria-hidden="true" />}
@@ -370,7 +373,7 @@ function ActivitiesCard({
       </span>
       <span className="act-game-body">
         <span className="act-game-title">Таблица и звания</span>
-        <span className="act-game-sub">Кто в плюсе за месяц и сезон, звания прошлого месяца и «Итоги».</span>
+        <span className="act-game-sub">Лидеры месяца и сезона</span>
       </span>
       <Icon name="chevron-right" size={20} />
     </button>
@@ -388,13 +391,10 @@ function ActivitiesCard({
 
   if (phone) {
     return (
-      <BottomSheet title="Активности" subtitle="Игры голосового канала на игровые монеты" onClose={onClose}>
+      <BottomSheet inline title="Игры в голосовом канале" onClose={onClose}>
         <div className="act-sheet-body">
-          {whatsThis}
-          {tile}
-          {duelTile}
-          {eventsTile}
-          {boardTile}
+          <div className="act-window-row">{whatsThis}<GameWindowButton label /></div>
+          {tilesGrid}
           <GamesLimit serverId={serverId} />
           {foot}
         </div>
@@ -416,6 +416,7 @@ function ActivitiesCard({
             Голосовой канал
           </span>
           {whatsThis}
+          <GameWindowButton />
           <button type="button" className="icon-close" title="Закрыть" onClick={onClose}>
             <Icon name="close" size={18} />
           </button>

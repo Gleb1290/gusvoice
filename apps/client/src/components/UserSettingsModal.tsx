@@ -8,13 +8,14 @@ import { hasFolderEditRequest, useFoldersOn } from './DmFolderBar';
 import { DataStorageSettings } from './DataStorageSettings';
 import { DmFolderSettings } from './DmFolderSettings';
 import type { CSSProperties } from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { pushBackHandler } from '../androidBack';
 import { activeAnchor, atBottomOf, groupLabelAt } from '../settingsAnchor';
 import { markChangedSeen, markGroupSeen, seedSeenOnce, seenChangedPrints, seenGroups, subscribeSeenGroups } from '../settingsSeen';
 import { api, setToken } from '../api';
 import { getAudioSettings, setAudioSettings, type AudioSettings } from '../audioSettings';
+import { useCall } from '../callStore';
 import { micCaptureOptions, VAD_THRESHOLD_MAX, VAD_THRESHOLD_MIN } from '../micProcessorRules';
 import {
   clearServer,
@@ -72,7 +73,7 @@ import { AvatarCropModal } from './AvatarCropModal';
 import { Icon, type IconName } from './Icon';
 import { NotifyExceptions } from './NotifyExceptions';
 import { Select } from './Select';
-import { RailAnchor, RailAnchors, RailItem, SettingsHead, SettingsRail, SettingsSearch, SettingsWindow } from './SettingsShell';
+import { RailAnchor, RailAnchors, RailItem, SettingsHead, SettingsRail, SettingsSearch, SettingsWindow, useSinglePaneSettings } from './SettingsShell';
 import {
   changedDotOn,
   groupPrints,
@@ -409,7 +410,25 @@ function DeviceSelect({
   );
 }
 
-function AudioVideoTab({ onOpenCheatSheet }: { onOpenCheatSheet?: () => void } = {}) {
+type ConversationAudioState = {
+  inVoice: boolean;
+  inCall: boolean;
+  channelMic?: { speaking: boolean; muted: boolean; deafened: boolean };
+};
+
+/** Изменения уровня речи перерисовывают лишь вкладку звука. */
+function ConversationAudio({ children }: {
+  children: (props: ConversationAudioState) => React.ReactNode;
+}) {
+  const inVoice = useStore((state) => !!state.voice);
+  const channelMic = useStore((state) => state.voice?.selfId ? state.liveVoice[state.voice.selfId] : undefined);
+  const inCall = useCall((state) => !!state.join);
+  return children({ inVoice, inCall, channelMic });
+}
+
+function AudioVideoTab({
+  onOpenCheatSheet, inVoice = false, inCall = false, channelMic,
+}: Partial<ConversationAudioState> & { onOpenCheatSheet?: () => void } = {}) {
   const phoneUi = usePhoneUi();
   const [s, setS] = useState<AudioSettings>(getAudioSettings());
   const [hk, setHk] = useState<Hotkeys>(getHotkeys());
@@ -423,19 +442,26 @@ function AudioVideoTab({ onOpenCheatSheet }: { onOpenCheatSheet?: () => void } =
   // The level meter updates ~60fps. Drive it through a DOM ref (not state) so it never re-renders this
   // tab — a re-render here was dismissing the open native device <select> dropdowns mid-pick.
   const meterRef = useRef<HTMLDivElement>(null);
+  const [testState, setTestState] = useState<'idle' | 'starting' | 'running'>('idle');
   const [monitoring, setMonitoring] = useState(false);
-  const monitoringRef = useRef(false);
+  const testRun = useRef(0);
   const testRef = useRef<{
-    stream: MediaStream;
-    ctx: AudioContext;
-    inputGain: GainNode;
-    gateNode: AudioWorkletNode | null;
-    monGain: GainNode;
-    filterTeardown: (() => void) | null;
-    raf: number;
+    stream?: MediaStream;
+    ctx?: AudioContext;
+    inputGain?: GainNode;
+    gateNode?: AudioWorkletNode;
+    filterTeardown?: () => void;
+    raf?: number;
   } | null>(null);
+  const inConversation = inVoice || inCall;
 
   function update(next: AudioSettings) {
+    if (
+      s.inputDeviceId !== next.inputDeviceId || s.noiseFilter !== next.noiseFilter ||
+      s.echoCancellation !== next.echoCancellation || s.autoGainControl !== next.autoGainControl
+    ) {
+      resetSession();
+    }
     setS(next);
     setAudioSettings(next);
   }
@@ -480,112 +506,124 @@ function AudioVideoTab({ onOpenCheatSheet }: { onOpenCheatSheet?: () => void } =
   const byKind = (k: MediaDeviceKind) => devices.filter((d) => d.kind === k);
 
   function stopSession() {
-    const t = testRef.current;
-    if (!t) return;
-    cancelAnimationFrame(t.raf);
-    t.filterTeardown?.();
-    t.stream.getTracks().forEach((tr) => tr.stop());
-    void t.ctx.close();
+    // Инвалидируем и запрос разрешения, у которого ещё нет потока.
+    ++testRun.current;
+    const session = testRef.current;
     testRef.current = null;
+    if (session?.raf !== undefined) cancelAnimationFrame(session.raf);
+    session?.stream?.getTracks().forEach((track) => track.stop());
+    if (session?.ctx) void session.ctx.close().catch(() => {});
+    session?.filterTeardown?.();
     if (meterRef.current) meterRef.current.style.width = '0%';
   }
 
-  // Mic-test/monitor session that mirrors the REAL published chain, so the meter shows exactly what
-  // the gate compares against and "Прослушать себя" plays exactly what friends hear:
-  //   mic(device + echo/NS/AGC) → inputGain → [RNNoise|DeepFilter]* → analyser(meter) → gate → speakers
-  // *The heavy neural filter loads ONLY when monitoring (playback) is on — opening the tab for the
-  // live meter stays cheap; that meter is then post-DSP+gain, close enough to set the threshold.
-  async function startSession(monitor: boolean) {
+  function resetSession() {
     stopSession();
-    monitoringRef.current = monitor;
+    setTestState('idle');
+    setMonitoring(false);
+  }
+
+  async function startSession(monitor: boolean) {
+    if (inConversation) return;
+    stopSession();
+    const run = testRun.current;
+    const isCurrent = () => testRun.current === run;
+    const session: NonNullable<typeof testRef.current> = {};
+    testRef.current = session;
+    setTestState('starting');
     setMonitoring(monitor);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: micCaptureOptions(s, isMobile(), true),
-      });
-      navigator.mediaDevices.enumerateDevices().then(setDevices).catch(() => {});
+      // Создаём контекст по жесту, чтобы браузер мог разрешить воспроизведение.
       const ctx = new AudioContext();
+      session.ctx = ctx;
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: micCaptureOptions(s, isMobile(), true) });
+      if (!isCurrent()) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      session.stream = stream;
+      void navigator.mediaDevices.enumerateDevices().then((next) => {
+        if (isCurrent()) setDevices(next);
+      }).catch(() => {});
       const src = ctx.createMediaStreamSource(stream);
       const inputGain = ctx.createGain();
-      inputGain.gain.value = s.inputGain;
-      // Моно ДО нейрофильтра — та же причина, что в micProcessor.ts: RNNoise/DeepFilter обрабатывают
-      // один канал и оставляют остальные нулями, поэтому на стерео-микрофоне «Прослушать себя» играло
-      // в одно ухо — и ТОЛЬКО при включённом шумодаве (без него стерео доезжало до колонок целым).
+      session.inputGain = inputGain;
+      inputGain.gain.value = getAudioSettings().inputGain;
+      // Моно до нейрофильтра: RNNoise и DeepFilter обрабатывают один канал.
       inputGain.channelCount = 1;
       inputGain.channelCountMode = 'explicit';
       inputGain.channelInterpretation = 'speakers';
       src.connect(inputGain);
       let node: AudioNode = inputGain;
-      let filterTeardown: (() => void) | null = null;
-      if (monitor) {
+      if (monitor && (s.noiseFilter === 'rnnoise' || s.noiseFilter === 'deepfilter')) {
         try {
-          if (s.noiseFilter === 'rnnoise') {
-            const r = await (await import('../noiseFilter')).createRnnoiseNode(ctx);
-            filterTeardown = r.teardown;
-            node.connect(r.node);
-            node = r.node;
-          } else if (s.noiseFilter === 'deepfilter') {
-            const d = await (await import('../deepFilterProcessor')).createDeepFilterNode(ctx);
-            filterTeardown = d.teardown;
-            node.connect(d.node);
-            node = d.node;
+          const createFilter = s.noiseFilter === 'rnnoise'
+            ? (await import('../noiseFilter')).createRnnoiseNode
+            : (await import('../deepFilterProcessor')).createDeepFilterNode;
+          if (!isCurrent()) return;
+          const filter = await createFilter(ctx);
+          if (!isCurrent()) {
+            filter.teardown();
+            return;
           }
+          session.filterTeardown = filter.teardown;
+          node.connect(filter.node);
+          node = filter.node;
         } catch (e) {
+          if (!isCurrent()) return;
           console.warn('[mic-test] filter load failed:', e);
         }
       }
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 512;
-      node.connect(analyser); // meter taps post-gain/post-filter — same signal the gate measures
-      let gateNode: AudioWorkletNode | null = null;
+      node.connect(analyser);
       const monGain = ctx.createGain();
       monGain.gain.value = monitor ? 1 : 0;
-      try {
-        await ctx.audioWorklet.addModule('/gv-gate-worklet.js');
-        gateNode = new AudioWorkletNode(ctx, 'gv-gate');
-        gateNode.port.postMessage({ threshold: s.pushToTalk ? 0 : s.vadThreshold });
-        node.connect(gateNode);
-        gateNode.connect(monGain);
-      } catch {
+      if (monitor) {
+        try {
+          await ctx.audioWorklet.addModule('/gv-gate-worklet.js');
+          if (!isCurrent()) return;
+          const gate = new AudioWorkletNode(ctx, 'gv-gate');
+          session.gateNode = gate;
+          const { pushToTalk, vadThreshold } = getAudioSettings();
+          gate.port.postMessage({ threshold: pushToTalk ? 0 : vadThreshold });
+          node.connect(gate);
+          gate.connect(monGain);
+        } catch {
+          if (!isCurrent()) return;
+          node.connect(monGain);
+        }
+      } else {
         node.connect(monGain);
       }
       monGain.connect(ctx.destination);
       const data = new Uint8Array(analyser.frequencyBinCount);
       const tick = () => {
+        if (!isCurrent()) return;
         analyser.getByteTimeDomainData(data);
         let peak = 0;
         for (const v of data) peak = Math.max(peak, Math.abs(v - 128));
         if (meterRef.current) meterRef.current.style.width = `${Math.round(Math.min(1, peak / 90) * 100)}%`;
-        const raf = requestAnimationFrame(tick);
-        if (testRef.current) testRef.current.raf = raf;
+        session.raf = requestAnimationFrame(tick);
       };
-      const raf = requestAnimationFrame(tick);
-      testRef.current = { stream, ctx, inputGain, gateNode, monGain, filterTeardown, raf };
+      session.raf = requestAnimationFrame(tick);
+      setTestState('running');
     } catch {
-      toast('error', 'Не удалось получить доступ к микрофону.');
-      monitoringRef.current = false;
-      setMonitoring(false);
+      if (!isCurrent()) return;
+      resetSession();
+      toast('error', 'Не удалось запустить проверку микрофона.');
     }
   }
 
-  // "Прослушать себя": rebuild WITH the neural filter + playback so you hear the exact processed
-  // output friends get. Headphones recommended — on speakers it loops back as echo.
-  function toggleMonitor(on: boolean) {
-    if (on) toast('info', 'Лучше в наушниках', 'На колонках вы услышите эхо/фон от своего же микрофона.');
-    void startSession(on);
-  }
-
-  // Live meter starts when the Audio tab opens and restarts when the capture pipeline changes
-  // (device, filter, echo/AGC), preserving the monitor state — so it always reflects current settings.
-  useEffect(() => {
-    void startSession(monitoringRef.current);
-    return () => stopSession();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.inputDeviceId, s.noiseFilter, s.echoCancellation, s.autoGainControl]);
+  useLayoutEffect(() => {
+    if (inConversation) resetSession();
+    return stopSession;
+  }, [inConversation]);
 
   return (
     <div className="settings-pane">
-      <div className="settings-group-label" id="set-g-devices">Устройства</div>
+      <div className="settings-group-label" id="set-g-mic">Микрофон</div>
       <label className="settings-row col">
         <span>Микрофон</span>
         <DeviceSelect
@@ -596,32 +634,40 @@ function AudioVideoTab({ onOpenCheatSheet }: { onOpenCheatSheet?: () => void } =
           title="Микрофон"
         />
       </label>
-      <label className="settings-row col">
-        <span>Динамики</span>
-        <DeviceSelect
-          value={s.outputDeviceId}
-          onChange={(v) => update({ ...s, outputDeviceId: v })}
-          list={byKind('audiooutput')}
-          icon="headphones"
-          title="Динамики"
-        />
-      </label>
-      <label className="settings-row col">
-        <span>Камера</span>
-        <DeviceSelect
-          value={s.cameraDeviceId}
-          onChange={(v) => update({ ...s, cameraDeviceId: v })}
-          list={byKind('videoinput')}
-          icon="camera"
-          title="Камера"
-        />
-      </label>
-
-      <div className="settings-group-label" id="set-g-mic">Микрофон · уровень и чувствительность</div>
-      <div className="mic-meter mic-meter-lg">
-        <div className="mic-meter-fill" ref={meterRef} style={{ width: '0%' }} />
-        <div className="mic-meter-thresh" style={{ left: `${Math.round(s.vadThreshold * 100)}%` }} title="Порог голоса" />
-      </div>
+      {inVoice ? (
+        <div className="settings-row">
+          <span>Микрофон в канале</span>
+          <span>{!channelMic ? 'Подключение…' : channelMic.muted || channelMic.deafened
+            ? 'Микрофон выключен' : channelMic.speaking ? 'Вас слышно' : 'Тишина'}</span>
+        </div>
+      ) : inCall ? (
+        <div className="settings-row">Микрофон используется в звонке</div>
+      ) : (
+        <>
+          <div className="mic-meter mic-meter-lg" aria-hidden="true">
+            <div className="mic-meter-fill" ref={meterRef} style={{ width: '0%' }} />
+            <div className="mic-meter-thresh" style={{ left: `${Math.round(s.vadThreshold * 100)}%` }} title="Порог голоса" />
+          </div>
+          <div className="settings-row">
+            <button type="button" className="settings-action" onClick={() => {
+              if (testState === 'idle') void startSession(false);
+              else resetSession();
+            }}>
+              {testState === 'idle' ? 'Проверить микрофон' : 'Остановить проверку'}
+            </button>
+            {testState === 'starting' && <span role="status">Подключаем микрофон…</span>}
+          </div>
+          {testState === 'running' && (
+            <div className="settings-row">
+              <span>Прослушать себя</span>
+              <Toggle checked={monitoring} onChange={(on) => {
+                if (on) toast('info', 'Лучше в наушниках', 'На колонках вы услышите эхо от своего микрофона.');
+                void startSession(on);
+              }} label="Прослушать себя" />
+            </div>
+          )}
+        </>
+      )}
       <label className="settings-row col" style={{ marginTop: 8 }}>
         <span>
           Чувствительность (порог голоса) · {Math.round(s.vadThreshold * 100)}%
@@ -646,9 +692,7 @@ function AudioVideoTab({ onOpenCheatSheet }: { onOpenCheatSheet?: () => void } =
         />
       </label>
       <div className="muted" style={{ fontSize: 12 }}>
-        Метр выше — живой уровень голоса. Ставьте порог (honey-метка) чуть выше фонового шума: громче
-        метки — звук идёт и обводка горит, тише — тишина. По умолчанию 1 % — отрезает только самый слабый фон. В
-        режиме рации не используется.
+        При проверке поставьте порог чуть выше фонового шума. В режиме рации порог не используется.
       </div>
 
       <label className="settings-row col">
@@ -664,130 +708,152 @@ function AudioVideoTab({ onOpenCheatSheet }: { onOpenCheatSheet?: () => void } =
           onChange={(e) => {
             const v = parseFloat(e.target.value);
             update({ ...s, inputGain: v });
-            if (testRef.current) testRef.current.inputGain.gain.value = v;
+            if (testRef.current?.inputGain) testRef.current.inputGain.gain.value = v;
           }}
         />
       </label>
-      <div className="settings-row">
-        <span>Прослушать себя</span>
-        <Toggle checked={monitoring} onChange={(v) => void toggleMonitor(v)} label="Прослушать себя" />
-      </div>
-      <div className="muted" style={{ fontSize: 12 }}>
-        Воспроизводит ваш микрофон ровно так, как его слышат друзья — с эхоподавлением, шумодавом и
-        громкостью. Наденьте наушники, чтобы не словить эхо.
-      </div>
 
-      <div className="settings-group-label" id="set-g-audio-proc">Обработка звука</div>
-      <div className="settings-row">
-        <span id="set-nf-label">Шумоподавление</span>
-        <div className="seg" role="group" aria-labelledby="set-nf-label">
-          {(
-            [
-              ['off', 'Выкл'],
-              ['system', 'Системное'],
-              ['rnnoise', 'RNNoise'],
-              ['deepfilter', 'DeepFilter'],
-            ] as const
-          )
-            // 'system' = getUserMedia NS, which is force-disabled on mobile (the WebView's WebRTC path
-            // mangles the Samsung mic). Hide it there so the option isn't a dead no-op.
-            .filter(([val]) => !(isMobile() && val === 'system'))
-            .map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              aria-pressed={s.noiseFilter === val}
-              className={s.noiseFilter === val ? 'on' : ''}
-              onClick={() => update({ ...s, noiseFilter: val, noiseSuppression: val === 'system' })}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="muted" style={{ fontSize: 12 }}>
-        {s.noiseFilter === 'deepfilter'
-          ? 'DeepFilter (DeepFilterNet3) — самый сильный шумодав, давит шум агрессивнее RNNoise. ⚠️ High CPU usage + заметная задержка звука: лучше для стрима/записи, чем для живого разговора. Модель (~18 МБ) грузится один раз; применяется при следующем входе в голосовой канал.'
-          : s.noiseFilter === 'rnnoise'
-            ? 'RNNoise — лёгкий нейросетевой шумодав в приложении (вырезает клавиатуру, вентиляторы). Чуть грузит CPU; применяется при следующем входе в голосовой канал.'
-            : s.noiseFilter === 'system'
-              ? 'Системное шумоподавление браузера/ОС.'
-              : 'Без шумоподавления — чистый сигнал микрофона.'}
-      </div>
-      {isMobile() ? (
-        <div className="muted" style={{ fontSize: 12 }}>
-          На телефоне обработка микрофона идёт в приложении (шумодав + громкость выше), а системные
-          эхоподавление и авто-усиление отключены — на Android они корёжат звук. Эхо не слышно в наушниках;
-          для громкой связи используйте гарнитуру.
-        </div>
-      ) : (
-        <>
-          <div className="settings-row">
-            <span>Эхоподавление</span>
-            <Toggle
-              checked={s.echoCancellation}
-              onChange={(v) => update({ ...s, echoCancellation: v })}
-              label="Эхоподавление"
-            />
-          </div>
-          <div className="settings-row">
-            <span>Авто-усиление (AGC)</span>
-            <Toggle
-              checked={s.autoGainControl}
-              onChange={(v) => update({ ...s, autoGainControl: v })}
-              label="Авто-усиление (AGC)"
-            />
-          </div>
-        </>
-      )}
-
-      <div className="settings-group-label" id="set-g-ptt">Режим передачи</div>
-      <div className="settings-row">
-        <span>Push-to-talk (говорить по кнопке)</span>
-        <Toggle
-          label="Push-to-talk (говорить по кнопке)"
-          checked={s.pushToTalk}
-          onChange={(v) => {
-            update({ ...s, pushToTalk: v });
-            testRef.current?.gateNode?.port.postMessage({ threshold: v ? 0 : s.vadThreshold });
-          }}
+      <div className="settings-group-label" id="set-g-devices">Устройства</div>
+      <label className="settings-row col">
+        <span>Динамики</span>
+        <DeviceSelect
+          value={s.outputDeviceId}
+          onChange={(v) => update({ ...s, outputDeviceId: v })}
+          list={byKind('audiooutput')}
+          icon="headphones"
+          title="Динамики"
         />
-      </div>
-      {/* #156: пузырь микрофона поверх приложений (Android) и подсказка под рацией — `MicBubbleSetting`. */}
-      <MicBubbleSetting s={s} update={update} />
-      {/* 🔴 Клавиша — только там, где есть клавиатура. На телефоне строка честно писала «Пробел»,
-          и это читалось как издевательство: нажать его не на чем. На телефоне рацию держат кнопкой
-          поверх приложений (пузырь, строка выше). */}
-      {s.pushToTalk && !phoneUi && (
-        <div className="settings-row">
-          <span>Клавиша</span>
-          <button
-            type="button"
-            className={`ptt-key ${pttCapturing ? 'capturing' : ''}`}
-            onClick={() => setPttCapturing((c) => !c)}
-          >
-            {pttCapturing ? 'Нажмите клавишу или кнопку мыши…' : formatCombo(s.pttKey)}
-          </button>
+      </label>
+      <label className="settings-row col">
+        <span>Камера</span>
+        <DeviceSelect
+          value={s.cameraDeviceId}
+          onChange={(v) => update({ ...s, cameraDeviceId: v })}
+          list={byKind('videoinput')}
+          icon="camera"
+          title="Камера"
+        />
+      </label>
+
+      <details>
+        <summary className="settings-group-label" id="set-g-audio-proc">Обработка звука</summary>
+        <div className="settings-pane">
+          <div className="settings-row">
+            <span id="set-nf-label">Шумоподавление</span>
+            <div className="seg" role="group" aria-labelledby="set-nf-label">
+              {(
+                [
+                  ['off', 'Выкл'],
+                  ['system', 'Системное'],
+                  ['rnnoise', 'RNNoise'],
+                  ['deepfilter', 'DeepFilter'],
+                ] as const
+              )
+                // 'system' = getUserMedia NS, which is force-disabled on mobile (the WebView's WebRTC path
+                // mangles the Samsung mic). Hide it there so the option isn't a dead no-op.
+                .filter(([val]) => !(isMobile() && val === 'system'))
+                .map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  aria-pressed={s.noiseFilter === val}
+                  className={s.noiseFilter === val ? 'on' : ''}
+                  onClick={() => update({ ...s, noiseFilter: val, noiseSuppression: val === 'system' })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="muted" style={{ fontSize: 12 }}>
+            {s.noiseFilter === 'deepfilter'
+              ? 'DeepFilter (DeepFilterNet3) — самый сильный шумодав, давит шум агрессивнее RNNoise. ⚠️ High CPU usage + заметная задержка звука: лучше для стрима/записи, чем для живого разговора. Модель (~18 МБ) грузится один раз; применяется при следующем входе в голосовой канал.'
+              : s.noiseFilter === 'rnnoise'
+                ? 'RNNoise — лёгкий нейросетевой шумодав в приложении (вырезает клавиатуру, вентиляторы). Чуть грузит CPU; применяется при следующем входе в голосовой канал.'
+                : s.noiseFilter === 'system'
+                  ? 'Системное шумоподавление браузера/ОС.'
+                  : 'Без шумоподавления — чистый сигнал микрофона.'}
+          </div>
+          {isMobile() ? (
+            <div className="muted" style={{ fontSize: 12 }}>
+              На телефоне обработка микрофона идёт в приложении (шумодав + громкость выше), а системные
+              эхоподавление и авто-усиление отключены — на Android они корёжат звук. Эхо не слышно в наушниках;
+              для громкой связи используйте гарнитуру.
+            </div>
+          ) : (
+            <>
+              <div className="settings-row">
+                <span>Эхоподавление</span>
+                <Toggle
+                  checked={s.echoCancellation}
+                  onChange={(v) => update({ ...s, echoCancellation: v })}
+                  label="Эхоподавление"
+                />
+              </div>
+              <div className="settings-row">
+                <span>Авто-усиление (AGC)</span>
+                <Toggle
+                  checked={s.autoGainControl}
+                  onChange={(v) => update({ ...s, autoGainControl: v })}
+                  label="Авто-усиление (AGC)"
+                />
+              </div>
+            </>
+          )}
         </div>
-      )}
-      {s.pushToTalk && (
-        <label className="settings-row col">
-          <span>Задержка отпускания · {s.pttReleaseMs} мс</span>
-          <input
-            type="range"
-            className="gv-range"
-            min={0}
-            max={2000}
-            step={50}
-            value={s.pttReleaseMs}
-            style={{ ['--p']: s.pttReleaseMs / 2000 } as CSSProperties}
-            onChange={(e) => update({ ...s, pttReleaseMs: parseInt(e.target.value, 10) })}
-          />
-        </label>
-      )}
-      <div className="muted" style={{ fontSize: 12 }}>
-        Изменения устройства/обработки применяются при следующем входе в голосовой канал.
-      </div>
+      </details>
+
+      <details>
+        <summary className="settings-group-label" id="set-g-ptt">Режим передачи</summary>
+        <div className="settings-pane">
+          <div className="settings-row">
+            <span>Push-to-talk (говорить по кнопке)</span>
+            <Toggle
+              label="Push-to-talk (говорить по кнопке)"
+              checked={s.pushToTalk}
+              onChange={(v) => {
+                update({ ...s, pushToTalk: v });
+                testRef.current?.gateNode?.port.postMessage({ threshold: v ? 0 : s.vadThreshold });
+              }}
+            />
+          </div>
+          {/* #156: пузырь микрофона поверх приложений (Android) и подсказка под рацией — `MicBubbleSetting`. */}
+          <MicBubbleSetting s={s} update={update} />
+          {/* 🔴 Клавиша — только там, где есть клавиатура. На телефоне строка честно писала «Пробел»,
+              и это читалось как издевательство: нажать его не на чем. На телефоне рацию держат кнопкой
+              поверх приложений (пузырь, строка выше). */}
+          {s.pushToTalk && !phoneUi && (
+            <div className="settings-row">
+              <span>Клавиша</span>
+              <button
+                type="button"
+                className={`ptt-key ${pttCapturing ? 'capturing' : ''}`}
+                onClick={() => setPttCapturing((c) => !c)}
+              >
+                {pttCapturing ? 'Нажмите клавишу или кнопку мыши…' : formatCombo(s.pttKey)}
+              </button>
+            </div>
+          )}
+          {s.pushToTalk && (
+            <label className="settings-row col">
+              <span>Задержка отпускания · {s.pttReleaseMs} мс</span>
+              <input
+                type="range"
+                className="gv-range"
+                min={0}
+                max={2000}
+                step={50}
+                value={s.pttReleaseMs}
+                style={{ ['--p']: s.pttReleaseMs / 2000 } as CSSProperties}
+                onChange={(e) => update({ ...s, pttReleaseMs: parseInt(e.target.value, 10) })}
+              />
+            </label>
+          )}
+          <div className="muted" style={{ fontSize: 12 }}>
+            Изменения устройства/обработки применяются при следующем входе в голосовой канал.
+          </div>
+        </div>
+      </details>
 
       {/* Вся группа — про физическую клавиатуру, поэтому на телефоне её нет: там она показывала
           три «Не задано», которые назначить нечем. */}
@@ -836,12 +902,10 @@ function AudioVideoTab({ onOpenCheatSheet }: { onOpenCheatSheet?: () => void } =
       {/* Телефон показа экрана не ведёт (в приложении кнопки показа нет, в браузере телефона getDisplayMedia нет) —
           качество трансляции там настраивать нечем; группа скрыта и в навигации (`notMobile`). */}
       {!phoneUi && (
-        <>
-          <div className="settings-group-label" id="set-g-stream" style={{ marginTop: 18 }}>
-            Качество трансляции экрана
-          </div>
+        <details>
+          <summary className="settings-group-label" id="set-g-stream">Качество трансляции экрана</summary>
           <StreamQualityPanel />
-        </>
+        </details>
       )}
 
       {isDesktop() && <StreamCursorSetting />}
@@ -2705,6 +2769,7 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
   const fed = useFederationEnabled();
   const desktop = isDesktop();
   const mobile = usePhoneUi();
+  const narrow = useSinglePaneSettings();
   // «Мои инстансы» — там, где у приложения свой реестр инстансов (десктоп, Android); в вебе инстанс один.
   const multi = multiInstanceEnabled();
   const superAdmin = useStore((s) => !!s.user?.superAdmin);
@@ -2721,23 +2786,26 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
   useEffect(() => {
     if (isTauri()) void appVersion().then(setAppVer);
   }, []);
-  const [section, setSection] = useState<SectionKey>(() => (hasFolderEditRequest() ? 'folders' : 'sound'));
+  const profileEntry = useStore((state) => state.settingsEntry === 'profile');
+  const [section, setSection] = useState<SectionKey>(() =>
+    profileEntry ? 'account' : hasFolderEditRequest() ? 'folders' : 'sound',
+  );
   const [query, setQuery] = useState('');
   const [anchor, setAnchor] = useState<string | null>(null);
-  // Телефон: сперва список разделов, тап — экран раздела (list→detail, как везде в приложении).
-  const [picked, setPicked] = useState(hasFolderEditRequest);
+  const [picked, setPicked] = useState(() => profileEntry || hasFolderEditRequest());
 
-  /**
-   * Системная «назад» на телефоне: из раздела — к списку разделов, и только потом закрытие окна.
-   * Без этого один жест закрывал окно целиком (найдено на живом устройстве).
-   */
+  function backToRail() {
+    if (profileEntry) onClose();
+    else setPicked(false);
+  }
+
   useEffect(() => {
     if (!picked) return;
     return pushBackHandler(() => {
-      setPicked(false);
+      backToRail();
       return true;
     });
-  }, [picked]);
+  }, [picked, profileEntry, onClose]);
 
   const [live, setLive] = useState<string[]>([]);
   /** До какого момента НЕ слушаем скролл: пока едем сами, «кто сверху» отвечает про прошлую группу. */
@@ -2775,8 +2843,15 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
   }
   const bodyRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const lastResult = useRef<string | null>(null);
   const dialogRef = useDialogChrome<HTMLDivElement>(onClose);
   const hits = searchSettings(query, sections);
+  const searching = !picked && query.trim().length >= SEARCH_MIN;
+  useLayoutEffect(() => {
+    if (!narrow || !searching || !lastResult.current) return;
+    document.getElementById('set-result-' + lastResult.current)?.focus();
+    lastResult.current = null;
+  }, [narrow, searching]);
   const current = sections.find((s) => s.key === section) ?? sections[0];
   const headMark = marksLabel(sectionMark(marks, current.groups));
 
@@ -2789,7 +2864,8 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
   function goTo(sec: SectionKey, id: string) {
     setSection(sec);
     setPicked(true);
-    setQuery('');
+    if (narrow) lastResult.current = id;
+    else setQuery('');
     setAnchor(id);
     // 🔴 Глушим слежение за скроллом, пока едем САМИ. Иначе полоска у якоря мигает: её ставят на
     // нужную группу сразу, плавная прокрутка тут же зовёт пересчёт «кто сверху» — а сверху всё ещё
@@ -2797,8 +2873,11 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
     scrollLock.current = Date.now() + 900;
     // Ждём перерисовку: раздел только что переключился, узла с этим id в дереве ещё нет.
     setTimeout(() => {
-      const el = document.getElementById(id);
+      const el = bodyRef.current?.querySelector<HTMLElement>('#' + id);
       if (!el) return;
+      const details = el.closest('details');
+      if (details) details.open = true;
+      if (narrow) bodyRef.current?.focus({ preventScroll: true });
       scrollToAnchor(el, bodyRef.current);
       el.classList.add('set-hit');
       setTimeout(() => el.classList.remove('set-hit'), 2600);
@@ -2993,6 +3072,7 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
 
   // Ctrl+K — в поиск. Ровно та привычка, с которой люди приходят из редакторов и мессенджеров.
   useEffect(() => {
+    if (narrow) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -3002,7 +3082,7 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [narrow]);
 
   function openSection(key: SectionKey) {
     setSection(key);
@@ -3010,12 +3090,34 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
     bodyRef.current?.scrollTo({ top: 0 });
   }
 
+  const results = (
+    <div role="group" aria-label="Результаты поиска">
+      {hits.length > 0 ? (
+        <>
+          <div className="set-results-label">Найдено · {hits.length}</div>
+          {hits.map((h) => (
+            <button key={h.id} id={`set-result-${h.id}`} type="button" className="set-result" onClick={() => goTo(h.section, h.id)}>
+              <Icon name={sectionOf(h.section).icon} size={16} />
+              <span className="set-result-text">
+                <span className="set-result-title">{h.title}</span>
+                <span className="set-result-path">{h.path}</span>
+              </span>
+              <Icon name="chevron-right" size={14} />
+            </button>
+          ))}
+        </>
+      ) : (
+        <div className="set-nothing" role="status">Ничего не нашлось по «{query.trim()}».</div>
+      )}
+    </div>
+  );
+
   return (
     <SettingsWindow
       variant="user"
       picked={picked}
       onClose={onClose}
-      titleId="settings-title"
+      titleId={narrow && !picked ? 'settings-rail-title' : 'settings-title'}
       dialogRef={dialogRef}
       onClickCapture={refreshMarks}
       onChangeCapture={refreshMarks}
@@ -3023,19 +3125,33 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
       rail={
         <SettingsRail
           title="Настройки"
+          titleId="settings-rail-title"
           label="Разделы настроек"
           onClose={onClose}
+          results={narrow && searching ? results : undefined}
           search={
             <SettingsSearch
               inputRef={searchRef}
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              shortcut={!narrow && 'Ctrl K'}
+              onClear={() => {
+                setQuery('');
+                searchRef.current?.focus();
+              }}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setPicked(false);
+              }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
                 if (e.key === 'Escape' && query) {
                   e.stopPropagation();
                   setQuery('');
                 }
-                if (e.key === 'Enter' && hits[0]) goTo(hits[0].section, hits[0].id);
+                if (e.key === 'Enter' && hits[0]) {
+                  e.preventDefault();
+                  goTo(hits[0].section, hits[0].id);
+                }
               }}
             />
           }
@@ -3090,46 +3206,29 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
         // поменяли что-то снова — появится вместе с точкой.
         changed={headMark && current.groups.some((g) => dotOn(g.id)) ? headMark : undefined}
         onShowChanged={showChanged}
-        onBack={() => setPicked(false)}
+        onBack={backToRail}
+        backLabel={profileEntry ? 'К профилю' : undefined}
         onClose={onClose}
       />
 
-      {hits.length > 0 && (
-        <div className="set-results" role="listbox" aria-label="Результаты поиска">
-          <div className="set-results-label">НАЙДЕНО · {hits.length}</div>
-          {hits.map((h) => (
-            <button key={h.id} type="button" className="set-result" onClick={() => goTo(h.section, h.id)}>
-              <Icon name={sectionOf(h.section).icon} size={16} />
-              <span className="set-result-text">
-                <span className="set-result-title">{h.title}</span>
-                <span className="set-result-path">{h.path}</span>
-              </span>
-              <Icon name="chevron-right" size={14} />
-            </button>
-          ))}
-        </div>
-      )}
-      {query.length >= SEARCH_MIN && hits.length === 0 && (
-        <div className="set-results">
-          <div className="set-nothing">
-            Ничего не нашлось по «{query}». Попробуйте другое слово — например, «звук» или «пароль».
-          </div>
-        </div>
-      )}
+      {!narrow && searching && <div className="set-results">{results}</div>}
 
       <div
         className="settings-body"
         id="settings-body"
         role="tabpanel"
-        aria-labelledby={`set-tab-${section}`}
+        aria-labelledby="settings-title"
         ref={bodyRef}
+        tabIndex={-1}
         onMouseOver={(e) => setHoverLabel(bodyRef.current ? groupLabelAt(e.target as Element, bodyRef.current) : null)}
         onMouseLeave={() => setHoverLabel(null)}
       >
         {/* Обёртка с ключом по разделу: на ней живёт появление содержимого. Анимировать сам
             блок прокрутки нельзя — его пересоздание рвало бы слежение за скроллом. */}
         <div className="set-pane-anim" key={section}>
-        {section === 'sound' && <AudioVideoTab onOpenCheatSheet={onOpenCheatSheet} />}
+        {section === 'sound' && (!narrow || picked) && (
+          <ConversationAudio>{(audio) => <AudioVideoTab onOpenCheatSheet={onOpenCheatSheet} {...audio} />}</ConversationAudio>
+        )}
         {section === 'notif' && (
           <div className="settings-pane">
             <NotifyPermissionRow />

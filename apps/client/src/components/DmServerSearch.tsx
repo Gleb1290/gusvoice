@@ -8,7 +8,7 @@
  */
 import { SERVER_SEARCH_MIN_CHARS, type ServerSearchHit } from '@gusvoice/shared';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../api';
+import { api, type HistoryCursor } from '../api';
 import { dmRowTime } from '../dmRowRules';
 import { hitSnippet, MESSAGE_SEARCH_DELAY_MS, MESSAGE_SEARCH_PAGE, SEARCH_SCOPES, SERVER_HITS_IN_ALL, type SearchScope } from '../dmListSearchRules';
 import { requestFeedJump } from '../feedJump';
@@ -89,7 +89,32 @@ interface HitsState {
   more: boolean;
 }
 
+export type ServerSearchSnapshot = HitsState;
+
 const IDLE: HitsState = { status: 'idle', hits: [], next: null, more: false };
+
+/** Фильтр ищет по выбранному серверу, включая совпадения вне общей страницы. */
+async function searchOneServer(serverId: string, text: string): Promise<{ hits: ServerSearchHit[]; next: null }> {
+  const [bootstrap, messages] = await Promise.all([api.getServer(serverId), api.searchMessages(serverId, text)]);
+  const channels = new Map(bootstrap.channels.filter((c) => c.type === 'text' && c.serverId === serverId).map((c) => [c.id, c.name]));
+  const hits = messages.flatMap((m) => {
+    const channelName = channels.get(m.channelId);
+    if (channelName === undefined) return [];
+    return [{
+      id: m.id,
+      channelId: m.channelId,
+      channelName,
+      serverId,
+      serverName: bootstrap.server.name,
+      authorId: m.author.id,
+      authorName: m.author.displayName,
+      authorAvatarUrl: m.author.avatarUrl,
+      content: m.content,
+      createdAt: m.createdAt,
+    }];
+  });
+  return { hits, next: null };
+}
 
 /**
  * «Сообщения серверов»: пауза набора, опоздавший ответ отбрасывается по номеру запроса. `full` — вкладка «Серверы» (страницы по
@@ -98,15 +123,19 @@ const IDLE: HitsState = { status: 'idle', hits: [], next: null, more: false };
 export function ServerMessageHits({
   q,
   full,
+  serverId,
+  resume,
   onOpen,
   onShowAll,
 }: {
   q: string;
   full: boolean;
-  onOpen: (hit: ServerSearchHit) => void;
+  serverId?: string;
+  resume?: ServerSearchSnapshot;
+  onOpen: (hit: ServerSearchHit, snapshot: ServerSearchSnapshot) => void;
   onShowAll: () => void;
 }) {
-  const [st, setSt] = useState<HitsState>(IDLE);
+  const [st, setSt] = useState<HitsState>(() => resume ?? IDLE);
   const seq = useRef(0);
   const text = q.trim();
   const limit = full ? MESSAGE_SEARCH_PAGE : SERVER_HITS_IN_ALL;
@@ -114,18 +143,22 @@ export function ServerMessageHits({
   // Сервер ищет от `SERVER_SEARCH_MIN_CHARS` (3) знаков (решение владельца 08.10): короче не спрашиваем — вкладка «Серверы»
   // подсказывает «Введите от 3 символов», «Все» молчит. Вкладки и личные беседы — по-прежнему от 2.
   const short = [...text].length < SERVER_SEARCH_MIN_CHARS;
+  const restored = useRef(resume ? { text, limit, serverId } : null);
 
   useEffect(() => {
+    const saved = restored.current;
+    if (saved && saved.text === text && saved.limit === limit && saved.serverId === serverId) return;
+    restored.current = null;
     if (short) {
       seq.current += 1;
       setSt(IDLE);
       return;
     }
     const mine = ++seq.current;
-    setSt((s) => ({ ...s, status: 'loading' }));
+    setSt({ ...IDLE, status: 'loading' });
     const t = window.setTimeout(() => {
-      api
-        .searchServers({ q: text, limit })
+      const search = serverId ? searchOneServer(serverId, text) : api.searchServers({ q: text, limit });
+      search
         .then((r) => {
           if (seq.current === mine) setSt({ status: 'done', hits: r.hits, next: r.next, more: false });
         })
@@ -136,8 +169,11 @@ export function ServerMessageHits({
           else setSt({ status: 'error', hits: [], next: null, more: false });
         });
     }, MESSAGE_SEARCH_DELAY_MS);
-    return () => window.clearTimeout(t);
-  }, [text, limit, short]);
+    return () => {
+      seq.current += 1;
+      window.clearTimeout(t);
+    };
+  }, [text, limit, serverId, short]);
 
   const loadMore = () => {
     if (!st.next || st.more || short) return;
@@ -150,7 +186,8 @@ export function ServerMessageHits({
         if (seq.current === mine) setSt((s) => ({ status: 'done', hits: [...s.hits, ...r.hits], next: r.next, more: false }));
       })
       .catch((e) => {
-        if (seq.current === mine) setSt((s) => ({ ...s, more: false }));
+        if (seq.current !== mine) return;
+        setSt((s) => ({ ...s, more: false }));
         toastError(e, 'Не удалось загрузить ещё');
       });
   };
@@ -171,12 +208,15 @@ export function ServerMessageHits({
         <span>Серверы</span>
       </div>
       {st.hits.map((h) => (
-        <ServerHitRow key={h.id} h={h} text={text} onOpen={onOpen} />
+        <ServerHitRow key={h.id} h={h} text={text} onOpen={(hit) => onOpen(hit, { ...st, more: false })} />
       ))}
       {full && st.status === 'loading' && st.hits.length === 0 && <div className="dm-empty dm-nores">Ищем…</div>}
       {full && st.status === 'limited' && <div className="dm-empty dm-nores">{st.note}</div>}
       {full && st.status === 'error' && <div className="dm-empty dm-nores">Не удалось поискать по серверам</div>}
       {full && st.status === 'done' && st.hits.length === 0 && <div className="dm-empty dm-nores">На серверах ничего не найдено</div>}
+      {serverId && st.hits.length >= 25 && (
+        <div className="dm-empty dm-nores">Показаны 25 последних совпадений</div>
+      )}
       {full && st.next && (
         <button type="button" className="dms-more link" disabled={st.more} onClick={loadMore}>
           {st.more ? 'Загрузка…' : 'Показать ещё'}
@@ -191,43 +231,116 @@ export function ServerMessageHits({
   );
 }
 
-/** Сколько страниц истории канала подгружаем в поисках найденного сообщения (50 в странице): дальше — «пролистайте вверх». */
+/** История каналов отдаётся страницами от хвоста. Ограничиваем число запросов на один переход. */
 const MAX_BACK_PAGES = 40;
 
-const has = (channelId: string, messageId: string): boolean =>
-  !!useStore.getState().messagesByChannel[channelId]?.some((m) => m.id === messageId);
+type SearchTarget = Pick<ServerSearchHit, 'serverId' | 'channelId' | 'id' | 'createdAt'>;
+let jumpRequest = 0;
 
-/** Лента канала хранит окно последних сообщений; найденное может лежать глубже — подгружаем страницы назад, пока оно не появится. */
-async function loadUntilPresent(channelId: string, messageId: string): Promise<boolean> {
-  const t0 = Date.now();
+/** Проверяем наличие по id в истории, даже если на клиенте осталось старое совпадение. */
+async function checkHit(h: SearchTarget, isCurrent: () => boolean): Promise<'found' | 'missing' | 'unknown' | 'cancelled'> {
+  const at = Date.parse(h.createdAt);
+  // Сервер берёт время из beforeId, если такая строка существует. Иначе используется before.
+  // Начинаем сразу за миллисекундой сообщения, чтобы не потерять совпадения на её границе.
+  let cursor: HistoryCursor = { before: new Date(at + 1).toISOString(), beforeId: '-' };
   for (let i = 0; i < MAX_BACK_PAGES; i += 1) {
-    if (has(channelId, messageId)) return true;
-    if (useStore.getState().messagesByChannel[channelId] === undefined) {
-      // Лента ещё не пришла (первое открытие): ждём не дольше 4 с.
-      if (Date.now() - t0 > 4000) return false;
-      await new Promise((r) => window.setTimeout(r, 100));
-      i -= 1;
-      continue;
-    }
-    if (!(await useStore.getState().loadOlderMessages(channelId))) return has(channelId, messageId);
+    const page = await api.listMessages(h.channelId, cursor);
+    if (!isCurrent()) return 'cancelled';
+    if (page.some((m) => m.id === h.id)) return 'found';
+    const oldest = page[0];
+    if (!oldest || Date.parse(oldest.createdAt) < at) return 'missing';
+    if (oldest.id === cursor.beforeId) break;
+    cursor = { before: oldest.createdAt, beforeId: oldest.id };
   }
-  return has(channelId, messageId);
+  return 'unknown';
 }
 
-/** Перейти к найденному на сервере: открыть сервер и канал, подгрузить историю до сообщения, затем заказать прыжок (`feedJump`). */
-export async function openServerHit(h: ServerSearchHit): Promise<void> {
-  const st = useStore.getState();
+/** Общий переход для поиска на сервере и поиска из списка ЛС. */
+export async function openServerHit(h: SearchTarget, canContinue: () => boolean = () => true): Promise<boolean> {
+  const origin = useStore.getState();
+  const request = ++jumpRequest;
+  const isCurrent = () => {
+    const s = useStore.getState();
+    return canContinue() && request === jumpRequest && s.instanceEpoch === origin.instanceEpoch && s.user?.id === origin.user?.id;
+  };
+  const stillAtOrigin = () => {
+    const s = useStore.getState();
+    return isCurrent() && s.view === origin.view && s.currentServerId === origin.currentServerId &&
+      s.currentChannelId === origin.currentChannelId && s.currentDmId === origin.currentDmId && s.mobilePane === origin.mobilePane;
+  };
+  const hasChannel = () => useStore.getState().bootstrap?.channels.some(
+    (c) => c.serverId === h.serverId && c.id === h.channelId && c.type === 'text',
+  );
+  const noAccess = () => {
+    toast('info', 'Канал больше недоступен');
+    return false;
+  };
+  const missing = () => {
+    toast('info', 'Сообщение удалено');
+    return false;
+  };
+
+  let stillNavigating = stillAtOrigin;
   try {
-    if (st.currentServerId !== h.serverId) {
-      await st.openServer(h.serverId, h.channelId);
-      subscribeToServer(h.serverId);
-    } else {
-      await st.openChannel(h.channelId);
+    const existence = await checkHit(h, stillAtOrigin);
+    if (!stillAtOrigin() || existence === 'cancelled') return false;
+    if (existence === 'missing') return missing();
+    if (existence === 'unknown') {
+      toast('info', 'Не удалось подтвердить, что сообщение есть в истории');
+      return false;
     }
-    useStore.getState().setView('server');
-    if (await loadUntilPresent(h.channelId, h.id)) requestFeedJump(h.channelId, h.id);
-    else toast('info', 'Это сообщение слишком глубоко в истории — пролистайте вверх');
+
+    const serverChanged = origin.currentServerId !== h.serverId;
+    stillNavigating = isCurrent;
+    if (serverChanged) {
+      await origin.openServer(h.serverId, h.channelId);
+    } else {
+      if (!hasChannel()) return noAccess();
+      await origin.openChannel(h.channelId);
+    }
+    if (!isCurrent()) return false;
+    const opened = useStore.getState();
+    if (opened.currentServerId !== h.serverId) return false;
+    if (!hasChannel()) return noAccess();
+    if (opened.currentChannelId !== h.channelId || opened.mobilePane !== 'content' ||
+      (opened.view !== 'server' && (serverChanged || opened.view !== origin.view))) return false;
+    if (serverChanged) subscribeToServer(h.serverId);
+    opened.setView('server');
+
+    stillNavigating = () => {
+      const s = useStore.getState();
+      return isCurrent() && s.view === 'server' && s.currentServerId === h.serverId &&
+        s.currentChannelId === h.channelId && s.mobilePane === 'content';
+    };
+    let more = true;
+    const at = Date.parse(h.createdAt);
+    for (let i = 0; i <= MAX_BACK_PAGES; i += 1) {
+      if (!isCurrent()) return false;
+      if (useStore.getState().currentServerId === h.serverId && !hasChannel()) return noAccess();
+      if (!stillNavigating()) return false;
+      const s = useStore.getState();
+      const messages = s.messagesByChannel[h.channelId];
+      if (!messages) {
+        toast('error', 'Не удалось загрузить историю канала');
+        return false;
+      }
+      if (messages.some((m) => m.id === h.id)) {
+        requestFeedJump(h.channelId, h.id);
+        return true;
+      }
+      if (!more || i === MAX_BACK_PAGES || (messages[0] && Date.parse(messages[0].createdAt) < at)) break;
+      more = await s.loadOlderMessages(h.channelId);
+    }
+    const existenceAfterLoad = await checkHit(h, stillNavigating);
+    if (!stillNavigating()) return false;
+    if (existenceAfterLoad === 'missing') return missing();
+    toast('info', 'Сообщение слишком глубоко в истории — пролистайте вверх');
+    return true;
   } catch (e) {
+    if (!stillNavigating()) return false;
+    const status = (e as { status?: number } | null)?.status;
+    if (status === 403 || status === 404) return noAccess();
     toastError(e, 'Не удалось открыть сообщение');
   }
+  return false;
 }

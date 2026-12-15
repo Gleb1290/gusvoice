@@ -26,10 +26,12 @@ export function GameRules({ game, onOpen, children }: { game: RulesGame; onOpen?
   const closeRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
   const steps = GAME_RULES[game];
-  const gameTitle = { dice: 'Кости', rps: 'Камень, ножницы, бумага', greedy: 'Жадина', wheel: 'Колесо', prediction: 'Прогнозы', twentyone: '21' }[game];
+  const gameTitle = { dice: 'Кубики', rps: 'Камень-ножницы-бумага', greedy: 'Жадина', wheel: 'Колесо гусей-пиратов', prediction: 'Ставки на события', twentyone: '21' }[game];
 
   useEffect(() => {
     if (!open) return;
+    const doc = triggerRef.current?.ownerDocument ?? document;
+    const host = doc.defaultView ?? window;
     closeRef.current?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -46,18 +48,18 @@ export function GameRules({ game, onOpen, children }: { game: RulesGame; onOpen?
         }
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (!dialogRef.current?.contains(document.activeElement) || (event.shiftKey && document.activeElement === first)) {
+        if (!dialogRef.current?.contains(doc.activeElement) || (event.shiftKey && doc.activeElement === first)) {
           event.preventDefault();
           (event.shiftKey ? last : first).focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && doc.activeElement === last) {
           event.preventDefault();
           first.focus();
         }
       }
     };
-    window.addEventListener('keydown', onKeyDown, true);
+    host.addEventListener('keydown', onKeyDown, true);
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
+      host.removeEventListener('keydown', onKeyDown, true);
       triggerRef.current?.focus();
     };
   }, [open]);
@@ -80,7 +82,7 @@ export function GameRules({ game, onOpen, children }: { game: RulesGame; onOpen?
           <button ref={closeRef} type="button" className="ew-btn ew-btn-main game-rules-dialog__close" onClick={() => setOpen(false)}>Понятно</button>
         </div>
       </div>,
-      document.body,
+      triggerRef.current?.ownerDocument?.body ?? document.body,
     )}
   </>;
 }

@@ -27,7 +27,7 @@ interface DocumentPip extends EventTarget {
   readonly window: Window | null;
 }
 
-function documentPip(): DocumentPip | null {
+export function documentPip(): DocumentPip | null {
   if (typeof window === 'undefined') return null;
   return (window as unknown as { documentPictureInPicture?: DocumentPip }).documentPictureInPicture ?? null;
 }
@@ -98,19 +98,28 @@ function copyRootAttrs(to: Document): void {
  * Стили страницы — в окно: `<link rel=stylesheet>` (адрес — абсолютный: у окна свой документ) и `<style>`
  * (в разработке Vite кладёт стили так). Тема меняется на лету — следим за атрибутами корня.
  */
-function adoptStyles(to: Window): () => void {
+export function adoptStyles(to: Window): () => void {
   const head = to.document.head;
-  for (const node of Array.from(document.querySelectorAll('link[rel="stylesheet"], style'))) {
-    const copy = node.cloneNode(true) as HTMLElement;
-    if (node instanceof HTMLLinkElement) (copy as HTMLLinkElement).href = node.href;
-    head.appendChild(copy);
+  // В игре CSS сцены может догрузиться после открытия списка в PiP.
+  const copied = new Set<Element>();
+  function sync() {
+    for (const node of Array.from(document.querySelectorAll('link[rel="stylesheet"], style'))) {
+      if (copied.has(node)) continue;
+      copied.add(node);
+      const copy = node.cloneNode(true) as HTMLElement;
+      if (node instanceof HTMLLinkElement) (copy as HTMLLinkElement).href = node.href;
+      head.appendChild(copy);
+    }
   }
+  sync();
   copyRootAttrs(to.document);
   if (typeof MutationObserver === 'undefined') return () => {};
   const obs = new MutationObserver(() => copyRootAttrs(to.document));
   obs.observe(document.documentElement, { attributes: true });
   obs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
-  return () => obs.disconnect();
+  const styles = new MutationObserver(sync);
+  styles.observe(document.head, { childList: true });
+  return () => { obs.disconnect(); styles.disconnect(); };
 }
 
 function takeWindow(w: Window, identity: string): void {
@@ -223,7 +232,7 @@ interface TauriWindowApi {
  * сфокусировать (порядок — как у второго запуска, `desktop.md`); нет прав — молча остаёмся на `focus()`.
  */
 /** Десктоп: взвести разрешение на одно окно PiP (`gv_pip_arm`, действует 1,5 с). Нет команды/не десктоп — ничего. */
-async function armDesktopPip(size: { width: number; height: number }): Promise<void> {
+export async function armDesktopPip(size: { width: number; height: number }): Promise<void> {
   const core = (window as unknown as { __TAURI__?: { core?: { invoke: (cmd: string, args?: unknown) => Promise<unknown> } } })
     .__TAURI__?.core;
   if (!core) return;

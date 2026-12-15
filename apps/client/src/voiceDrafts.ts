@@ -152,7 +152,28 @@ function subscribe(l: () => void): () => void {
   return () => listeners.delete(l);
 }
 
-/** Ленты с черновиком голосового → время черновика (ISO). Для строки списка «Черновик: Голосовое сообщение». */
-export function useVoiceDraftKeys(): ReadonlyMap<string, string> {
-  return useSyncExternalStore(subscribe, () => keys, () => keys);
+// Старые записи не содержат владельца. Они не должны попадать в авторизованный список.
+const empty: ReadonlyMap<string, string> = new Map();
+let recordings: typeof import('./recordedDraft') | undefined;
+const watchers = new Set<() => void>();
+
+function watchRecordings(notify: () => void) {
+  watchers.add(notify);
+  return () => { watchers.delete(notify); };
+}
+
+export async function loadVoiceDraftKeys(owner: string): Promise<void> {
+  const index = await import('./recordedDraft');
+  if (!recordings) {
+    recordings = index;
+    index.subscribeRecordedDraft(() => { for (const listener of watchers) listener(); });
+    for (const listener of watchers) listener();
+  }
+  await index.loadRecordedDraftKeys(owner);
+}
+
+/** Владелец ещё неизвестен — показываем пустой индекс. Без параметра оставлен старый локальный формат. */
+export function useVoiceDraftKeys(owner?: string | null): ReadonlyMap<string, string> {
+  return useSyncExternalStore(owner === undefined ? subscribe : watchRecordings,
+    () => owner === undefined ? keys : recordings?.recordedDraftKeys(owner) ?? empty, () => empty);
 }

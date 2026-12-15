@@ -35,7 +35,7 @@ import {
   ALBUM_ITEM_PEER_OLD_ERROR,
 } from '@gusvoice/shared';
 import type { CSSProperties, ReactNode } from 'react';
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useSelBarFit } from '../useSelBarFit';
 import { api } from '../api';
 import { callRecordStatus } from '../callView';
@@ -155,7 +155,7 @@ import {
 } from '../stickToBottom';
 import { APPEAR_MS, LEAVE_MS, freshTail, removedInPlace, withLeaving, type Leaving } from '../bubbleMotion';
 import { renderMessageText, type EmojiResolver } from '../messageText';
-import { toast, toastError } from '../toast';
+import { toast, toastError, useToasts } from '../toast';
 import { toastCopied } from '../copyConfirm';
 import { canCopyImage, canSaveImage, copyImage, photoFromTouch, saveImage } from '../imageActions';
 import { ALBUM_ITEM_PEER_OLD_TEXT, albumCellFromTarget, albumItemNoun, isAlbumItem } from '../albumItemRules';
@@ -182,12 +182,13 @@ import { GifPicker, isGifAttachment, type GifPick } from './GifPicker';
 import { faveSticker, StickerMenuItems } from './StickerMessageMenu';
 import { StickerSuggest } from './StickerSuggest';
 import { StickerView } from './StickerView';
-import { GameEmoji } from './GameEmoji';
+import { GameEmoji, prepareGameEmoji } from './GameEmoji';
 import { markGameEmojiSeen, shouldPlayGameEmoji } from '../convStore';
 import { VoicePlayer, type VoiceMeta } from './VoiceMessage';
 import { VoiceTopBar } from './VoiceTopBar';
-import { getVoicePlayerState, takeVoiceJump, toggleVoice } from '../voicePlayer';
-import { voiceTimecode, voiceTrackKey } from '../voicePlayback';
+import { MobileCallChip } from './MobileCallChip';
+import { getVoicePlayerState, takeVoiceJump } from '../voicePlayer';
+import { voiceTimecode } from '../voicePlayback';
 import { ExprTabs, getExprTab, type ExprTab } from './ExprTabs';
 // Вложение в ленте (картинка, видео, голосовое, файл) — общее с видом «Отложенные» (06.10).
 import { ATT_IMG_MAX_H, ATT_IMG_MAX_W, AttachmentView, isImage, isVideo, kb } from './AttachmentView';
@@ -233,7 +234,7 @@ import { startVoiceRecording, voiceRecordingSupported, type VoiceTake } from '..
 import { roundRecordingSupported, startRoundRecording, type RoundRecording } from '../roundRecorder';
 import { RoundRecOverlay } from './RoundVideo';
 import { VOICE_TRIM_FROM_MS, trimVoiceTake, voiceTrimFromRatios, voiceTrimmable } from '../voiceTrim';
-import { dropVoiceDraft, loadVoiceDraft, saveVoiceDraft } from '../voiceDrafts';
+import { releaseTemporaryRecording, dropRecordedDraft, loadRecordedDraft, recordedDraft, recordedDraftIsDurable, recordingScope, saveRecordedPreview, sendRecordedDraft, subscribeRecordedDraft, type SendRecordedVoice } from '../recordedDraft';
 import { VOICE_DESKTOP, VOICE_HOLD, voiceCancelPath, voiceHoldProgress } from '../voiceHold';
 import { createVoiceHoldController, type VoiceHoldState } from '../voiceHoldController';
 import { ComposerLinkPreview, LinkPreviewCard, linkPreviewsEnabled, previewableLinks } from './LinkPreview';
@@ -595,6 +596,7 @@ type MenuMore = { file?: Attachment; link?: string; linkRect?: DOMRect; item?: A
  * строки держатся `memo`, и новая стрелочная функция на каждую перерисовку перерисовывала бы их все.
  */
 interface RowActions {
+  gameHint(emoji: NonNullable<Message['gameEmoji']>['emoji']): void;
   touchStart(e: React.TouchEvent, m: Message): void;
   touchMove(e: React.TouchEvent): void;
   touchEnd(): void;
@@ -646,8 +648,8 @@ interface RowActions {
 
 type GuestHome = ReturnType<ReturnType<typeof useGuestHome>>;
 
-function GameEmojiMessage({ message, game }: { message: Message; game: NonNullable<Message['gameEmoji']> }) {
-  const viewport = useRef<HTMLDivElement>(null);
+function GameEmojiMessage({ message, game, showHint }: { message: Message; game: NonNullable<Message['gameEmoji']>; showHint: RowActions['gameHint'] }) {
+  const viewport = useRef<HTMLButtonElement>(null);
   const [mode, setMode] = useState<'play' | 'still' | null>(null);
   useEffect(() => {
     const show = () => {
@@ -666,9 +668,11 @@ function GameEmojiMessage({ message, game }: { message: Message; game: NonNullab
     observer.observe(viewport.current);
     return () => observer.disconnect();
   }, [message.id, message.forwardedFrom]);
-  return <div ref={viewport} className="game-emoji-viewport">
-    {mode ? <GameEmoji emoji={game.emoji} value={game.value} play={mode === 'play'} /> : game.emoji}
-  </div>;
+  return <button type="button" ref={viewport} className="game-emoji-viewport"
+    onClick={e => { e.stopPropagation(); showHint(game.emoji); }}
+    onDoubleClick={e => e.stopPropagation()}>
+    {mode ? <GameEmoji emoji={game.emoji} value={game.value} play={mode === 'play'} /> : <span className="game-emoji__preview">{game.emoji}</span>}
+  </button>;
 }
 
 interface MessageRowProps {
@@ -688,6 +692,7 @@ interface MessageRowProps {
   /** Э5 (#141): подпись «через «X», не подтверждено» у времени (`messagePaneRules.viaCaption`); нет — обычное сообщение. */
   viaText?: string | null;
   canReact: boolean;
+  canReply: boolean;
   /** Удержание реакции в полосе ставит «большую» (G43, `onReactBig` у ленты). */
   canBig: boolean;
   /** Канал с ботами (#231): id канала — под сообщением бота его кнопки, `/команды` в тексте бота нажимаются. */
@@ -769,6 +774,7 @@ const MessageRow = memo(function MessageRow({
   guestHome,
   viaText,
   canReact,
+  canReply,
   canBig,
   kbChannel,
   canDelete,
@@ -864,7 +870,7 @@ const MessageRow = memo(function MessageRow({
   const convMedia = convMediaOf(m as { media?: unknown });
   const pollAndSticker = (
     <>
-      {m.gameEmoji && <GameEmojiMessage key={m.id} message={m} game={m.gameEmoji} />}
+      {m.gameEmoji && <GameEmojiMessage key={m.id} message={m} game={m.gameEmoji} showHint={act.gameHint} />}
       {m.poll ? <PollCard poll={m.poll} channelId={m.channelId} messageId={m.id} /> : null}
       {/* Опрос в ЛС (14.10, `convpoll1`): своя карточка с голосом (`ConvPoll.tsx`). */}
       {convMedia?.kind === 'poll' ? <ConvPollCard poll={convMedia} conversationId={m.channelId} messageId={m.id} /> : null}
@@ -1006,9 +1012,11 @@ const MessageRow = memo(function MessageRow({
   ) : null;
   const actions = (
     <div className="msg-actions">
-      <button type="button" title="Ответить" onClick={() => act.reply(m)}>
-        <Icon name="reply" size={16} />
-      </button>
+      {canReply && (
+        <button type="button" title="Ответить" aria-label="Ответить" onClick={() => act.reply(m)}>
+          <Icon name="reply" size={16} />
+        </button>
+      )}
       {bubbles ? null : reactCtl}
       {/* Пересланное правке не подлежит (сервер ответит 403) — «Изменить» у него нет нигде. */}
       {mine && !m.forwardedFrom && !m.gameEmoji ? (
@@ -1180,7 +1188,7 @@ const MessageRow = memo(function MessageRow({
              ссылка, цитата, фото и чип реакции внутри строки своего не делали; пробел и Enter — с клавиатуры. */
           role={selecting ? 'checkbox' : undefined}
           aria-checked={selecting ? picked : undefined}
-          tabIndex={selecting ? 0 : undefined}
+          tabIndex={ghost ? undefined : selecting ? 0 : -1}
           onClickCapture={selecting ? (e) => act.pick(e, m) : undefined}
           onKeyDown={selecting ? (e) => act.pick(e, m) : undefined}
           avatar={avatar}
@@ -1255,6 +1263,7 @@ const MessageRow = memo(function MessageRow({
         // слетает, и непонятно, к какому сообщению это меню относится.
         className={`message ${grouped ? 'grouped' : ''} ${active ? 'active' : ''}`}
         data-mid={m.id}
+        tabIndex={-1}
         onTouchStart={(e) => act.touchStart(e, m)}
         onTouchMove={act.touchMove}
         onTouchEnd={act.touchEnd}
@@ -1362,6 +1371,7 @@ interface MessageListProps {
   viaNames?: { self?: string; peer?: string } | null;
   crownId: string | undefined;
   canReact: boolean;
+  canReply: boolean;
   kbChannel?: string;
   canBig: boolean;
   canDeleteOthers: boolean;
@@ -1621,6 +1631,7 @@ const MessageList = memo(function MessageList(props: MessageListProps) {
             guestHome={p.guestHomeOf(m.author.id)}
             viaText={viaCaption((m as { via?: { instance: string; confirmed: boolean } }).via, mine, p.viaNames)}
             canReact={p.canReact}
+            canReply={p.canReply}
             canBig={p.canBig}
             kbChannel={p.kbChannel}
             canDelete={mine || p.canDeleteOthers}
@@ -1939,6 +1950,15 @@ function flipReactPop(e: React.SyntheticEvent<HTMLElement>) {
   const feed = el.closest('.messages');
   const room = el.getBoundingClientRect().top - (feed?.getBoundingClientRect().top ?? 0);
   el.dataset.flip = room < 56 ? 'down' : '';
+  const pop = el.querySelector<HTMLElement>('.msg-react-pop');
+  if (!feed || !pop || !el.classList.contains('corner')) return;
+  // Keep the hovered strip attached to the trigger even on a one-emoji message.
+  pop.style.removeProperty('--react-inset');
+  const rect = pop.getBoundingClientRect();
+  if (!rect.width || !pop.offsetWidth) return;
+  const bounds = feed.getBoundingClientRect();
+  const shift = Math.min(0, rect.left - bounds.left - 4, bounds.right - rect.right - 12);
+  pop.style.setProperty('--react-inset', `${shift * pop.offsetWidth / rect.width}px`);
 }
 
 /** Сколько после `resize` окна (клавиатура) смена высоты ленты считается её следствием и держит низ ленты (B9, 10.10). */
@@ -2430,7 +2450,7 @@ export function MessagePane({
    * их надо приложить к вложению, а `onSend` принимает голые файлы. ЛС это тоже умеют: голосовое
    * не серверная настройка, в отличие от стикеров и ников.
    */
-  onSendVoice?: (take: VoiceTake, opts?: { once?: boolean }, onProgress?: (loaded: number, total: number) => void) => Promise<void>;
+  onSendVoice?: SendRecordedVoice;
   /**
    * Кружки (08.10, G68, признак сервера `circles1`): короткое нажатие на кнопку записи переключает «микрофон ↔ камера», в
    * режиме камеры удержание пишет видеосообщение (`roundRecorder.ts`) и уходит тем же `onSendVoice` (`take.round`). Нет —
@@ -2576,6 +2596,18 @@ export function MessagePane({
   composerBlockedRef.current = composerBlocked;
   const onSendVoiceRef = useRef(onSendVoice);
   onSendVoiceRef.current = onSendVoice;
+  const voiceOwner = useStore((s) => s.user?.id === meId ? s.convCacheKey : null);
+  const voiceEpoch = useStore((s) => s.instanceEpoch);
+  const accountId = useStore((s) => s.user?.id);
+  const voiceScope = useMemo(() => accountId ? recordingScope(voiceOwner, feedId)
+    : 'temporary:' + newClientId(), [accountId, voiceOwner, feedId, voiceEpoch, meId]);
+  const [voiceLoaded, setVoiceLoaded] = useState<string | null>(null);
+  const voiceProgressKeys = useMemo(() => new Set<string>(), [voiceScope]);
+  const voiceView = useMemo(() => ({ current: true }), [voiceScope]);
+  const voiceDraft = useSyncExternalStore(subscribeRecordedDraft, () => recordedDraft(voiceScope));
+  const voiceAttempt = voiceDraft?.draft.attempt;
+  const voiceSending = !!voiceDraft?.phase && voiceDraft.phase !== 'failed';
+  const voiceEditsLocked = voiceSending || !!voiceAttempt?.attachment;
   /** «Прослушать один раз» включено для этой записи (G54) — сбрасывается, когда записи нет. */
   const [voiceOnceOn, setVoiceOnceOn] = useState(false);
   const voiceOnceRef = useRef(false);
@@ -2586,16 +2618,7 @@ export function MessagePane({
   trimSelRef.current = trimSel;
   /** Файл прослушивания режется (WebM, разбирается) — ручки показываются. */
   const [trimOk, setTrimOk] = useState(false);
-  const [voiceState, setVoiceState] = useState<VoiceHoldState<VoiceTake> | null>(null);
-  /** Голосовые и кружки грузятся прямым вызовом. Строка прогресса хранит вид и беседу записи. */
-  const [recordedUploads, setRecordedUploads] = useState<{ key: string; feedId: string | undefined; file: File; round: boolean }[]>([]);
-  const recordedUploadKeys = useRef(new Set<string>());
-  const recordedUploadGeneration = useRef(0);
-  useEffect(() => () => {
-    recordedUploadGeneration.current++;
-    for (const key of recordedUploadKeys.current) clearUploadProgress(key);
-    recordedUploadKeys.current.clear();
-  }, []);
+  const [voiceState, setVoiceState] = useState<{ scope: string | null; state: VoiceHoldState<VoiceTake> } | null>(null);
   /**
    * Режим кнопки записи (G68, Telegram Android `ChatActivityEnterView` `isInVideoMode` / tdesktop `VoiceRecordBar` `_kind`):
    * `round` — кружок с камеры. Помнится на устройстве (`gv.recMode`), как у Telegram. Без `roundOk` — всегда голосовое.
@@ -2626,7 +2649,7 @@ export function MessagePane({
   };
   /** Идущая запись кружка — её поток в круглом предпросмотре поверх ленты; `null` — пишется голосовое или ничего. */
   const [roundLive, setRoundLive] = useState<RoundRecording | null>(null);
-  /** Пишется или слушается кружок — для подтверждения выброса и ухода из беседы (кружок черновиком не хранится). */
+  /** Пишется или слушается кружок — для подтверждения выброса. */
   const roundLiveRef = useRef<RoundRecording | null>(null);
   roundLiveRef.current = roundLive;
   const voice = useMemo(
@@ -2647,41 +2670,52 @@ export function MessagePane({
           return r;
         },
         send: async (take) => {
-          // Обрезка (G13): режем ровно перед отправкой — запись на паузе к этому моменту дописана до конца (`sendPreview`).
-          // Ручки и «один раз» — до первого ожидания: прослушивание уже ушло с экрана, и его состояние вот-вот сбросится.
-          // Кружок не режется (ручек у него нет).
-          const sel = take.round ? null : trimSelRef.current;
-          const once = voiceOnceRef.current;
-          if (composerBlockedRef.current) return;
           const sendVoice = onSendVoiceRef.current;
-          const uploadFeed = feedNow.current;
-          const uploadGeneration = recordedUploadGeneration.current;
-          const cut = sel ? await trimVoiceTake(take, voiceTrimFromRatios(sel.from, sel.to, sel.totalMs)) : take;
-          if (!cut) {
-            toast('error', 'Не удалось обрезать запись');
-            return;
-          }
-          const uploadKey = newClientId();
-          // Обрезка могла закончиться уже после ухода со страницы: отправка продолжается без нового UI/подписки.
-          if (uploadGeneration === recordedUploadGeneration.current) {
-            recordedUploadKeys.current.add(uploadKey);
-            setUploadProgress(uploadKey, 0, 0, cut.file.size);
-            setRecordedUploads((list) => [...list, { key: uploadKey, feedId: uploadFeed, file: cut.file, round: !!cut.round }]);
-          }
+          if (!voiceScope || !voiceView.current || !sendVoice || composerBlockedRef.current) throw new Error('Отправка записи недоступна');
+          const trim = take.round ? null : trimSelRef.current;
+          const trimTake = (source: VoiceTake, sel: NonNullable<typeof trim>) =>
+            trimVoiceTake(source, voiceTrimFromRatios(sel.from, sel.to, sel.totalMs));
+          const currentAccount = () => {
+            const current = useStore.getState();
+            if (!accountId) return !current.user && current.instanceEpoch === voiceEpoch && voiceView.current;
+            return current.user?.id === meId && current.convCacheKey === voiceOwner && current.instanceEpoch === voiceEpoch;
+          };
+          if (!currentAccount()) throw new Error('Аккаунт записи сменился');
+          const sending = sendRecordedDraft(
+            voiceScope,
+            { take, trim, once: voiceOnceRef.current },
+            newClientId,
+            sendVoice,
+            currentAccount,
+            trimTake,
+            {
+              start: (key, file) => {
+                if (voiceView.current) {
+                  voiceProgressKeys.add(key);
+                  setUploadProgress(key, 0, 0, file.size);
+                }
+              },
+              bytes: (key, loaded, total) => {
+                if (voiceProgressKeys.has(key)) setUploadProgress(key, 0, loaded, total);
+              },
+              end: (key) => {
+                if (voiceProgressKeys.delete(key)) clearUploadProgress(key);
+              },
+            },
+          );
+          const off = useStore.subscribe(() => {
+            if (!currentAccount()) recordedDraft(voiceScope)?.abort?.abort();
+          });
           try {
-            await sendVoice?.(cut, once ? { once: true } : undefined, (loaded, total) => {
-              if (recordedUploadKeys.current.has(uploadKey)) setUploadProgress(uploadKey, 0, loaded, total);
-            });
+            await sending;
           } finally {
-            const tracked = recordedUploadKeys.current.delete(uploadKey);
-            clearUploadProgress(uploadKey);
-            if (tracked) setRecordedUploads((list) => list.filter((item) => item.key !== uploadKey));
+            off();
           }
         },
         previewUrl: (take) => URL.createObjectURL(take.file),
         releasePreviewUrl: (url) => URL.revokeObjectURL(url),
         toast: (kind, title, body) => toast(kind, title, body),
-        toastError: (err) => toastError(err),
+        toastError: (err) => { if (!isUploadAborted(err)) toastError(err); },
         vibrate: () => navigator.vibrate?.(8),
         now: () => performance.now(),
         wallNow: () => Date.now(),
@@ -2693,12 +2727,13 @@ export function MessagePane({
            Android `ChatActivityEnterView`: режим меняется при отпускании до 150 мс). Запись уже началась (камера открывалась) и вышла
            слишком короткой — выбрасывается, режим прежний, подсказка (D19, ревью 09.10: раньше здесь тоже звался `toggleRoundMode`). */
         hint: () => toast('info', 'Удерживайте для записи'),
-        onChange: setVoiceState,
+        onChange: (state) => setVoiceState({ scope: voiceScope, state }),
       }),
-    [],
+    [voiceScope, voiceProgressKeys, voiceView, voiceOwner, voiceEpoch, meId, accountId],
   );
   const phoneLayoutRef = useRef(false);
-  const { recording, recBusy, recMs, recLevel, preview, paused, holdUi } = voiceState ?? voice.getState();
+  const { recording, recBusy, recMs, recLevel, preview, paused, holdUi } =
+    voiceState?.scope === voiceScope ? voiceState.state : voice.getState();
   // Запись кружка кончилась (отправлена, выброшена, отменена) — предпросмотр камеры уходит.
   useEffect(() => {
     if (!recording && !preview && !holdUi && roundLive) setRoundLive(null);
@@ -3245,10 +3280,17 @@ export function MessagePane({
      Считаем по ширине самой ленты: окно сузили — свои снова справа, как на телефоне. Меняется только сторона, не
      высота строк, поэтому прокрутка при переключении не прыгает. */
   const [bubLeft, setBubLeft] = useState(false);
+  const [tightFeed, setTightFeed] = useState(false);
+  const compactComposer = tightFeed && !phoneLayout;
+  const inVoiceChat = useStore((s) => !!s.voice && s.mobilePane === 'content' && !s.mobileProfileOpen);
+  const pollInMenu = compactComposer && !filesBlocked;
   useLayoutEffect(() => {
     const el = listRef.current;
-    if (!bubbles || !el || isMobile() || typeof ResizeObserver !== 'function') return;
-    const check = () => setBubLeft(bubblesAllLeft(el.clientWidth, false));
+    if (!el || typeof ResizeObserver !== 'function') return;
+    const check = () => {
+      if (bubbles && !isMobile()) setBubLeft(bubblesAllLeft(el.clientWidth, false));
+      setTightFeed(el.clientWidth < 500);
+    };
     check();
     const ro = new ResizeObserver(check);
     ro.observe(el);
@@ -3416,8 +3458,23 @@ export function MessagePane({
      который их зовёт, — иначе новые стрелочные функции перерисовывали бы все `memo`-строки (фаза 0.4). */
   /** Цель следующего меню строки (`RowActions.aim`, 07.10): файл или ссылка под курсором; `menu` забирает и сбрасывает. */
   const menuAim = useRef<MenuMore | undefined>(undefined);
+  const gameHintId = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    if (gameHintId.current !== undefined) useToasts.getState().dismiss(gameHintId.current);
+  }, [feedId, scrollKey, readOnly, composerBlocked, selecting]);
+  const draftGame = text === '🎰' || text === '🏀' ? text : null;
+  useEffect(() => {
+    if (draftGame && !composerBlocked && !readOnly) prepareGameEmoji(draftGame);
+  }, [draftGame, composerBlocked, readOnly]);
   const rowActsRef = useRef<RowActions>(null!);
   rowActsRef.current = {
+    gameHint: emoji => {
+      if (selecting) return;
+      if (gameHintId.current !== undefined) useToasts.getState().dismiss(gameHintId.current);
+      gameHintId.current = toast('info', 'Испытайте удачу!', `Отправьте ${emoji} отдельным сообщением.`, {
+        action: readOnly || composerBlocked ? undefined : { label: 'Отправить', onClick: () => sendStandaloneText(emoji) },
+      });
+    },
     touchStart: (e, m) => onMsgTouchStart(e, m),
     touchMove: (e) => {
       onMsgTouchMove(e);
@@ -3456,6 +3513,7 @@ export function MessagePane({
   };
   const rowActs = useMemo<RowActions>(
     () => ({
+      gameHint: emoji => rowActsRef.current.gameHint(emoji),
       touchStart: (e, m) => rowActsRef.current.touchStart(e, m),
       touchMove: (e) => rowActsRef.current.touchMove(e),
       touchEnd: () => rowActsRef.current.touchEnd(),
@@ -5246,7 +5304,7 @@ export function MessagePane({
 
   async function send(e: React.FormEvent) {
     e.preventDefault();
-    if (composerBlocked) return;
+    if (composerBlocked || recording || preview || recBusy) return;
     if (composerEdit) return void saveComposerEdit();
     const content = text.trim();
     if (!content && pending.length === 0) {
@@ -5343,6 +5401,11 @@ export function MessagePane({
   function sendBotCommand(cmd: string) {
     const content = cmd.trim();
     if (composerBlocked || !content || !(botPeer || botChannelId)) return;
+    sendStandaloneText(content);
+  }
+
+  function sendStandaloneText(content: string) {
+    if (composerBlocked || readOnly) return;
     dropUnreadLine();
     requestAnimationFrame(() => stickDown());
     if (fwRef.current?.hasNewer) void goLatest();
@@ -7768,7 +7831,28 @@ export function MessagePane({
     const outside = !!t && t !== document.body && t !== document.documentElement && !root?.contains(t);
     if (outside) return;
 
+    // Один вход по Tab на всю ленту. Стрелки начинают с видимого края, не прокручивая историю к первому сообщению.
+    if (!phoneLayout && !selecting && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey &&
+        (e.key === 'ArrowUp' || e.key === 'ArrowDown') && t &&
+        (t === box || (box.contains(t) && t.matches('.message[data-mid]:not([data-svc])')))) {
+      const up = e.key === 'ArrowUp';
+      const rows = [...box.querySelectorAll<HTMLElement>('.message[data-mid]:not([data-svc])')];
+      const edge = box.getBoundingClientRect();
+      if (up) rows.reverse();
+      const next = t === box ? rows.find(row => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom > edge.top && rect.top < edge.bottom;
+      }) : rows[rows.indexOf(t as HTMLElement) + 1];
+      if (next) {
+        e.preventDefault();
+        next.focus({ preventScroll: true });
+        next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }
+      return;
+    }
+
     if (e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+      if (!inField && (recording || preview || recBusy)) return;
       const step = chatEscape({
         selecting,
         editing: !!composerEdit,
@@ -7788,18 +7872,7 @@ export function MessagePane({
       if (step === 'forward') return void (feedId && useStore.getState().setFwdDraft(feedId, null));
       if (step === 'reply') return setReplyingTo(null);
       if (step === 'voice') {
-        // Telegram: `showDiscardBox` — «остановить запись и удалить голосовое?». Опасное: Enter не подтверждает.
-        void confirmAction({
-          title: 'Удалить голосовое сообщение?',
-          body: 'Запись остановится, записанное пропадёт.',
-          tone: 'danger',
-          confirmLabel: 'Удалить',
-          cancelLabel: 'Продолжить',
-        }).then((ok) => {
-          if (!ok) return;
-          if (voice.getState().preview) voice.discardPreview();
-          else voice.cancel();
-        });
+        if (inField) void confirmDiscardVoice();
         return;
       }
       onEscapeClose?.();
@@ -7855,7 +7928,7 @@ export function MessagePane({
 
     if (!inField && field && !field.disabled && !selecting && isTypingKey(e)) {
       // Ни кнопок, ни ссылок: пробел и буквы на них — их нажатие, а не набор.
-      if (t && t.closest('button, a, [role="button"], [role="menuitem"]')) return;
+      if (t && t.closest('button, a, [role="button"], [role="menuitem"], [role="slider"], video, audio')) return;
       field.focus();
       const end = field.value.length;
       field.setSelectionRange(end, end);
@@ -8029,9 +8102,7 @@ export function MessagePane({
       if (a && (!best || typingActionRank(a) > typingActionRank(best))) best = a;
     }
     // Последняя записанная отправка этой беседы важнее обычных вложений.
-    for (const item of recordedUploads) {
-      if (item.feedId === feedId) best = item.round ? 'round_upload' : 'voice_upload';
-    }
+    if (voiceDraft?.phase === 'uploading') best = voiceDraft.draft.take.round ? 'round_upload' : 'voice_upload';
     return best;
   })();
   useEffect(() => {
@@ -8042,13 +8113,22 @@ export function MessagePane({
   }, [uploadAction]);
 
   // Уходим со страницы посреди записи — глушим микрофон и отпускаем прослушивание (см. `dispose`).
-  useEffect(() => () => voice.dispose(), [voice]);
+  useEffect(() => {
+    voiceView.current = true;
+    return () => {
+      voiceView.current = false;
+      for (const key of voiceProgressKeys) clearUploadProgress(key);
+      voiceProgressKeys.clear();
+      voice.dispose();
+      if (voiceScope) releaseTemporaryRecording(voiceScope);
+    };
+  }, [voice, voiceProgressKeys, voiceView, voiceScope]);
 
   // Права могут отозвать во время записи или выбора вложения. Текстовый черновик остаётся в поле до возврата права.
   useEffect(() => {
     if (!composerBlocked) return;
-    if (voice.getState().preview) voice.discardPreview();
-    else if (voice.active()) voice.cancel();
+    recordedDraft(voiceScope)?.abort?.abort();
+    if (!voice.getState().preview && !voice.getState().recBusy && voice.active()) voice.cancel();
     setPicker((current) => current?.kind === 'composer' ? null : current);
     setMediaOpen(false);
     setPlusAnchor(null);
@@ -8058,89 +8138,88 @@ export function MessagePane({
     setDragOver(false);
     setDropInfo(null);
     dragDepth.current = 0;
-  }, [composerBlocked, voice]);
+  }, [composerBlocked, voice, voiceScope]);
 
-  /* Черновик голосового (08.10, G54; tdesktop: запись в прослушивании переживает смену беседы). Прослушивание
-     кладётся черновиком ленты СРАЗУ (память + IndexedDB, `voiceDrafts.ts`) и обновляется с ручками и «один раз»; уход
-     (`leaveGuard` → `detachPreview`) лишь отпускает микрофон. Отправил, выбросил или продолжил запись — черновик уходит.
-     Открыл ленту с черновиком — прослушивание восстановлено. */
-  /** Прослушивание отпущено уходом из беседы — черновик не трогать. */
-  const voiceDetachRef = useRef(false);
-  /** Черновик этой ленты положен из прослушивания (уход прослушивания без отпускания — удалить). */
-  const voiceDraftLiveRef = useRef(false);
-  const restoringRef = useRef<{ trim: { from: number; to: number; totalMs: number } | null; once: boolean } | null>(null);
+  // Остановленная запись принадлежит аккаунту и ленте, включая параметры уже начатой отправки.
+  const restoringRef = useRef<string | null>(null);
+  const previousDraftScope = useRef<string | null>(null);
   const previewUrl = preview?.url ?? null;
   useEffect(() => {
-    if (!feedId) return;
+    if (!voiceScope) return;
     let alive = true;
-    void loadVoiceDraft(feedId).then((d) => {
-      if (!alive || !d) return;
-      const take: VoiceTake = { file: d.file, durationMs: d.durationMs, waveform: d.waveform };
-      const sel = d.trim
-        ? {
-            from: d.trim.fromMs / d.durationMs,
-            to: d.trim.toMs === null ? 1 : d.trim.toMs / d.durationMs,
-            totalMs: d.durationMs,
-          }
-        : null;
-      restoringRef.current = { trim: sel, once: d.once };
-      if (!voice.restorePreview(take)) restoringRef.current = null;
-    });
-    return () => {
-      alive = false;
-    };
-  }, [feedId, voice]);
-  useEffect(() => {
-    if (!preview) {
-      setTrimOk(false);
-      // Записи больше нет (отправлена — после загрузки, выброшена) — ручки и «один раз» к следующей не переходят.
-      if (!recording && !recBusy) {
-        setTrimSel(null);
-        setVoiceOnceOn(false);
+    void loadRecordedDraft(voiceScope).then(() => {
+      if (!alive) return;
+      const entry = recordedDraft(voiceScope);
+      if (entry && voice.restorePreview(entry.draft.take)) {
+        restoringRef.current = voiceScope;
+        setTrimSel(entry.draft.trim);
+        setVoiceOnceOn(entry.draft.once);
       }
-      return;
-    }
-    const restored = restoringRef.current;
-    restoringRef.current = null;
-    setTrimSel(restored?.trim ?? null);
-    if (restored) setVoiceOnceOn(restored.once);
-    let alive = true;
-    setTrimOk(false);
-    if (!preview.take.round && preview.take.durationMs >= VOICE_TRIM_FROM_MS) void voiceTrimmable(preview.take.file).then((ok) => alive && setTrimOk(ok));
-    return () => {
-      alive = false;
-    };
-  }, [previewUrl, previewUrl ? false : recording || recBusy]);
-  useEffect(() => {
-    if (!feedId) return;
-    if (!preview) {
-      // Ушло прослушивание: отправили, выбросили или пишут дальше — черновик уходит. Отпущенное уходом из беседы
-      // (`detachPreview` в `leaveGuard`) остаётся черновиком.
-      if (voiceDetachRef.current) voiceDetachRef.current = false;
-      else if (voiceDraftLiveRef.current) dropVoiceDraft(feedId);
-      voiceDraftLiveRef.current = false;
-      return;
-    }
-    // Кружок в черновик не кладём: черновик — голосовое (восстанавливается полосой с огибающей).
-    if (preview.take.round) return;
-    voiceDraftLiveRef.current = true;
-    const sel = trimSel ? voiceTrimFromRatios(trimSel.from, trimSel.to, trimSel.totalMs) : null;
-    saveVoiceDraft(feedId, {
-      file: preview.take.file,
-      durationMs: preview.take.durationMs,
-      waveform: preview.take.waveform,
-      once: voiceOnceOn,
-      trim: sel,
-      at: new Date().toISOString(),
+      setVoiceLoaded(voiceScope);
     });
-  }, [previewUrl, trimSel, voiceOnceOn]);
+    return () => { alive = false; };
+  }, [voiceScope, voice]);
+
+  useEffect(() => {
+    setTrimOk(false);
+    if (!preview || preview.take.round || preview.take.durationMs < VOICE_TRIM_FROM_MS) return;
+    let alive = true;
+    void voiceTrimmable(preview.take.file).then((ok) => alive && setTrimOk(ok));
+    return () => { alive = false; };
+  }, [previewUrl]);
+
+  useEffect(() => {
+    const removed = voiceScope && previousDraftScope.current === voiceScope && !voiceDraft;
+    previousDraftScope.current = voiceDraft ? voiceScope : null;
+    if (removed && voice.getState().preview) voice.cancel();
+  }, [voice, voiceDraft, voiceScope]);
+
+  useEffect(() => {
+    if (!voiceScope || recBusy) return;
+    if (preview && voice.getState().preview === preview) {
+      if (restoringRef.current === voiceScope) {
+        restoringRef.current = null;
+        return;
+      }
+      saveRecordedPreview(voiceScope, { take: preview.take, trim: trimSel, once: voiceOnceOn });
+    } else if (!preview) {
+      setTrimSel(null);
+      if (!recording) setVoiceOnceOn(false);
+    }
+  }, [voiceScope, preview, recording, recBusy, trimSel, voiceOnceOn]);
+
+  const discardVoicePreview = useCallback(async (expectedKey?: string, confirmed = false): Promise<boolean> => {
+    const state = voice.getState();
+    const entry = recordedDraft(voiceScope);
+    if (!voiceView.current || state.recBusy || entry?.phase === 'posting') return false;
+    if (!confirmed && entry?.abort) return false;
+    if (confirmed && entry?.draft.key !== expectedKey) return false;
+    try {
+      if (voiceScope && entry) await dropRecordedDraft(voiceScope, entry.draft.key);
+    } catch (error) {
+      toastError(error);
+      return false;
+    }
+    if (voiceView.current && voice.getState().preview === state.preview) voice.discardPreview();
+    return true;
+  }, [voice, voiceScope, voiceView]);
+
+  function cancelVoiceRecording() {
+    const entry = recordedDraft(voiceScope);
+    if (entry?.abort) return;
+    voice.cancel();
+    if (voiceScope && entry) void dropRecordedDraft(voiceScope, entry.draft.key).catch(toastError);
+  }
 
   /**
    * Выбросить запись — только с подтверждением (Telegram Desktop `VoiceRecordBar::showDiscardBox`: Esc, уход из беседы):
    * сказанное не вернуть. Тексты — `lng_record_lock_cancel_sure` / `lng_record_listen_cancel_sure`, кнопка «Удалить».
    */
   const confirmDiscardVoice = useCallback(async (): Promise<boolean> => {
-    const listening = !!voice.getState().preview;
+    const preview = voice.getState().preview;
+    const listening = !!preview;
+    const entry = recordedDraft(voiceScope);
+    if (voice.getState().recBusy || entry?.phase === 'posting') return false;
     // Кружок (`circles1`) — «видеосообщение» (ревью №4, 08.10: окно говорило «голосовое» и над записью с камеры).
     const what = roundLiveRef.current || voice.getState().preview?.take.round ? 'видеосообщение' : 'голосовое сообщение';
     const ok = await confirmAction({
@@ -8149,31 +8228,20 @@ export function MessagePane({
       tone: 'danger',
       confirmLabel: 'Удалить',
     });
-    if (!ok) return false;
-    if (voice.getState().preview) voice.discardPreview();
-    else voice.cancel();
-    return true;
-  }, [voice]);
+    if (!ok || !voiceView.current || voice.getState().preview !== preview) return false;
+    return discardVoicePreview(entry?.draft.key, true);
+  }, [discardVoicePreview, voice, voiceScope, voiceView]);
 
   /* Уход из беседы и закрытие окна во время записи — с подтверждением (Telegram Desktop: `HistoryWidget` зовёт
      `showDiscardBox` перед сменой беседы). Беседу меняют `openChannel` / `selectDm` / `openServer` стора (`leaveGuard` в `store.ts`). */
   useEffect(() => {
     const off = useStore.getState().setLeaveGuard((target) => {
       if (!voice.active() || target === feedId) return true;
-      // Прослушивание (пауза или «стоп») уходит черновиком беседы (G54, tdesktop): спрашивать нечего — оно сохранено.
-      // Кроме кружка: черновиком он не хранится, и уход молча терял записанное (ревью №4, 08.10) — спрашиваем, как над записью.
-      if (feedId && !voice.getState().preview?.take.round) {
-        voiceDetachRef.current = true;
-        if (voice.detachPreview()) return true;
-        voiceDetachRef.current = false;
-      }
+      if (voiceScope && (voice.getState().preview || recordedDraft(voiceScope))) return true;
       return confirmDiscardVoice();
     });
     const onUnload = (e: BeforeUnloadEvent) => {
-      // Прослушивание уже лежит черновиком в базе устройства (эффект ниже) — переживёт и перезагрузку.
-      // Кружок черновиком не лежит — его прослушивание перезагрузка потеряла бы: спрашиваем.
-      const st = voice.getState();
-      if (!voice.active() || (feedId && st.preview && !st.recording && !st.preview.take.round)) return;
+      if (!voice.active() || (voiceScope && voice.getState().preview && recordedDraftIsDurable(voiceScope))) return;
       e.preventDefault();
       e.returnValue = '';
     };
@@ -8182,18 +8250,15 @@ export function MessagePane({
       off();
       window.removeEventListener('beforeunload', onUnload);
     };
-  }, [voice, feedId, confirmDiscardVoice]);
+  }, [voice, feedId, voiceScope, confirmDiscardVoice]);
 
-  /* Клавиши во время записи без рук и прослушивания (Telegram Desktop `VoiceRecordBar`: Enter — отправить, Space в
-     прослушивании — играть/пауза, Esc — `showDiscardBox`). Слушатель на окне в фазе захвата — раньше обработчика поля
-     ввода, поэтому клавиши поля в это время сюда не доходят и правки там не нужны. */
-  const voiceKeysOn = (recording && !holdUi) || !!preview;
   /** Ручки обрезки у прослушивания (G13): от двух секунд и только у файла, который режется (`voiceTrim.ts`). */
   const voiceTrimProp =
     preview && trimOk
       ? {
           from: trimSel?.from ?? 0,
           to: trimSel?.to ?? 1,
+          readOnly: voiceEditsLocked || recBusy,
           onChange: (from: number, to: number) => setTrimSel({ from, to, totalMs: preview.take.durationMs }),
         }
       : undefined;
@@ -8204,6 +8269,8 @@ export function MessagePane({
         type="button"
         className={`${cls}${voiceOnceOn ? ' on' : ''}`}
         aria-pressed={voiceOnceOn}
+        aria-label="Прослушать один раз"
+        disabled={recBusy || voiceEditsLocked}
         title={
           voiceOnceOn ? 'Получатель сможет прослушать сообщение только один раз' : 'Нажмите, чтобы сообщение исчезло после прослушивания'
         }
@@ -8216,52 +8283,13 @@ export function MessagePane({
         1
       </button>
     ) : null;
-  useEffect(() => {
-    if (!voiceKeysOn) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (document.querySelector('[role="alertdialog"], [role="dialog"]')) return;
-      const st = voice.getState();
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        void (st.preview ? voice.sendPreview() : voice.finish());
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        void confirmDiscardVoice();
-      } else if (e.key === ' ' && st.preview && !e.repeat && !inputRef.current?.value) {
-        e.preventDefault();
-        e.stopPropagation();
-        const p = st.preview;
-        toggleVoice({ key: voiceTrackKey(undefined, undefined, p.url), url: p.url, durationMs: p.take.durationMs });
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [voiceKeysOn, voice, confirmDiscardVoice]);
-
   // Какие действия есть в этом чате. Одни и те же условия у кнопок строки ввода (компьютер) и у
   // пунктов шторки «+» (телефон) — иначе на одном из экранов всплыло бы действие, которого тут нет.
-  const micAvailable = !composerBlocked && !!onSendVoice && voiceRecordingSupported();
+  const micAvailable = !composerBlocked && !!onSendVoice && !!voiceScope && voiceLoaded === voiceScope && voiceRecordingSupported();
+  const voiceSendDisabled = !voiceScope || !onSendVoice || composerBlocked || recBusy || !!voiceAttempt;
   const canVoice = micAvailable && !recording && !preview;
   phoneLayoutRef.current = phoneLayout;
 
-  /* Ctrl+R — записать голосовое без рук, как в Telegram Desktop (`Shortcuts::Command::RecordVoice`). Только в десктопе
-     (решение владельца Р-4): в браузере Ctrl+R — перезагрузка, единственное спасение подвисшей вкладки. */
-  const canVoiceRef = useRef(false);
-  canVoiceRef.current = canVoice && !recBusy && !phoneLayout;
-  useEffect(() => {
-    if (!isTauri()) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.code !== 'KeyR' || e.repeat) return;
-      if (!canVoiceRef.current) return;
-      e.preventDefault();
-      void voice.start();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [voice]);
   const canSticker = !!onSendSticker && (!!stickerPacks?.length || !!stickerCatalog);
   /** С2 порция 2: избранные стикеры ЛС (`stickers3`) — для «Избранных» панели и меню плитки. */
   const dmFaved = useDmStickers((s) => s.faved);
@@ -9073,6 +9101,7 @@ export function MessagePane({
       {/* Капсула верхних полос (телефон): плашка незнакомца, плеер, закреп — одним стеклом с полями 7 px и радиусом до 18 px
           (`ChatActivityTopPanelLayout.java:65-79`, поля — `ChatActivity.java:46505`). Пустая — не видна (`:empty`). */}
       <div className="top-capsule">
+      {phoneLayout && inVoiceChat && <MobileCallChip inline />}
       {topBar}
       {/* Плашка «Вы транслируете геопозицию · Остановить» (`geolive1`) — только в беседе, где трансляция идёт. */}
       <GeoLiveBar conversationId={feedId} />
@@ -9135,7 +9164,15 @@ export function MessagePane({
             swipeReply ? ' swipes' : ''
           }${chatSearch ? ' day-pick' : ''}`}
           ref={listRef}
+          tabIndex={!phoneLayout && !selecting && messages.length ? 0 : undefined}
+          role="region"
+          aria-label={phoneLayout || selecting ? 'Сообщения' : 'Сообщения. Стрелками вверх и вниз выберите сообщение, Tab — действия'}
           // Выделение мышью (замечание владельца 05.10): удержание над сообщением и протяжка рядом с сообщениями.
+          // Удерживаем панель при переходе Tab со строки на кнопку. Мышь возвращает обычное наведение.
+          onKeyDownCapture={(e) => {
+            if (e.key === 'Tab' || e.key === 'ArrowUp' || e.key === 'ArrowDown') e.currentTarget.dataset.keys = 'true';
+          }}
+          onPointerDownCapture={(e) => { delete e.currentTarget.dataset.keys; }}
           onPointerDown={onSelPointerDown}
           onDragStart={onMsgDragStart}
           onScroll={(e) => {
@@ -9219,6 +9256,7 @@ export function MessagePane({
             viaNames={viaNames}
             crownId={crownId}
             canReact={!!onReact}
+            canReply={!readOnly && !composerBlocked}
             canBig={!!onReact && !!onReactBig}
             kbChannel={botChannelId}
             canDeleteOthers={deletePeerName !== undefined}
@@ -9958,13 +9996,34 @@ export function MessagePane({
       {/* Полоса записи (#20) — над композером, как строка ответа: сам ввод остаётся на месте,
           и запись не выглядит как «приложение переключилось в другой режим». */}
       {/* Кружок (G68): круглое окно с камерой (или записанным, на паузе) поверх ленты; полоса записи ниже — та же. */}
-      {!selecting && recordedUploads.filter((item) => item.feedId === feedId).map((item) => (
-        <div className="recorded-upload" key={item.key}>
-          <Icon name={item.round ? 'camera' : 'mic'} size={18} />
-          <span className="recorded-upload-title">{item.round ? 'Видеосообщение' : 'Голосовое сообщение'}</span>
-          <MediaUploadStatus rowKey={item.key} index={0} size={item.file.size} inline />
+      {!selecting && voiceAttempt && voiceDraft?.phase && (
+        <div className="recorded-upload" style={{ flexWrap: 'wrap' }}>
+          <Icon name={voiceDraft.draft.take.round ? 'camera' : 'mic'} size={18} />
+          <span className="recorded-upload-title">
+            {voiceDraft.draft.take.round ? 'Видеосообщение' : 'Голосовое сообщение'}
+          </span>
+          <span role="status">
+            {voiceDraft.phase === 'failed'
+              ? voiceAttempt.attachment ? 'Отправка не подтверждена' : 'Запись не отправлена'
+              : voiceDraft.phase === 'posting' ? 'Ждём подтверждения отправки'
+                : voiceDraft.phase === 'preparing' ? 'Готовим запись к отправке' : 'Загружаем запись'}
+          </span>
+          {voiceDraft.phase === 'uploading' && (
+            <MediaUploadStatus rowKey={voiceAttempt.key} index={0} size={voiceDraft.draft.take.file.size} inline />
+          )}
+          {voiceDraft.abort && voiceDraft.phase !== 'posting' && (
+            <button type="button" className="link" onClick={() => voiceDraft.abort?.abort()}>Остановить загрузку</button>
+          )}
+          {voiceDraft.phase === 'failed' && (
+            <>
+              <button type="button" className="link" disabled={!onSendVoice || composerBlocked || recBusy || !preview}
+                onClick={() => void voice.sendPreview()}>Повторить</button>
+              <button type="button" className="link" disabled={recBusy}
+                onClick={() => void discardVoicePreview()}>Удалить</button>
+            </>
+          )}
         </div>
-      ))}
+      )}
       {(roundRec || roundPreview) && !selecting && (
         <RoundRecOverlay
           live={roundLive}
@@ -10021,7 +10080,8 @@ export function MessagePane({
                 type="button"
                 className="rs-close"
                 title={preview ? 'Выбросить запись' : 'Отменить запись'}
-                onClick={preview ? voice.discardPreview : voice.cancel}
+                disabled={recBusy || !!voiceAttempt}
+                onClick={preview ? () => void discardVoicePreview() : cancelVoiceRecording}
               >
                 <Icon name="trash" size={15} />
               </button>
@@ -10029,6 +10089,7 @@ export function MessagePane({
                 type="button"
                 className="voice-rec-send"
                 title="Отправить"
+                disabled={voiceSendDisabled}
                 onClick={() => void (preview ? voice.sendPreview() : voice.finish())}
               >
                 <Icon name="send" size={15} />
@@ -10077,7 +10138,7 @@ export function MessagePane({
       {!composerReplacement && !selecting && !searchFoot && composerNotice}
       {(selecting || searchFoot) && composerReplacement ? null : (composerReplacement ?? (
       <form
-        className={`composer${text.trim() || pending.length || composerEdit || fwdDraft ? '' : ' empty'}${
+        className={`composer${compactComposer ? ' compact-composer' : ''}${text.trim() || pending.length || composerEdit || fwdDraft ? '' : ' empty'}${
           micAvailable && !composerEdit ? ' has-mic' : ''
         }${recording || holdUi || preview ? ' rec-on' : ''}${holdUi ? ' rec-hold' : ''}${multiline ? ' multiline' : ''}${
           composerEdit ? ' editing' : ''
@@ -10296,7 +10357,7 @@ export function MessagePane({
             <Icon name={roundMode && roundOkNow ? 'camera' : 'mic'} size={19} />
           </button>
         )}
-        {pollChannelId && !composerEdit && (
+        {pollChannelId && !composerEdit && !pollInMenu && (
           <button type="button" className="att-btn poll" title="Создать опрос" onClick={() => setPollOpen(true)}>
             <Icon name="activity" size={19} />
           </button>
@@ -10348,6 +10409,18 @@ export function MessagePane({
           }}
           onBlur={() => setTimeout(() => setAc(null), 120)}
           onKeyDown={(e) => {
+            // В Tauri Ctrl+R включает запись только с фокусом в поле ввода. В браузере сохраняется перезагрузка.
+            if (e.code === 'KeyR' && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && !e.repeat &&
+              !e.nativeEvent.isComposing && isTauri() && canVoice && !phoneLayout && !recBusy) {
+              e.preventDefault();
+              void voice.start();
+              return;
+            }
+            if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && (recording || preview || recBusy) && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              if (recording && !holdUi && !e.repeat && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) void voice.finish();
+              return;
+            }
             // Backspace сразу после автозамены — вернуть набранное (02·4.7).
             if (e.key === 'Backspace' && replUndo.current) {
               const el = e.currentTarget;
@@ -10506,7 +10579,7 @@ export function MessagePane({
             схлопнулась бы прямо под пальцем. На компьютере всё это скрыто — там своя полоса записи. */}
         {preview && (
           <div className="rec-inline">
-            <button type="button" className="rec-trash" title="Выбросить запись" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={voice.discardPreview}>
+            <button type="button" className="rec-trash" title="Выбросить запись" disabled={recBusy || !!voiceAttempt} onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={() => void discardVoicePreview()}>
               <Icon name="trash" size={19} />
             </button>
             {roundPreview ? (
@@ -10519,7 +10592,7 @@ export function MessagePane({
         {(recording || holdUi) && !preview && (
           <div className="rec-inline" aria-live="polite">
             {!holdUi && (
-              <button type="button" className="rec-trash" title="Выбросить запись" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={voice.cancel}>
+              <button type="button" className="rec-trash" title="Выбросить запись" onPointerDown={keepFocus} onMouseDown={keepFocus} onClick={cancelVoiceRecording}>
                 <Icon name="trash" size={19} />
               </button>
             )}
@@ -10574,7 +10647,7 @@ export function MessagePane({
             className="mic-btn"
             title={
               (recording && !holdUi) || preview
-                ? roundLive
+                ? roundLive || roundPreview
                   ? 'Отправить видеосообщение'
                   : 'Отправить голосовое'
                 : roundMode && roundOkNow
@@ -10583,7 +10656,7 @@ export function MessagePane({
                     ? 'Держи, чтобы записать голосовое; нажми — видеосообщение'
                     : 'Держи, чтобы записать голосовое'
             }
-            disabled={recBusy}
+            disabled={voiceSendDisabled}
             style={
               holdUi
                 ? ({
@@ -10845,6 +10918,9 @@ export function MessagePane({
         <ContextMenu anchor={attachAnchor} onClose={() => setAttachAnchor(null)} width={208}>
           <MenuItem icon="photo" label="Фото или видео" onClick={openMediaPicker} />
           <MenuItem icon="file" label="Файл" onClick={openFilePicker} />
+          {pollInMenu && pollChannelId && !composerEdit && (
+            <MenuItem icon="activity" label="Создать опрос" onClick={() => { setAttachAnchor(null); setPollOpen(true); }} />
+          )}
           {mediaActions.map((a) => (
             <MenuItem
               key={a.key}

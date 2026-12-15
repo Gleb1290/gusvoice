@@ -118,22 +118,6 @@ export function useChannelContextMenu(): {
     }
   }
 
-  async function delCategory(cat: Category) {
-    const ok = await confirmAction({
-      title: `Удалить категорию «${cat.name}»?`,
-      body: 'Каналы внутри останутся — они просто перестанут быть сгруппированы.',
-      tone: 'danger',
-      confirmLabel: 'Удалить категорию',
-    });
-    if (!ok) return;
-    try {
-      await api.deleteCategory(cat.id);
-      await useStore.getState().openServer(cat.serverId);
-    } catch (err) {
-      toastError(err);
-    }
-  }
-
   const linkBase = typeof location !== 'undefined' ? location.origin : '';
 
   // Capture the narrowed target into a local const so the discriminated-union narrowing flows
@@ -363,7 +347,9 @@ export function useChannelContextMenu(): {
             danger
             onClick={() => {
               close();
-              void delCategory(cat);
+              void import('./confirmCategoryDeletion')
+                .then(({ confirmCategoryDeletion }) => confirmCategoryDeletion(cat))
+                .catch(toastError);
             }}
           />
         </>
@@ -413,7 +399,7 @@ export function useChannelContextMenu(): {
               Эти права наследуют все каналы категории как базу. Права отдельного канала переопределяют их —
               приватность канала важнее доступа категории.
             </div>
-            <CategoryPermissionsEditor category={permCat} />
+            <CategoryPermissionsEditor key={permCat.id} category={permCat} />
           </div>
         </div>
       )}

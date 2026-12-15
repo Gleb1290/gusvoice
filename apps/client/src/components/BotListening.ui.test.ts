@@ -122,6 +122,55 @@ it('интерфейс подтверждает текущий SID без выд
   });
 });
 
+it('опрос молча переживает краткий сбой, показывает длительный и восстанавливается после повтора', async () => {
+  await environment(async (_host, render) => {
+    let failing = true;
+    let reads = 0;
+    let confirmations = 0;
+    let tick: (() => void) | undefined;
+    let delay = 0;
+    const api = {
+      channelBotListeners: async () => {
+        reads++;
+        if (failing) throw new Error('timeout');
+        return { bots: [] };
+      },
+      confirmBotListening: async () => { confirmations++; },
+    };
+    const room = { state: 'connected', localParticipant: { sid: 'PA_test' },
+      on() { return this; }, off() { return this; } };
+    const clock = {
+      addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
+      setTimeout: (callback: () => void, ms: number) => {
+        if (ms !== 5000) { tick = callback; delay = ms; }
+        return ms;
+      },
+      clearTimeout: () => {},
+    };
+    const { VoiceBotListening } = load<typeof import('./BotListening')>(new URL('./BotListening.tsx', import.meta.url),
+      sourceOf('BotListening'), { 'livekit-client': { RoomEvent: {} }, '../api': { api }, '../botListeningRules': rules, '../store': {}, '../config': {},
+        '../toast': {}, './Icon': { Icon: icon }, './ContextMenu': {}, './botListening.css': {} },
+      { Event, EventTarget, CustomEvent, AbortController, window: clock });
+    await render(React.createElement(VoiceBotListening, { client: api as never, room: room as never,
+      accountId: 'human', channelId: 'channel', participantSid: 'PA_test', proof: 'p'.repeat(43) }));
+    const panel = () => document.querySelector<HTMLElement>('.voice-bot-listening');
+    assert.equal(panel(), null);
+    assert.equal(delay, 3000);
+    window.dispatchEvent(new Event('focus'));
+    assert.equal(reads, 1);
+    await React.act(async () => tick!());
+    assert.equal(panel(), null);
+    await React.act(async () => tick!());
+    assert.match(panel()?.textContent ?? '', /Не удалось проверить/);
+    assert.equal(confirmations, 0);
+    failing = false;
+    await React.act(async () => panel()?.querySelector('button')?.click());
+    assert.equal(panel(), null);
+    assert.equal(confirmations, 1);
+    assert.equal(delay, 12000);
+  });
+});
+
 it('ПКМ предлагает первое согласие при пустом списке аккаунта и сохраняет его для выбранного бота', async () => {
   await environment(async (host, render) => {
     const requests: unknown[][] = [];

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { DuelDto, DuelSide } from '@gusvoice/shared';
 import judgeUrl from '../assets/duel/judge.png';
 import { playSound } from '../sounds';
@@ -10,6 +10,7 @@ import {
 import { Die, Duelist } from './DuelArt';
 
 export interface TwentyOneBoardProps {
+  scenery?: ReactNode;
   duel: DuelDto;
   mySide: DuelSide | null;
   people: (id: string) => { name: string; avatar: string | null };
@@ -32,7 +33,7 @@ function useReducedMotion(): boolean {
   return reduced;
 }
 
-export function TwentyOneBoard({ duel: d, mySide, people, phone, busy, onMove }: TwentyOneBoardProps) {
+export function TwentyOneBoard({ duel: d, mySide, people, phone, busy, onMove, scenery }: TwentyOneBoardProps) {
   const g = d.twentyOne!;
   const reduced = useReducedMotion();
   const statusId = useId();
@@ -66,11 +67,12 @@ export function TwentyOneBoard({ duel: d, mySide, people, phone, busy, onMove }:
   }, [deadline, p.id]);
   const sounded = useRef<string | null>(null);
   const soundKey = p.active ? `${p.id}:${p.active.key}` : null;
+  const diceCount = p.active?.dice ? 2 : 1;
   useEffect(() => {
     if (!soundKey || sounded.current === soundKey || reduced || document.hidden) return;
     sounded.current = soundKey;
-    if (!useStore.getState().selfDeafened) playSound('diceRoll');
-  }, [soundKey, reduced]);
+    if (!useStore.getState().selfDeafened) playSound('diceRoll', undefined, diceCount);
+  }, [soundKey, reduced, diceCount]);
 
   const animating = p.active !== null;
   const playing = d.state === 'playing' && !g.finished;
@@ -107,7 +109,7 @@ export function TwentyOneBoard({ duel: d, mySide, people, phone, busy, onMove }:
       : g.standing[side] ? 'Стоп'
       : playing && g.turn === side ? 'Принимает решение' : 'Ждёт хода';
     return <div className={`dc-player twentyone-player${side === mySide ? ' me' : ''}${won ? ' won' : ''}${lost ? ' lost' : ''}${hidden ? ' secret' : ''}${total !== null && total > 21 ? ' bust' : ''}`}>
-      <Duelist side={side} who={who} phone={phone} mine={side === mySide} won={won} lost={lost} />
+      <Duelist cabin side={side} who={who} phone={phone} mine={side === mySide} won={won} lost={lost} />
       <span className="dc-name" title={who.name}>{who.name}{side === mySide ? ' (ты)' : ''}</span>
       <strong className="twentyone-total">
         <span className="twentyone-score-number">{total ?? '?'}</span>
@@ -118,14 +120,14 @@ export function TwentyOneBoard({ duel: d, mySide, people, phone, busy, onMove }:
           </span>
         </span>
       </strong>
-      <span className="dc-wait">{wait}</span>
+      <span className={`dc-wait${!a && (g.standing[side] || (!hidden && total !== null && total >= 21)) ? ' final' : ''}`}>{wait}</span>
       <span className="dc-dice twentyone-dice" aria-label={hidden ? 'Кубики скрыты' : shown.die === null ? 'Кубики ещё не брошены'
         : a?.phase === 'rolling' ? 'Кубики крутятся' : shown.dice ? `Стартовые кубики: ${shown.dice.join(' и ')}` : `Последний кубик: ${shown.die}`}>
         {[0, 1].map(i => {
           const dice = shown.dice ?? [shown.die];
           const visible = hidden || shown.die === null || i < dice.length;
           return <span key={i} className={`twentyone-die-slot${visible ? '' : ' empty'}`} aria-hidden={!visible}>
-            <Die v={hidden ? null : dice[i] ?? null} rolling={visible && a?.phase === 'rolling' && !reduced} />
+            <Die key={a?.key} v={hidden ? null : dice[i] ?? null} rolling={visible && a?.phase === 'rolling' && !reduced} />
           </span>;
         })}
       </span>
@@ -135,6 +137,7 @@ export function TwentyOneBoard({ duel: d, mySide, people, phone, busy, onMove }:
     <div className="rps-phase"><b>{d.state === 'settled' ? 'Партия завершена' : '21 без перебора'}</b><span>{g.finished ? 'Обе попытки завершены' : 'Добор по очереди · ближе к 21 без перебора'}</span></div>
     <div className="dc-arena">
       {player('challenger')}
+      {scenery}
       <div className="dc-judge">
         <img src={judgeUrl} alt="Судья — зелёный попугай" draggable={false} />
         <span className="dc-vs">до 21 без перебора</span>

@@ -9,6 +9,39 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 }
 
 describe('состояние нативной трансляции', () => {
+  it('исчезновение браузерного видео не гасит звук нативного показа, а выход из голоса гасит', async () => {
+    let sharing = false;
+    const calls: string[] = [];
+    const session = createNativeShareSession({
+      stopCapture: async () => { calls.push('video'); },
+      getSharing: () => sharing,
+      setSharing: value => { sharing = value; },
+    });
+    session.markSharing();
+    session.setAudioStop(async () => { calls.push('audio'); }, async () => { calls.push('retarget'); });
+    await session.onBrowserShareEnded('ended');
+    await session.switchTo({ sourceId: '4', isWindow: true }, async () => 'hot');
+    assert.deepEqual(calls, ['retarget']);
+    await session.stopIfActive();
+    assert.deepEqual(calls, ['retarget', 'video', 'audio']);
+  });
+
+  it('остановка браузерного видео из ОС гасит его системный звук только один раз', async () => {
+    const session = createNativeShareSession({
+      stopCapture: async () => {}, getSharing: () => false, setSharing: () => {},
+    });
+    let stops = 0;
+    const previous = async () => {};
+    session.setAudioStop(async () => { stops++; });
+    session.clearAudioIfCurrent(previous);
+    await session.onBrowserShareEnded('live');
+    assert.equal(stops, 0, 'перепубликация живого трека после реконнекта сохраняет звук');
+    await session.onBrowserShareEnded('ended');
+    await session.onBrowserShareEnded('ended');
+    assert.equal(stops, 1);
+    assert.equal(session.hasAudio(), false);
+  });
+
   it('запуск и чтение флага проходят через внедрённое состояние приложения', () => {
     // Ловит возврат локального флага, который снова умер бы вместе с размонтированным React-компонентом.
     let sharing = false;

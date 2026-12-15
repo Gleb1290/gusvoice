@@ -1,0 +1,79 @@
+import assets from './assets.json';
+import stage from './stage.html?raw';
+import ending from './ending.html?raw';
+import finale from './ending.js?raw';
+import loader from './loader.js?raw';
+import lamp from './lamp.js?raw';
+import atlas from './atlas.js?raw';
+import pass from './pass.js?raw';
+import clock from './clock.js?raw';
+import cape from './cape.js?raw';
+import capeWorker from './capeWorker.js?raw';
+import luck from './luck.js?raw';
+import sounds from './sounds.js?raw';
+import report from './report.js?raw';
+import map from './map.js?raw';
+import mixer from './mixer.js?raw';
+import navigation from './navigation.js?raw';
+import worker from './worker.js?raw';
+
+// Only code compiled into this client runs in the viewer or workers. A selected
+// instance supplies JSON, image files and audio/video, never a document or script.
+const program = [loader, lamp, atlas, pass, clock, cape, luck, sounds, report, map, mixer, navigation].join('\n;\n');
+const engines = { lamp, pass, clock, cape: capeWorker, luck };
+
+function run(frame: HTMLIFrameElement, source: string, inputs: object, failed: () => void) {
+  const doc = frame.contentDocument;
+  const target = frame.contentWindow;
+  if (!doc || !target || !frame.isConnected || doc.URL !== 'about:srcdoc') return;
+  Object.assign(target, inputs);
+  const el = doc.createElement('script');
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+  el.src = url;
+  el.onload = () => URL.revokeObjectURL(url);
+  el.onerror = () => { URL.revokeObjectURL(url); failed(); };
+  doc.body.append(el);
+}
+
+export function mountReview(frame: HTMLIFrameElement, options: {
+  report: unknown;
+  media: boolean;
+  signal: AbortSignal;
+  load: (pack: string, signal: AbortSignal) => Promise<Response>;
+  close: () => void;
+  failed: () => void;
+}) {
+  const { signal, failed } = options;
+  async function asset(pack: string, local?: AbortSignal) {
+    signal.throwIfAborted();
+    const combined = local && AbortSignal.any ? AbortSignal.any([signal, local]) : signal;
+    const response = await options.load(pack, combined);
+    if (!response.ok) throw new Error('Review asset unavailable');
+    return response;
+  }
+  async function files(pack: string, keys: string[], local?: AbortSignal) {
+    const data = await (await asset(pack, local)).formData();
+    const result: Record<string, Blob> = Object.create(null);
+    for (const key of keys) {
+      const file = data.get(key);
+      if (!file || typeof file === 'string' || !file.size) throw new Error('Incomplete scene');
+      if (pack === 'effects' ? file.type !== 'audio/mpeg' : !['image/png', 'image/webp'].includes(file.type)) {
+        throw new Error('Unexpected media type');
+      }
+      result[key] = file;
+    }
+    return result;
+  }
+
+  const reviewHost = {
+    assets, ending, files, asset, media: options.media, close: options.close,
+    worker: (tag: keyof typeof engines) => worker.replace('/*ENGINE*/', () => engines[tag]),
+    playEnding(box: HTMLIFrameElement, initialStep: number, allowPlay: boolean, backgrounds: string[]) {
+      run(box, finale, { initialStep, allowPlay, backgrounds }, failed);
+    },
+  };
+  frame.onload = () => {
+    if (!signal.aborted) run(frame, program, { reviewHost, recapInput: options.report }, failed);
+  };
+  frame.srcdoc = stage;
+}

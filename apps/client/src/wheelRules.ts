@@ -210,7 +210,7 @@ export function spinProgress(elapsedMs: number, durationMs: number): { done: tru
 // щелчок стоял на «остановке», где на колесе ничего не происходит. Теперь угол — ОДНА функция времени `wheelAngleAt`:
 // по ней строятся ключевые кадры колеса и пера (Web Animations, линейно между частыми точками) и моменты щелчков —
 // срыв штырька с пера (`wheelPegClicks`). Образец — казуальные колёса (Coin Master, «Поле чудес»): флажок на оси,
-// штырьки на каждой границе, замах перед стартом, остановка у кромки с откатом.
+// штырьки на каждой границе, замах перед стартом, остановка по центру сектора.
 
 /** Штырёк стоит на каждой границе секторов. */
 export const WHEEL_PEG_STEP = 360 / WHEEL_SECTORS.length;
@@ -224,14 +224,6 @@ const FEATHER_GAP = 46;
 const RAD = Math.PI / 180;
 /** Где штырёк срывается с кончика пера: угол штырька от «12 часов» (по ходу вращения), ≈ 6,4°. */
 export const WHEEL_PEG_RELEASE_DEG = Math.acos((PEG_R * PEG_R + AXIS_D * AXIS_D - FEATHER_L * FEATHER_L) / (2 * PEG_R * AXIS_D)) / RAD;
-/**
- * Точка остановки внутри выпавшего сектора — не центр, а на столько градусов дальше по ходу (сектор 14,4°, кромка в 7,2°):
- * штырёк границы со СЛЕДУЮЩИМ сектором уже упёрся в перо и отогнул его — «чуть-чуть не дотянуло».
- */
-export const WHEEL_LAND_DEG = 4.6;
-/** Перекат за точку остановки перед откатом (штырёк дожимает перо, перо отталкивает колесо назад): 4,6 + 1,9 < 7,2. */
-export const WHEEL_SETTLE_OVER_DEG = 1.9;
-export const WHEEL_SETTLE_MS = 420;
 /** Замах назад перед разгоном — только на свежем старте (догоняя середину после ухода из окна, замаха нет). */
 export const WHEEL_WINDUP_MS = 260;
 export const WHEEL_WINDUP_MAX_DEG = 4.5;
@@ -246,16 +238,6 @@ const mod = (a: number, m: number) => ((a % m) + m) % m;
 /** Сектор под пером при угле колеса (по часовой); на кромке — тот, что ещё не ушёл. */
 export function wheelSectorAt(angleDeg: number): number {
   return Math.floor(mod(-angleDeg, 360) / WHEEL_PEG_STEP) % WHEEL_SECTORS.length;
-}
-
-/** Угол покоя сектора с `WHEEL_LAND_DEG`: остановка у кромки, а не в центре. */
-export function wheelLandAngle(sector: number): number {
-  return wheelRestAngle(sector) + WHEEL_LAND_DEG;
-}
-
-/** Как `spinTarget`, но с остановкой у кромки: не меньше `turns` оборотов от `fromDeg`, сектор под пером тот же. */
-export function wheelLandTarget(fromDeg: number, sector: number, turns: number): number {
-  return spinTarget(fromDeg - WHEEL_LAND_DEG, sector, turns) + WHEEL_LAND_DEG;
 }
 
 /**
@@ -287,21 +269,18 @@ export interface WheelSpinPlan {
   dur: number;
   windupMs: number;
   windupDeg: number;
-  settleMs: number;
-  overDeg: number;
 }
 
 /**
  * План вращения от `from` к `to` (≥ `from`) за `durMs`. Замах — только на свежем старте и не дальше, чем позволяет
- * последний сорвавшийся штырёк (назад сквозь перо он не пойдёт); перекат с откатом — если хватает длины.
+ * последний сорвавшийся штырёк (назад сквозь перо он не пойдёт).
  */
 export function wheelSpinPlan(from: number, to: number, durMs: number): WheelSpinPlan {
   const dur = Math.max(0, durMs);
-  const settleMs = dur >= 1500 ? WHEEL_SETTLE_MS : 0;
   const freeDeg = mod(from - WHEEL_PEG_RELEASE_DEG, WHEEL_PEG_STEP) - 0.5;
   let windupDeg = dur >= WHEEL_SPIN_MS - WHEEL_FRESH_SLACK_MS ? Math.min(WHEEL_WINDUP_MAX_DEG, Math.max(0, freeDeg)) : 0;
   if (windupDeg < 0.5) windupDeg = 0;
-  return { from, to, dur, windupMs: windupDeg > 0 ? WHEEL_WINDUP_MS : 0, windupDeg, settleMs, overDeg: settleMs > 0 ? WHEEL_SETTLE_OVER_DEG : 0 };
+  return { from, to, dur, windupMs: windupDeg > 0 ? WHEEL_WINDUP_MS : 0, windupDeg };
 }
 
 /** Доля пути основного хода за долю времени `u`: линейный разгон, потом спад скорости как (1 − u)^`SPIN_DECAY`. */
@@ -320,19 +299,17 @@ export function wheelAngleAt(p: WheelSpinPlan, tMs: number): number {
   if (!(tMs > 0)) return p.from;
   if (tMs >= p.dur) return p.to;
   if (tMs < p.windupMs) return p.from - (p.windupDeg * (1 - Math.cos((Math.PI * tMs) / p.windupMs))) / 2;
-  const mainEnd = p.dur - p.settleMs;
   const start = p.from - p.windupDeg;
-  if (tMs < mainEnd) return start + (p.to + p.overDeg - start) * spinEase((tMs - p.windupMs) / (mainEnd - p.windupMs));
-  return p.to + (p.overDeg * (1 + Math.cos((Math.PI * (tMs - mainEnd)) / p.settleMs))) / 2;
+  return start + (p.to - start) * spinEase((tMs - p.windupMs) / (p.dur - p.windupMs));
 }
 
 /**
  * Моменты срыва штырьков с пера (мс от начала): угол колеса проходит `k·шаг + WHEEL_PEG_RELEASE_DEG`. Ищется только на
- * основном ходу — он монотонен; замах и откат штырёк через перо не проводят (так построен план).
+ * основном ходу — он монотонен; замах штырёк через перо не проводит.
  */
 export function wheelPegReleases(p: WheelSpinPlan): number[] {
   const t0 = p.windupMs;
-  const t1 = p.dur - p.settleMs;
+  const t1 = p.dur;
   if (!(t1 > t0)) return [];
   const a0 = wheelAngleAt(p, t0);
   const a1 = wheelAngleAt(p, t1);
@@ -354,7 +331,7 @@ export function wheelPegReleases(p: WheelSpinPlan): number[] {
 /**
  * Трещотка: каждый срыв штырька — щелчок, но не чаще `gapMs` (`WHEEL_TICK_MIN_GAP_MS`): на разгоне штырьки идут раз в
  * ~15 мс, лишние срывы выбрасываются (перо дрожит без звука), на замедлении каждый штырёк = щелчок в его момент.
- * Щелчка «на остановке» нет: колесо встаёт, упёршись штырьком в перо, — срыва нет.
+ * Щелчка «на остановке» нет: между двумя штырьками в центре сектора срыва нет.
  */
 export function wheelPegClicks(p: WheelSpinPlan, gapMs = WHEEL_TICK_MIN_GAP_MS): number[] {
   const out: number[] = [];

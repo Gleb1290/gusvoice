@@ -42,6 +42,7 @@ import {
 import { asUserId } from '../superAdminRules.js';
 import { downloadSticker, getStickerSet, telegramConfigured } from '../telegram.js';
 import { gameEmojiRoutes } from './gameEmoji.js';
+import { redisPub } from '../realtime.js';
 
 /** Сколько наборов отдаёт каталог за раз и сколько стикеров-обложек у каждого (ряд превью, как в «Популярных» Telegram). */
 const CATALOG_MAX = 500;
@@ -67,7 +68,13 @@ const canDelete = (p: PackRow, me: string) => p.createdBy === me || isSuperAdmin
  * `FEATURE_STICKERS2` (`packages/shared/src/ws.ts`), модель — `stickerCatalog.ts`.
  */
 export async function stickerRoutes(app: FastifyInstance): Promise<void> {
-  await app.register(gameEmojiRoutes, { clientIp, rateHit, downloadSticker, getStickerSet, telegramConfigured });
+  await app.register(gameEmojiRoutes, {
+    clientIp, rateHit, downloadSticker, getStickerSet, telegramConfigured,
+    sharedClips: {
+      read: key => redisPub.getBuffer(key),
+      write: (key, buffer) => redisPub.set(key, buffer, 'EX', 7 * 86_400),
+    },
+  });
   await app.register(stickerCatalogRoutes);
 }
 

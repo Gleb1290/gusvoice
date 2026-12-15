@@ -13,6 +13,44 @@ type Plan = NonNullable<ReturnType<typeof gameEmojiPlan>>;
 type Display = 'loading' | 'playing' | 'settled' | 'fallback';
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 
+// Один набор на инстанс: 21 клип автомата и 6 баскетбола. Lottie меняет переданный JSON.
+const clips = new Map<string, { data: Promise<object>; expires: number }>();
+let clipsBase: string | undefined;
+
+function loadClip(base: string, pack: Plan['pack'], index: number) {
+  if (base !== clipsBase) {
+    clips.clear();
+    clipsBase = base;
+  }
+  const key = `${pack}/${index}`;
+  let clip = clips.get(key);
+  if (!clip || clip.expires <= Date.now()) {
+    const data = (async () => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 15_000);
+      try {
+        const response = await fetch(`${base}/api/game-emoji/${key}`, { credentials: 'omit', signal: controller.signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await unpackTgs(await response.arrayBuffer()) as object;
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    clip = { data, expires: Date.now() + 86_400_000 };
+    clips.set(key, clip);
+    void data.catch(() => { if (clips.get(key) === clip) clips.delete(key); });
+  }
+  return clip.data;
+}
+
+export function prepareGameEmoji(emoji: GameEmojiKind) {
+  const pack = emoji === '🎰' ? 'slot' : 'basketball';
+  const intro = pack === 'slot' ? [0, 8, 14, 20, 2] : [0];
+  void Promise.all([import('lottie-web'), ...intro.map(index => loadClip(config.apiUrl, pack, index))]).catch(() => {
+    // Предзагрузка необязательна. При показе сообщения повторим неудачную загрузку.
+  });
+}
+
 export function GameEmoji({ emoji, value, play }: Props) {
   const plan = useMemo(() => gameEmojiPlan(emoji, value), [emoji, value]);
   const apiBase = config.apiUrl;
@@ -106,14 +144,7 @@ function GameEmojiView({ emoji, plan, apiBase, play }: Omit<Props, 'value'> & { 
       try {
         const [{ default: lottie }, data] = await Promise.all([
           import('lottie-web'),
-          Promise.all(indices.map(async (index) => {
-            const response = await fetch(`${apiBase}/api/game-emoji/${plan.pack}/${index}`, {
-              credentials: 'omit',
-              signal: abort.signal,
-            });
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            return await unpackTgs(await response.arrayBuffer()) as object;
-          })),
+          Promise.all(indices.map(index => loadClip(apiBase, plan.pack, index))),
         ]);
         if (abort.signal.aborted) return;
 
@@ -124,7 +155,7 @@ function GameEmojiView({ emoji, plan, apiBase, play }: Omit<Props, 'value'> & { 
           element.hidden = true;
           container.append(element);
           const anim = lottie.loadAnimation({
-            container: element, renderer: 'svg', loop: false, autoplay: false, animationData: data[i]!,
+            container: element, renderer: 'svg', loop: false, autoplay: false, animationData: structuredClone(data[i]!),
           });
           players.set(index, { element, anim, frame: -1 });
           anim.addEventListener('data_failed', () => queueMicrotask(fail));
@@ -149,7 +180,7 @@ function GameEmojiView({ emoji, plan, apiBase, play }: Omit<Props, 'value'> & { 
   return (
     <span className="game-emoji" role="img" aria-label={label}>
       <span className="game-emoji__stage" ref={stage} hidden={!ready} aria-hidden="true" />
-      {!ready && <span className="game-emoji__fallback" aria-hidden="true">{label}</span>}
+      {!ready && <span className={display === 'loading' ? 'game-emoji__preview' : 'game-emoji__fallback'} aria-hidden="true">{label}</span>}
     </span>
   );
 }

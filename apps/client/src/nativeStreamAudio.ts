@@ -154,14 +154,15 @@ export function nativeStreamAudioAvailable(): boolean {
  * опубликованная `ScreenShareAudio` (её `sid`, глушение, ползунок у зрителей) остаются теми же.
  */
 export interface NativeStreamAudioHandle {
+  ready: Promise<void>;
   stop: () => Promise<void>;
   /** `{ sourceId }` — звук только дерева процессов этого окна; без аргумента — весь системный минус голоса GusVoice. */
   retarget: (windowSource?: { sourceId: string }) => Promise<void>;
 }
 
 /**
- * Start native capture and publish it as ScreenShareAudio on `room`. Returns a stop function that tears
- * everything down. Throws if unavailable or if Rust refuses to start.
+ * Start native capture and publish it as ScreenShareAudio on `room`. The caller owns
+ * teardown immediately, including while publication is pending.
  *
  * `windowSource` scopes the capture: pass `{ sourceId }` (the shared window's HWND) to stream ONLY that
  * window's process-tree audio; omit it (full-screen share) to stream everything minus GusVoice's voices.
@@ -170,7 +171,7 @@ export interface NativeStreamAudioHandle {
  * / `AudioData` lookups below would resolve against the param instead (→ always "WebCodecs unsupported",
  * killing native stream audio for BOTH paths). That regression shipped in v0.5.60.
  */
-export async function startNativeStreamAudio(room: Room, windowSource?: { sourceId: string }): Promise<NativeStreamAudioHandle> {
+export function startNativeStreamAudio(room: Room, windowSource?: { sourceId: string }): NativeStreamAudioHandle {
   const core = tauriCore();
   if (!core) throw new Error('Tauri core API недоступен');
   const Generator = (window as unknown as { MediaStreamTrackGenerator?: new (o: { kind: string }) => MediaStreamTrack & { writable: WritableStream } })
@@ -182,8 +183,10 @@ export async function startNativeStreamAudio(room: Room, windowSource?: { source
   const writer = generator.writable.getWriter();
   let timestamp = 0; // microseconds, must increase monotonically
 
+  let stopped = false;
   const channel = new core.Channel();
   channel.onmessage = (msg: unknown) => {
+    if (stopped) return;
     // Tauri delivers a Raw body as an ArrayBuffer (or a typed-array view of one).
     const ab =
       msg instanceof ArrayBuffer ? msg : ArrayBuffer.isView(msg) ? (msg.buffer as ArrayBuffer) : null;
@@ -212,53 +215,55 @@ export async function startNativeStreamAudio(room: Room, windowSource?: { source
     }
   };
 
-  await core.invoke('gv_stream_audio_start', {
-    onAudio: channel,
-    isWindow: !!windowSource,
-    sourceId: windowSource?.sourceId ?? null,
-  });
-
-  // Publish the generator's track as screen-share audio so receivers treat it like any stream audio.
-  const track = new LocalAudioTrack(generator, undefined, false);
-  await room.localParticipant.publishTrack(track, {
-    source: Track.Source.ScreenShareAudio,
-    name: 'system-audio',
-    dtx: false,
-    red: false,
-  });
-
-  // Смена цели: ТОТ ЖЕ `channel` и новая цель. Rust сам гасит прошлый захват (`audio_capture::start_stream`),
-  // но pid окна ищет ДО этого — на отказе (окно без процесса) прошлый захват остаётся живым, поэтому
-  // при ошибке вызывающий обязан погасить звук сам (`nativeShareCore.switchTo`).
-  const retarget = async (next?: { sourceId: string }): Promise<void> => {
-    await core.invoke('gv_stream_audio_start', {
+  const capture = (next?: { sourceId: string }) =>
+    core.invoke('gv_stream_audio_start', {
       onAudio: channel,
       isWindow: !!next,
       sourceId: next?.sourceId ?? null,
     });
+
+  let track: LocalAudioTrack | undefined;
+  let published = false;
+  const unpublish = async () => {
+    if (track) await room.localParticipant.unpublishTrack(track).catch(() => {});
+  };
+  const stop = async () => {
+    if (stopped) return;
+    stopped = true;
+    // Отсекаем кадры сразу, даже когда LiveKit ещё не подтвердил публикацию.
+    const ending = core.invoke('gv_stream_audio_stop').catch(() => {});
+    void writer.close().catch(() => {});
+    generator.stop();
+    // unpublishTrack ждёт незавершённый publishTrack. При выходе во время старта
+    // дождётся и снимет публикацию сама ready, не блокируя выход из голоса.
+    await Promise.all([ending, published ? unpublish() : undefined]);
   };
 
-  const stop = async () => {
+  const ready = (async () => {
     try {
-      await core.invoke('gv_stream_audio_stop');
-    } catch {
-      /* ignore */
+      await capture(windowSource);
+      if (stopped) return;
+      track = new LocalAudioTrack(generator, undefined, false);
+      await room.localParticipant.publishTrack(track, {
+        source: Track.Source.ScreenShareAudio,
+        name: 'system-audio',
+        dtx: false,
+        red: false,
+      });
+      published = true;
+      // Снимаем только свой трек, не новый захват.
+      if (stopped) await unpublish();
+    } catch (error) {
+      if (stopped) return;
+      await stop();
+      throw error;
     }
-    try {
-      await room.localParticipant.unpublishTrack(track);
-    } catch {
-      /* ignore */
-    }
-    try {
-      await writer.close();
-    } catch {
-      /* ignore */
-    }
-    try {
-      (generator as { stop?: () => void }).stop?.();
-    } catch {
-      /* ignore */
-    }
+  })();
+
+  const retarget = async (next?: { sourceId: string }): Promise<void> => {
+    await ready;
+    if (stopped) throw new Error('Показ завершён');
+    await capture(next);
   };
-  return { stop, retarget };
+  return { ready, stop, retarget };
 }

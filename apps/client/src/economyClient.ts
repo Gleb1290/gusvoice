@@ -93,9 +93,16 @@ export function ensureWheel(serverId: string | null | undefined, force = false):
   if (!force && useStore.getState().wheel?.[serverId]) return;
   if (wheelInFlight.has(serverId)) return;
   wheelInFlight.add(serverId);
+  const before = useStore.getState().wheel?.[serverId];
   api
     .getWheel(serverId)
-    .then((snap) => useStore.getState().setWheel(serverId, snap))
+    .then((snap) => {
+      // Пока шёл GET, событие могло уже показать итог или открыть следующий раунд.
+      const current = useStore.getState().wheel?.[serverId];
+      if (snap.serverId !== serverId || (current && current !== before &&
+        Date.parse(current.serverNow) >= Date.parse(snap.serverNow))) return;
+      useStore.getState().setWheel(serverId, snap);
+    })
     .catch(() => {
       // Колесо — украшение поверх голоса: молча без него, кнопка просто без точки.
     })

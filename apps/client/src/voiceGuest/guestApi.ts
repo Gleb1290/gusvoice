@@ -106,9 +106,9 @@ export async function getInvite(code: string): Promise<GuestInvite> {
   return value;
 }
 
-export async function joinInvite(code: string, nickname: string, retryKey: string): Promise<string> {
+export async function joinInvite(code: string, nickname: string, retryKey: string, signal: AbortSignal): Promise<string> {
   const response = await guestRequest('/invites/' + encodeURIComponent(code) + '/join', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ nickname, retryKey }),
   });
   const { sessionToken } = await response.json() as { sessionToken: string };
@@ -116,8 +116,8 @@ export async function joinInvite(code: string, nickname: string, retryKey: strin
   return sessionToken;
 }
 
-export async function getSession(sessionToken: string): Promise<GuestSession> {
-  const value = await (await guestRequest('/session', {}, sessionToken)).json() as GuestSession;
+export async function getSession(sessionToken: string, signal: AbortSignal): Promise<GuestSession> {
+  const value = await (await guestRequest('/session', { signal }, sessionToken)).json() as GuestSession;
   if (!validInvite(value) || !validParticipants(value.participants)) throw new Error('Invalid voice guest session');
   return value;
 }

@@ -2173,6 +2173,27 @@ export const seasonRecaps = pgTable(
   (t) => ({ pk: primaryKey({ columns: [t.serverId, t.kind, t.periodId, t.userId] }) }),
 );
 
+/** Последнее издание «Итогов года» на сервер. При выходе участника его личная часть удаляется каскадно. */
+export const yearReviews = pgTable('year_reviews', {
+  serverId: text('server_id').primaryKey().references(() => servers.id, { onDelete: 'cascade' }),
+  year: integer('year').notNull(),
+  through: text('through').notNull(),
+  fingerprint: text('fingerprint').notNull(),
+  team: jsonb('team').$type<Record<string, unknown>>().notNull(),
+});
+
+export const yearReviewMembers = pgTable('year_review_members', {
+  serverId: text('server_id').notNull().references(() => yearReviews.serverId, { onDelete: 'cascade' }),
+  userId: text('user_id').notNull(),
+  personal: jsonb('personal').$type<Record<string, unknown>>().notNull(),
+}, (t) => ({
+  pk: primaryKey({ columns: [t.serverId, t.userId] }),
+  member: foreignKey({
+    columns: [t.serverId, t.userId],
+    foreignColumns: [serverMembers.serverId, serverMembers.userId],
+  }).onDelete('cascade'),
+}));
+
 /**
  * Саундборд сервера (миграция 0046, #21).
  *

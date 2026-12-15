@@ -1,6 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { permsFromString, WHEEL_JACKPOT_ODDS, WHEEL_PICKS, WHEEL_SECTORS, type WheelBetDto, type WheelPick } from '@gusvoice/shared';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { permsFromString, wheelRestAngle, WHEEL_JACKPOT_ODDS, WHEEL_PICKS, WHEEL_SECTORS, type WheelPick, type WheelRoundDto } from '@gusvoice/shared';
 import { api } from '../api';
+import { WatchTable } from '../nightWatch/WatchTable';
+import fanfare from '../nightWatch/art/fanfare.mp3';
+import { getWheelVolume, setWheelVolume, playWheelCue } from '../sounds';
+import { GameWindowButton, useGameWindow } from './GameWindow';
 import { GameRules } from './GameRules';
 import { isMockEconomy } from '../benchMock';
 import { confirmAction } from '../confirm';
@@ -14,7 +18,7 @@ import { gamesView } from '../economy';
 import { ensureWheel } from '../economyClient';
 import { useLiteMode } from '../liteMode';
 import { usePhoneLayout } from '../phoneLayout';
-import { playSound, scheduleWheelTicks, soundDurationMs, warmBuiltinSound } from '../sounds';
+import { scheduleWheelRoll as scheduleWheelTicks, soundDurationMs, warmBuiltinSound } from '../sounds';
 import { useStore, voiceIsHere } from '../store';
 import {
   CAPTAIN_DANCE_MS,
@@ -49,8 +53,7 @@ import {
   featherRestDeg,
   spinProgress,
   spinTurns,
-  wheelLandAngle,
-  wheelLandTarget,
+  spinTarget,
   wheelPegClicks,
   wheelSectorAt,
   wheelSpinFrames,
@@ -82,11 +85,12 @@ import { Icon } from './Icon';
  *
  * Колесо — слои арта `trial-r322` (холст 1024×1200, колесо 1024×1024 со смещением 176 сверху, центр [512,688]): face/rim/hub
  * вращаются вместе (штырьки на границах секторов нарисованы в `rim.png`, R357), перо (`pointer.png`, весь холст) качается на оси. Фаза +7.2° уже нарисована —
- * сектор под пером даёт `wheelRestAngle` из shared; встаёт колесо не в центр сектора, а у кромки (`wheelLandAngle`).
+ * центр сектора под пером даёт `wheelRestAngle` из shared.
  *
  * Вращение — анимация Web Animations (`Element.animate`) поверх уже итогового угла: сервер присылает сектор при
  * блокировке окна (`wheel.state` locked), кручение длится до `settleAt`. Вошёл посреди — докручиваем остаток (меньше
- * оборотов, без замаха); ушёл из окна и вернулся — фаза по часам (`syncSpin`); `prefers-reduced-motion` — сразу итог.
+ * оборотов, без замаха); ушёл из окна и вернулся — фаза по часам (`syncSpin`). При `prefers-reduced-motion`
+ * колесо переставляется на выпавший сектор после расчёта раунда.
  * 30.10 — одна формула угла (`wheelAngleAt`): по ней ключевые кадры колеса и пера (`wheelSpinFrames`, линейно) и щелчки
  * трещотки в моменты срыва штырька с пера (`wheelPegClicks`, не чаще порога).
  */
@@ -95,12 +99,12 @@ function reducedMotion(): boolean {
   return typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
 
-function useTick(ms: number): number {
+function useTick(ms: number, host: Window): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), ms);
-    return () => window.clearInterval(id);
-  }, [ms]);
+    const id = host.setInterval(() => setNow(Date.now()), ms);
+    return () => host.clearInterval(id);
+  }, [ms, host]);
   return now;
 }
 
@@ -123,54 +127,71 @@ type WheelArt = {
   coins: HTMLImageElement;
 };
 const CAPTAIN_FRAMES: CaptainFrame[] = ['idle', 'dance1', 'dance2', 'peak'];
-function useWheelArt(): WheelArt | null {
+function useWheelArt(enabled: boolean) {
   const [art, setArt] = useState<WheelArt | null>(null);
-  useEffect(() => {
-    let alive = true;
-    void Promise.all([
-      import('../assets/wheel/captain-sad.png'),
-      import('../assets/wheel/captain-idle.png'),
-      import('../assets/wheel/captain-dance-1.png'),
-      import('../assets/wheel/captain-dance-2.png'),
-      import('../assets/wheel/captain-peak.png'),
-      import('../assets/wheel/captain-helm.png'),
+  // One lazy loader for both renderers. Only the fallback uses the extra animation frames.
+  const load = useCallback(async (full: boolean) => {
+    const [sad, idle, d1, d2, peak, helm, c0, c1, c2, c3, c4, rays, coin, p1, p2, p3, pw, pc, ps, pj1, pj2] = await Promise.all([
+      full ? import('../assets/wheel/captain-sad.png') : { default: '' },
+      full ? import('../assets/wheel/captain-idle.png') : { default: '' },
+      full ? import('../assets/wheel/captain-dance-1.png') : { default: '' },
+      full ? import('../assets/wheel/captain-dance-2.png') : { default: '' },
+      full ? import('../assets/wheel/captain-peak.png') : { default: '' },
+      full ? import('../assets/wheel/captain-helm.png') : { default: '' },
       import('../assets/wheel/chest-closed.png'),
       import('../assets/wheel/chest-crack.png'),
       import('../assets/wheel/chest-half.png'),
       import('../assets/wheel/chest-open.png'),
       import('../assets/wheel/chest-burst.png'),
-      import('../assets/wheel/chest-rays.png'),
+      full ? import('../assets/wheel/chest-rays.png') : { default: '' },
       import('../assets/wheel/coin-spin.png'),
-      import('../assets/wheel/red-sit-1.png'),
-      import('../assets/wheel/red-sit-2.png'),
-      import('../assets/wheel/red-sit-3.png'),
-      import('../assets/wheel/red-watch.png'),
-      import('../assets/wheel/red-cheer.png'),
+      full ? import('../assets/wheel/red-sit-1.png') : { default: '' },
+      full ? import('../assets/wheel/red-sit-2.png') : { default: '' },
+      full ? import('../assets/wheel/red-sit-3.png') : { default: '' },
+      full ? import('../assets/wheel/red-watch.png') : { default: '' },
+      full ? import('../assets/wheel/red-cheer.png') : { default: '' },
       import('../assets/wheel/red-sad.png'),
-      import('../assets/wheel/red-jackpot-1.png'),
-      import('../assets/wheel/red-jackpot-2.png'),
-    ])
-      .then(async ([sad, idle, d1, d2, peak, helm, c0, c1, c2, c3, c4, rays, coin, p1, p2, p3, pw, pc, ps, pj1, pj2]) => {
+      full ? import('../assets/wheel/red-jackpot-1.png') : { default: '' },
+      full ? import('../assets/wheel/red-jackpot-2.png') : { default: '' },
+    ]);
+    const images: Omit<WheelArt, 'coins'> = {
+      sad: sad.default,
+      cap: { idle: idle.default, dance1: d1.default, dance2: d2.default, peak: peak.default },
+      helm: helm.default,
+      chest: [c0.default, c1.default, c2.default, c3.default, c4.default],
+      rays: rays.default,
+      parrot: {
+        sit1: p1.default,
+        sit2: p2.default,
+        sit3: p3.default,
+        watch: pw.default,
+        cheer: pc.default,
+        sad: ps.default,
+        jp1: pj1.default,
+        jp2: pj2.default,
+      },
+    };
+    return { images, coinUrl: coin.default };
+  }, []);
+  const loadCast = useCallback(async () => {
+    const { images, coinUrl } = await load(false);
+    const [closed, crack, half, open, burst] = images.chest;
+    return {
+      hub: hubUrl,
+      'coin-spin': coinUrl,
+      'red-sad': images.parrot.sad,
+      'chest-closed': closed, 'chest-crack': crack, 'chest-half': half,
+      'chest-open': open, 'chest-burst': burst,
+    };
+  }, [load]);
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    void load(true)
+      .then(async ({ images, coinUrl }) => {
         const coins = new Image();
-        coins.src = coin.default;
-        const next: WheelArt = {
-          sad: sad.default,
-          cap: { idle: idle.default, dance1: d1.default, dance2: d2.default, peak: peak.default },
-          helm: helm.default,
-          chest: [c0.default, c1.default, c2.default, c3.default, c4.default],
-          rays: rays.default,
-          parrot: {
-            sit1: p1.default,
-            sit2: p2.default,
-            sit3: p3.default,
-            watch: pw.default,
-            cheer: pc.default,
-            sad: ps.default,
-            jp1: pj1.default,
-            jp2: pj2.default,
-          },
-          coins,
-        };
+        coins.src = coinUrl;
+        const next: WheelArt = { ...images, coins };
         const urls = [next.sad, ...Object.values(next.cap), next.helm, ...next.chest, next.rays, ...Object.values(next.parrot)];
         await Promise.all([
           coins.decode().catch(() => {}),
@@ -186,8 +207,8 @@ function useWheelArt(): WheelArt | null {
     return () => {
       alive = false;
     };
-  }, []);
-  return art;
+  }, [enabled, load]);
+  return { art, loadCast };
 }
 
 /** Капитанская поза → узлы рига: кадр — атрибутом (CSS показывает один `img`), подскок и штурвал — трансформом. */
@@ -211,8 +232,16 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
   const presence = useStore((s) => s.presence);
   const inVoiceHere = useStore((s) => !!s.voice && voiceIsHere(s.voice) && (s.voice.serverId ?? s.bootstrap?.server.id) === serverId);
   const setWheel = useStore((s) => s.setWheel);
-  const now = useTick(500);
-  const art = useWheelArt();
+  const { host, restore } = useGameWindow();
+  const now = useTick(500, host);
+  const [failed, setFailed] = useState(false);
+  const [volume, changeVolume] = useState(getWheelVolume);
+  const muted = volume === 0;
+  const adjust = (v: number) => { setWheelVolume(v); changeVolume(getWheelVolume()); };
+  const deaf = useStore(s => s.selfDeafened);
+  const watch = !failed && typeof ResizeObserver !== 'undefined' && typeof Path2D !== 'undefined'
+    && typeof CSS !== 'undefined' && CSS.supports('container-type', 'size') && CSS.supports('selector(:has(*))');
+  const { art, loadCast } = useWheelArt(!watch);
 
   // Снимок заново при открытии и возврате фокуса: событие одним пушем могло потеряться.
   useEffect(() => {
@@ -220,18 +249,18 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
     if (isMockEconomy()) return;
     ensureWheel(serverId, true);
     const onFocus = () => ensureWheel(serverId, true);
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, [serverId]);
+    host.addEventListener('focus', onFocus);
+    return () => host.removeEventListener('focus', onFocus);
+  }, [serverId, host]);
 
   useEffect(() => {
     if (phone) return; // у листа свой Esc
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [phone, onClose]);
+    host.addEventListener('keydown', onKey);
+    return () => host.removeEventListener('keydown', onKey);
+  }, [phone, onClose, host]);
 
   // ——— Вращение ———
   // 🔴 30.10 (догоняние после ухода из окна): угол в разметке (`angle`) — ВСЕГДА итоговый, с первого кадра вращения;
@@ -241,7 +270,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
   // колесо вставало на старом угле или докручивало с нуля, хотя итог уже на табличке. Теперь при возврате (вкладка
   // видна, снят `gv-covered`/пауза, фокус) `syncSpin` ставит анимацию на фазу по часам, а кончилось — снимает её:
   // под ней уже итоговый угол, без прокрутки.
-  const [angle, setAngle] = useState(() => wheelLandAngle(view?.last ? view.last.sector : 0));
+  const [angle, setAngle] = useState(() => wheelRestAngle(view?.last ? view.last.sector : 0));
   const [spinning, setSpinning] = useState(false);
   const angleRef = useRef(angle);
   angleRef.current = angle;
@@ -273,6 +302,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
   // Щелчки — от начала вращения `s.start` (якорь на часах страницы): прошедшие выбрасываются, остаток — на своих местах.
   const scheduleRestTicks = (s: NonNullable<typeof spinRef.current>) => {
     stopTicks.current();
+    if (useStore.getState().selfDeafened) return;
     stopTicks.current = scheduleWheelTicks(s.ticks, s.start);
   };
   /** Поставить вращение на фазу по часам: кончилось — снять (итоговый угол уже в разметке); пауза — заморозить там же. */
@@ -313,23 +343,24 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
     endTimer.current = setTimeout(() => syncSpin(false), s.dur - p.atMs + 50);
   };
   const round = view?.round ?? null;
-  const roundBets = useRef<{ serverId: string; id: string; bets: WheelBetDto[] } | null>(null);
-  if (round) roundBets.current = { serverId, id: round.id, bets: round.bets };
+  const roundBets = useRef<{ serverId: string; round: WheelRoundDto } | null>(null);
+  const savedRound = roundBets.current?.serverId === serverId ? roundBets.current.round : null;
+  // Закрытый снимок содержит все принятые ставки. Запоздалый open того же раунда может быть неполным.
+  if (round && (savedRound?.id !== round.id || savedRound.state !== 'locked')) {
+    roundBets.current = { serverId, round };
+  }
   const lockedSector = round?.state === 'locked' ? round.sector : null;
   useEffect(() => {
-    if (!view || !round || lockedSector === null || spunRound.current === round.id) return;
+    if (watch || !view || !round || lockedSector === null || spunRound.current === round.id) return;
     spunRound.current = round.id;
     const ph = wheelPhase(view, Date.now());
     const left = ph.kind === 'spinning' ? ph.leftMs : 0;
     const from = angleRef.current;
     finishSpin();
     stopTicks.current();
-    if (reducedMotion() || left < 400) {
-      setAngle(wheelLandTarget(from, lockedSector, 0));
-      return;
-    }
-    const to = wheelLandTarget(from, lockedSector, spinTurns(left));
-    // Замах, ход, перекат с откатом — одна функция угла; на свежем старте — замах, вошёл посреди — без него.
+    if (reducedMotion() || left < 400 || typeof rotRef.current?.animate !== 'function') return;
+    const to = spinTarget(from, lockedSector, spinTurns(left));
+    // Замах и торможение до центра сектора — одна функция угла; на свежем старте — замах, вошёл посреди — без него.
     const plan = wheelSpinPlan(from, to, left);
     const fr = wheelSpinFrames(plan);
     const s = { id: round.id, start: performance.now(), dur: left, ticks: wheelPegClicks(plan), frames: fr.wheel, featherFrames: fr.feather, anim: null, feather: null };
@@ -340,7 +371,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
     syncSpin(false);
     scheduleRestTicks(s);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [round?.id, lockedSector]);
+  }, [round?.id, lockedSector, watch]);
   useEffect(
     () => () => {
       stopTicks.current();
@@ -353,6 +384,13 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
   // Итог и угол не расходятся никогда: угол в разметке не на секторе итога (проспали блокировку, открыли сцену в паузе,
   // сектор блокировки разошёлся с итогом) — снять вращение и встать на сектор молча.
   const last = view?.last ?? null;
+  const lastValue = last ? WHEEL_SECTORS[last.sector] ?? null : null;
+  const showResult = !!last && !round && !spinning && lastValue !== null && (watch || wheelSectorAt(angle) === last.sector);
+  const lastBets = last && savedRound?.id === last.id ? savedRound : null;
+  const myLast = meId && lastBets ? lastBets.bets.filter((b) => b.userId === meId) : [];
+  const myWin = showResult && last && meId
+    ? last.winners.filter((w) => w.userId === meId).reduce((sum, w) => sum + w.payout, 0)
+    : 0;
   useEffect(() => {
     // Живой раунд новее итога (идёт приём ставок или вращение к новому сектору) — итог прошлого раунда угол не трогает.
     if (!last || (round && round.id !== last.id)) return;
@@ -361,7 +399,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
         stopTicks.current();
         finishSpin();
       }
-      setAngle(wheelLandTarget(angleRef.current, last.sector, 0));
+      setAngle(spinTarget(angleRef.current, last.sector, 0));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [last, round?.id]);
@@ -382,13 +420,6 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Мои ставки по раундам — итог (`wheel.result`) называет только выигравших, а «мимо» человеку тоже надо сказать.
-  const myBetsByRound = useRef(new Map<string, WheelBetDto[]>());
-  if (round && meId) {
-    const mine = round.bets.filter((b) => b.userId === meId);
-    if (mine.length) myBetsByRound.current.set(round.id, mine);
-  }
-
   // ——— Анимации итога (`wheelFx.ts`) ———
   // Один цикл кадров на сцену: стоит, пока окно накрыто игрой (`gv-covered`) или — в оптимизированном режиме — пока
   // впереди игра (как анимированные аватарки, `Avatar`); спрятанную вкладку останавливает сам `requestAnimationFrame`.
@@ -405,6 +436,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
   const motion = useWindowMotion();
   const lite = useLiteMode();
   const holdFx = motion.covered || (motion.gameFg && lite);
+  useEffect(() => { if (!watch && deaf) stopTicks.current(); }, [watch, deaf]);
   useEffect(() => loopRef.current?.setPaused(holdFx), [holdFx]);
   // Вращение стоит вместе с циклом анимаций и на снятии паузы встаёт на фазу по часам (трещотка — заново с остатка).
   holdRef.current = holdFx;
@@ -423,6 +455,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
   const chestRaysRef = useRef<HTMLImageElement>(null);
   // Запись выстрела — заранее в буфер: так известна её длина (свечение) и первый выстрел не ждёт сети.
   useEffect(() => warmBuiltinSound('wheelJackpot'), []);
+  useEffect(() => warmBuiltinSound('wheelTick'), []);
   const burstSound = useRef<() => void>(() => {});
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -464,15 +497,23 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
   // пушечный выстрел `wheelJackpot` (этап 7) вместо обычного выигрыша; зрителю без ставки — прежний `wheelWin`.
   // Идёт раскадровка сундука — звук в момент удара (`CHEST_BURST_MS`), иначе сразу.
   const seenLast = useRef<string | null>(last?.id ?? null);
+  const iBet = myLast.length > 0;
+  const stopCue = useRef<() => void>(() => {});
+  useEffect(() => () => stopCue.current(), [deaf, muted, last?.id, serverId, round?.id]);
   useEffect(() => {
-    if (!last || seenLast.current === last.id) return;
+    if (!showResult || !last || seenLast.current === last.id) return;
     seenLast.current = last.id;
-    const won = !!meId && last.winners.some((w) => w.userId === meId);
-    const iBet = !!myBetsByRound.current.get(last.id)?.length;
+    const won = myWin > 0;
+    if (watch) {
+      if (muted || deaf || !view || wheelPhase(view, Date.now()).kind !== 'cooldown') return;
+      if (last.jackpotHit && iBet) stopCue.current = playWheelCue('wheelJackpot', fanfare);
+      else if (won || last.jackpotHit) stopCue.current = playWheelCue('wheelWin');
+      return;
+    }
     const sound = () => {
       if (useStore.getState().selfDeafened) return;
-      if (last.jackpotHit && iBet) playSound('wheelJackpot');
-      else if (won || last.jackpotHit) playSound('wheelWin');
+      if (last.jackpotHit && iBet) stopCue.current = playWheelCue('wheelJackpot');
+      else if (won || last.jackpotHit) stopCue.current = playWheelCue('wheelWin');
     };
     const kind: CaptainDance | null = last.jackpotHit ? 'jackpot' : won ? 'joy' : null;
     if (kind && artRef.current && loopRef.current && !reducedMotion()) {
@@ -484,7 +525,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
       return;
     }
     sound();
-  }, [last, meId]);
+  }, [showResult, last, myWin, iBet, watch, muted, deaf, view]);
 
   // Раскадровка: до отрисовки (`useLayoutEffect`) — первый кадр рига и крупного плана ставит цикл, без мигания.
   useLayoutEffect(() => {
@@ -640,9 +681,10 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
   const [err, setErr] = useState<string | null>(null);
 
   const phase = view ? wheelPhase(view, now) : null;
-  const canBet =
-    !!view?.enabled && inVoiceHere && !busy && (phase?.kind === 'idle' || (phase?.kind === 'open' && phase.leftMs > 0));
-  const myPicks = new Set(round && meId ? round.bets.filter((b) => b.userId === meId).map((b) => b.pick) : []);
+  const betsOpen = !spinning && (phase?.kind === 'idle' || (phase?.kind === 'open' && phase.leftMs > 0));
+  const canBet = !!view?.enabled && inVoiceHere && !busy && betsOpen;
+  const myBets = round && meId ? round.bets.filter((b) => b.userId === meId) : [];
+  const myPicks = new Set(myBets.map((b) => b.pick));
   const placing = useRef(false);
 
   async function place() {
@@ -686,6 +728,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
     try {
     const missing = unbetVoiceUsers(voiceIds ? voiceIds.split(',') : [], round.bets, meId);
     if (missing.length > 0 && !spinNowAsked()) {
+      restore(); // Подтверждение находится в основном окне.
       markSpinNowAsked();
       const ok = await confirmAction({
         title: 'Не все в голосе поставили',
@@ -725,14 +768,16 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
   else if (!view.enabled) status = { big: 'Стоп', small: 'Игры на этом сервере выключены' };
   else if (phase?.kind === 'open')
     status = phase.leftMs > 0 ? { big: clockLabel(phase.leftMs), small: 'до конца ставок', live: true } : { big: '0:00', small: 'Ставки закрыты — сейчас закрутится', live: true };
-  else if (phase?.kind === 'spinning') status = { big: 'Крутим!', small: 'Ставки закрыты — смотри на стрелку', live: true };
-  else if (phase?.kind === 'cooldown') status = { big: clockLabel(phase.leftMs), small: 'команда переводит дух' };
-  else status = { big: 'Ждём', small: 'С первой ставки пойдут 30 секунд на ставки' };
+  else if (spinning || (phase?.kind === 'spinning' && phase.leftMs > 0))
+    status = { big: 'Крутим!', small: 'Ставки закрыты — смотри на стрелку', live: true };
+  else if (phase?.kind === 'spinning') status = { big: 'Ждём итог', small: 'Сервер рассчитывает раунд' };
+  else if (phase?.kind === 'cooldown') status = { big: clockLabel(phase.leftMs), small: 'до новой ставки' };
+  else status = { big: 'Ждём', small: '30 секунд с первой ставки' };
 
-  const lastValue = last ? WHEEL_SECTORS[last.sector] : null;
-  const showResult = !!last && !round;
-  const myLast = last ? (myBetsByRound.current.get(last.id) ?? []) : [];
-  const myWin = last && meId ? last.winners.filter((w) => w.userId === meId).reduce((a, w) => a + w.payout, 0) : 0;
+  let betAction = 'Поставить';
+  if (view?.enabled && !betsOpen) betAction = phase?.kind === 'cooldown' ? 'Пауза' : 'Приём закрыт';
+  else if (busy) betAction = 'Отправляем…';
+  else if (canBet) betAction = pick ? `Поставить ${amount || '…'} на «${pick}»` : 'Выбери число';
   // Эмоция капитана и сундук на время показа итога (`WHEEL_MOOD_MS` от `settledAt`), потом — обычные кадры.
   const mood: WheelMood = showResult && view ? wheelMood(last, meId, myLast.length > 0, now + view.skewMs) : 'idle';
   // Идёт анимация итога — кадры ведёт она (и дольше окна `WHEEL_MOOD_MS`, пока не допляшет).
@@ -796,7 +841,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
           <img src={rimUrl} alt="" draggable={false} />
           <img src={hubUrl} alt="" draggable={false} />
         </div>
-        {/* Перо качается на оси: в покое — лежит на штырьке (`featherRestDeg`), во вращении — ключевые кадры `s.feather`. */}
+        {/* Перо качается на оси: в центре сектора висит прямо (`featherRestDeg`), во вращении — ключевые кадры `s.feather`. */}
         <img
           className="wh-pointer"
           ref={featherRef}
@@ -836,7 +881,30 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
     </div>
   );
 
-  const shownBets = round?.bets ?? (last && roundBets.current?.serverId === serverId && roundBets.current.id === last.id ? roundBets.current.bets : []);
+  const shownBets = round?.bets ?? lastBets?.bets ?? [];
+
+  const rules = (<GameRules game="wheel"><p className="wh-hint">Максимум {betMax} · в кошельке {balance}{lossLeft !== null ? ` · сегодня можно проиграть ещё ${lossLeft}` : ''}</p>
+      {/* Замок и проверка честности — только владельцу сервера и администраторам (решение владельца 30.10). */}
+      {fairVisible && round && (
+        <p className="wh-commit" title={round.commit}>
+          Замок раунда: <code>{shortHash(round.commit)}</code> — зерно загадано до первой ставки
+        </p>
+      )}
+      {(showResult || (round && round.id !== last?.id)) && (
+        <>{fairVisible && last && <FairCheck key={last.id} result={last} />}</>
+      )}</GameRules>);
+  if (watch && view) {
+    const table = <WatchTable key={serverId} view={view} loadCast={loadCast} saved={lastBets} me={meId} now={Date.now()}
+      balance={balance} coin={coin} rules={rules} nameOf={nameOf} avatarOf={avatarOf}
+      close={onClose} back={onBack} paused={host === window && holdFx} failed={setFailed} deaf={deaf}
+      volume={volume} adjust={adjust} canBet={canBet} inVoice={inVoiceHere} busy={busy}
+      cap={cap} pick={pick} choose={n => { setPick(n); setErr(null); }} presets={presets}
+      amount={amount} raw={amountRaw} setRaw={v => { setAmountRaw(v); setErr(null); }} error={err}
+      submit={place} spin={spinNowShown ? spinNow : undefined} />;
+    return phone
+      ? <BottomSheet inline page title="Колесо гусей-пиратов" onClose={onClose} onBack={onBack}>{table}</BottomSheet>
+      : <div className="modal-overlay" onClick={onClose}>{table}</div>;
+  }
 
   const panel = (
     <div className="wh-panel">
@@ -873,7 +941,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
         </div>
       </div>
 
-      <div className="wh-result-slot">{showResult && last && (
+      <div className="wh-result-slot" role="status">{showResult && last && (
         <div className="wh-result">
           <span className="wh-result-head">
             Стрелка встала на <b style={{ color: PICK_COLOR[lastValue as WheelPick] }}>{lastValue}</b>
@@ -951,7 +1019,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
       </p>
 
       <div className="wh-submit-actions"><button type="button" className="ew-btn ew-btn-main wh-place" disabled={!canBet || !pick || myPicks.has(pick) || amount < 1} onClick={() => void place()}>
-        {pick ? `Поставить ${amount || '…'} на «${pick}»` : 'Выбери число'}
+        {betAction}
       </button>
       {spinNowShown && (
         <button
@@ -978,18 +1046,18 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
 
   const body = (
     <div className="wh-game-page"><div className="wh-body">
-      <GameRules game="wheel"><p className="wh-hint">Максимум {betMax} · в кошельке {balance}{lossLeft !== null ? ` · сегодня можно проиграть ещё ${lossLeft}` : ''}</p>
-      {/* Замок и проверка честности — только владельцу сервера и администраторам (решение владельца 30.10). */}
-      {fairVisible && round && (
-        <p className="wh-commit" title={round.commit}>
-          Замок раунда: <code>{shortHash(round.commit)}</code> — зерно загадано до первой ставки
-        </p>
-      )}
-      {fairVisible && last && <FairCheck key={last.id} result={last} />}</GameRules>
+      <div className="wh-tools">
+        <GameWindowButton />
+        <input type="range" min={0} max={100} step={1} value={volume} aria-label="Громкость колеса"
+          onChange={e => adjust(e.currentTarget.valueAsNumber)} />
+        <output>{volume}%</output>
+        {rules}
+      </div>
       <div className="wh-visual">
         {wheel}
         <WheelBets roundId={round?.id ?? last?.id ?? null} bets={shownBets} nameOf={nameOf} avatarOf={avatarOf} meId={meId}
-          title={round ? 'Ставки раунда' : last ? 'Ставки прошлого раунда' : 'Ставки'}
+          countKnown={!!round || !last || !!lastBets}
+          title={round || spinning ? 'Ставки раунда' : last ? 'Ставки прошлого раунда' : 'Ставки'}
           emptyText={last && !round ? 'Ставки этого раунда не сохранены' : 'Пока никто не поставил'} />
       </div>
       {panel}
@@ -998,7 +1066,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
 
   if (phone) {
     return (
-      <BottomSheet page title="Колесо гусей-пиратов" onClose={onClose} onBack={onBack}>
+      <BottomSheet inline page title="Колесо гусей-пиратов" onClose={onClose} onBack={onBack}>
         {body}
       </BottomSheet>
     );

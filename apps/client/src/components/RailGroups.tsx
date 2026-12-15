@@ -33,9 +33,11 @@ export function RailGroups({
   onMenu,
   onGroupMenu,
   rows = false,
+  emptyRows,
 }: {
   /** Телефон (#218): не значки-кружки рейла, а строки списка серверов — разметка и классы строки списка бесед (`.dm-row`). */
   rows?: boolean;
+  emptyRows?: React.ReactNode;
   /** Клик по серверу ЖИВОГО инстанса — обычный путь `ServerRail.select` (он же знает про закрытые). */
   onOpenLive: (serverId: string) => void;
   onMenu: (e: React.MouseEvent, s: Server) => void;
@@ -251,6 +253,8 @@ export function RailGroups({
   }
 
   if (rows) {
+    // Здесь уже собраны и живые, и сохранённые серверы других инстансов.
+    if (!switching && emptyRows && !groups.some((group) => group.servers.length)) return <>{emptyRows}</>;
     /* Строка сервера на телефоне — та же сетка, что у беседы (`DmRow`): аватар 52, имя, вторая строка, справа счётчик.
        Telegram Android `DialogCell` (70 dp, аватар 52 в обычной раскладке); размеры и поля — `.app.m-list .dm-row`.
        Вторая строка (12.10, #218) — последнее сообщение сервера (`Server.lastMessage` из `GET /servers`, живьём — `sockets.ts`),

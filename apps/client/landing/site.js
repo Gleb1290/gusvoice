@@ -28,6 +28,11 @@ function setupInvite() {
   document.querySelector('#invite-host').textContent = location.host;
   const appLink = document.querySelector('#invite-app');
   appLink.href = 'gusvoice://join?invite=' + encodeURIComponent(inviteLink);
+  if (platform !== 'web') {
+    appLink.classList.replace('text-link', 'primary');
+    document.querySelector('#invite-web').classList.replace('primary', 'text-link');
+    appLink.parentElement.prepend(appLink);
+  }
 
   for (const link of document.querySelectorAll('[data-web-cta]')) {
     link.href = '/join?invite=' + encodeURIComponent(inviteCode);

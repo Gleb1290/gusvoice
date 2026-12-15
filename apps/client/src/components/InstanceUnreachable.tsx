@@ -1,7 +1,7 @@
 import type { EntryTarget } from '../entryRules';
 import { Goose } from './Goose';
 
-export type EntryProblem = 'checking' | 'unreachable' | 'refused' | 'guest';
+export type EntryProblem = 'checking' | 'unreachable' | 'refused' | 'guest' | 'servers';
 
 export function EntryChoices({
   targets,
@@ -46,7 +46,9 @@ export function InstanceUnreachable({
       ? `«${host}» сейчас не отвечает`
       : problem === 'refused'
         ? `Не удалось проверить вход на «${host}»`
-        : `Гостевой вход на «${host}» недоступен`;
+        : problem === 'servers'
+          ? 'Не удалось загрузить список серверов'
+          : `Гостевой вход на «${host}» недоступен`;
 
   return (
     <div className="center muted unreachable">
@@ -55,6 +57,7 @@ export function InstanceUnreachable({
       {notice && <p>{notice}</p>}
       {problem === 'unreachable' && savedSession && <p>Вход сохранён. Попробуйте подключиться снова.</p>}
       {problem === 'refused' && <p>Инстанс ответил, но проверка не прошла.</p>}
+      {problem === 'servers' && <p>Вы вошли на «{host}». Попробуйте загрузить список ещё раз.</p>}
       <div className="unreachable-actions">
         {onRetry && <button type="button" onClick={onRetry}>Попробовать снова</button>}
         {onReturnToVoice && (

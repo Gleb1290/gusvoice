@@ -27,6 +27,30 @@ function load<T>(file: URL, dependencies: Record<string, unknown>): T {
   return module.exports;
 }
 
+it('опрос вызывает LiveKit только для канала со включённым слушателем', async (t) => {
+  const raw = new PGlite();
+  t.after(() => raw.close());
+  await raw.exec(`
+    CREATE TABLE bots (user_id text PRIMARY KEY, listening_allowed boolean, disabled_at timestamptz);
+    CREATE TABLE bot_listening_channels (bot_id text, channel_id text);
+    INSERT INTO bots VALUES ('listener', false, null);
+    INSERT INTO bot_listening_channels VALUES ('listener', 'one');
+  `);
+  let calls = 0;
+  const store = load<typeof import('../bots/listeningStore.js')>(new URL('../bots/listeningStore.ts', import.meta.url), {
+    '@gusvoice/shared': shared, 'drizzle-orm': orm, '../db/index.js': { db: drizzle(raw, { schema }) },
+    '../db/schema.js': schema, '../livekit.js': { listVoiceParticipants: async () => { calls++; return []; } },
+    '../permissions.js': {}, '../realtime.js': {}, '../voiceGuestStore.js': {}, './botRules.js': {},
+    './botStore.js': {}, './listeningPolicy.js': { BOT_LISTENING_MAX_PARTICIPANTS: 100, activeListeningParticipant: () => true },
+  });
+  assert.equal((await store.listeningBotsForUser('one', 'viewer')).length, 0);
+  await raw.exec('UPDATE bots SET listening_allowed = true');
+  assert.equal((await store.listeningBotsForUser('two', 'viewer')).length, 0);
+  assert.equal(calls, 0);
+  assert.equal((await store.listeningBotsForUser('one', 'viewer')).length, 0);
+  assert.equal(calls, 1);
+});
+
 it('суперадмин фиксирует выдачу и отзыв, а владелец получает событие после коммита', async (t) => {
   const raw = new PGlite();
   const app = Fastify();

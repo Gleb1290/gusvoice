@@ -15,7 +15,7 @@ import { Icon } from './Icon';
  * without needing a LiveKit RoomContext. Rendered by MainLayout while `voice` is set — in the app and, since 06.10, in
  * the phone layout of a browser (≤ 760 px), where the mobile styles hide VoicePanel + SelfVoiceBar too.
  */
-export function MobileCallChip() {
+export function MobileCallChip({ inline = false }: { inline?: boolean } = {}) {
   const micButton = usePttMicButton();
   const voice = useStore((s) => s.voice);
   const bootstrap = useStore((s) => s.bootstrap);
@@ -55,8 +55,27 @@ export function MobileCallChip() {
     await openChannel(voice.channelId);
   };
 
+  const resume = () => (away ? returnToVoice(voice) : void openCall().catch(toastError));
+  const title = channel?.name ?? voice.channelName ?? 'Голос';
+  const mic = (
+    <button type="button" className={`cc-btn ${selfMuted ? 'off' : ''}`} {...micButton}>
+      <Icon name={selfMuted ? 'mic-off' : 'mic'} size={20} />
+    </button>
+  );
+  if (inline) {
+    return (
+      <div className="chat-call-strip">
+        <button type="button" className="chat-call-return" onClick={resume} aria-label={`Вернуться в голосовой канал «${title}»`}>
+          <span className="cc-dot" />
+          <span>{title}</span>
+          <Icon name="chevron-right" size={16} />
+        </button>
+        {mic}
+      </div>
+    );
+  }
   return (
-    <div className="call-chip" role="button" tabIndex={0} onClick={() => (away ? returnToVoice(voice) : void openCall().catch(toastError))}>
+    <div className="call-chip" role="button" tabIndex={0} onClick={resume}>
       <div className="cc-avas">
         {here.slice(0, 3).map((p) => (
           <span key={p.userId} className={`cc-ava ${liveVoice[p.userId]?.speaking ? 'speaking' : ''}`}>
@@ -71,13 +90,7 @@ export function MobileCallChip() {
         </div>
         <div className="cc-sub">{playingBot && <Icon name="music" size={12} title="Бот воспроизводит аудио" />} {sub}</div>
       </div>
-      <button
-        type="button"
-        className={`cc-btn ${selfMuted ? 'off' : ''}`}
-        {...micButton}
-      >
-        <Icon name={selfMuted ? 'mic-off' : 'mic'} size={20} />
-      </button>
+      {mic}
       <button
         type="button"
         className="cc-btn leave"

@@ -1,0 +1,560 @@
+@import './diceMotion.css';
+@import './cabinScenery.css';
+@import './CabinBird.css';
+
+/* The cabin belongs only to activities and the three current duels.
+   The game frame stays in the application theme. The stage has its own palette. */
+.act-card.game-frame .act-tiles,
+.sheet .act-sheet-body .act-tiles {
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}
+.act-card.game-frame .act-tiles { flex: 1 0 auto; grid-template-rows: repeat(2, minmax(140px, 1fr)); }
+.sheet .act-sheet-body .act-tiles { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.sheet .act-sheet-body { padding: 0; gap: 10px; }
+.act-tiles .act-game:is(.deck-wheel,.deck-duel,.deck-events,.act-game-board) {
+  --tile-color: #13293e;
+  --tile-pos: left top;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 31% minmax(0,1fr) 16px;
+  gap: 10px;
+  padding: 12px 14px 12px 4px;
+  align-items: center;
+  text-align: left;
+  border: 1px solid #b48048;
+  border-radius: 17px;
+  background: var(--tile-color);
+  color: #fff3d4;
+  box-shadow: inset 0 2px 1px #ffdb803b, inset 0 -5px 9px #060e20ad, 0 3px 0 #38241f, 0 7px 10px #03081652;
+}
+.act-tiles .act-game.deck-duel { --tile-color: #083837; --tile-pos: right top; }
+.act-tiles .act-game.deck-events { --tile-color: #292244; --tile-pos: left bottom; }
+.act-tiles .act-game.act-game-board { --tile-color: #412533; --tile-pos: right bottom; }
+.act-tiles .act-game::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(ellipse 20% 12% at 19% 86%, #050c18aa, transparent),
+    radial-gradient(ellipse 22% 64% at 15% 34%, #ffc25a42, transparent),
+    linear-gradient(90deg, transparent 10%, #0c1024b8 38%, #060e20a6),
+    linear-gradient(0deg, var(--tile-color), transparent 55%),
+    url('../assets/duel/ports.webp') var(--tile-pos) / 201% 201% no-repeat;
+}
+.act-tiles .act-game .act-game-art {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  max-height: 152px;
+  background: none;
+  border: none;
+  overflow: visible;
+  filter: drop-shadow(-1px -1px 0 #ffda8b88) drop-shadow(4px 8px 4px #030716a8);
+}
+.act-tiles .act-game .act-game-art img { width: 100%; height: auto; max-height: 150px; object-fit: contain; }
+.act-tiles .act-game .act-game-body { gap: 6px; text-shadow: 0 1px 5px #090815; }
+.act-tiles .act-game .act-game-title { color: #fff5d8; font-size: clamp(17px, 1.6vw, 22px); line-height: 1.15; font-weight: 800; text-wrap: balance; }
+.act-tiles .act-game .act-game-sub { color: #d7e3ed; font-size: 13px; line-height: 1.35; }
+.act-tiles .act-game .act-game-status { color: #ffda84; font-size: 13px; font-weight: 700; }
+.act-tiles .act-game .act-dot.inline { background: currentColor; }
+.act-tiles .act-game > svg { color: #ffe29a; width: 16px; }
+.act-tiles .act-game:is(:hover,:focus-visible) { border-color: #ffd177; box-shadow: inset 0 0 0 2px #ffc76860; }
+.sheet .act-tiles .act-game { grid-template-columns: 25% minmax(0,1fr) 14px; padding: 10px 11px 10px 3px; gap: 8px; min-height: 80px; }
+.sheet .act-tiles .act-game .act-game-art img { max-height: 82px; }
+.sheet .act-tiles .act-game .act-game-title { font-size: 16px; }
+.sheet .act-tiles .act-game .act-game-body { gap: 4px; }
+.sheet .act-tiles .act-game :is(.act-game-sub,.act-game-status) { font-size: 12px; }
+
+.modal.eco-welcome.game-frame:is(.duel-scene:has(.dc-cabin),.act-card:has(.act-tiles)),
+.sheet:has(> .sheet-body > :is(.dc-cabin,.act-sheet-body)) {
+  --bg-2: #0e252d;
+  --bg-3: #183840;
+  --text: #fff3da;
+  --muted: #ccdddb;
+  --muted-2: #aac3c4;
+  --accent: #ffcf78;
+  --border: #45605f;
+  background: radial-gradient(ellipse at 75% -30%,#305552,transparent 58%),linear-gradient(160deg,#102d34,#0c1926);
+  color: var(--text);
+}
+:root[data-theme='light'] :is(.modal.eco-welcome.game-frame,.sheet):has(.dc-cabin,.act-tiles) {
+  --bg-2: #faf6ea;
+  --bg-3: #ede8d9;
+  --text: #163335;
+  --muted: #435d5a;
+  --muted-2: #485c59;
+  --accent: #875112;
+  --border: #aaa890;
+  background: linear-gradient(160deg,#f6f1dc,#e3ede8);
+}
+.dc-body.dc-cabin { gap: 5px; }
+.dc-cabin .dc-sessionbar .duel-round-label { color: var(--accent); }
+.dc-cabin .dc-toolbar .game-rules-trigger { color: var(--text); }
+.dc-cabin .dc-mode-label, .dc-cabin .dc-move-status { color: var(--muted); }
+.dc-cabin .dc-sessionbar { min-height: 24px; }
+.dc-cabin .dc-sessionbar:not(:has(.duel-session-score)) { visibility: hidden; }
+@media (min-height: 501px) {
+  .dc-cabin .dc-sessionbar:not(:has(.duel-session-score)) { display: none; }
+  .dc-cabin .dc-playfield .dc-board.rps-board > .rps-phase { min-height: 52px; }
+}
+.dc-cabin .dc-sessionbar .duel-session-score { font-size: 11px; }
+.dc-cabin .dc-playfield .dc-board { gap: 6px; }
+.dc-cabin .dc-playfield .dc-board > .rps-phase {
+  display: flex;
+  box-sizing: border-box;
+  min-height: 40px;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 0 0 0 86px;
+  gap: 1px;
+  line-height: 1.2;
+}
+.dc-cabin .dc-playfield > .wh-timer { width: 78px; height: 40px; }
+.dc-cabin .dc-playfield .dc-board > .rps-phase b { color: var(--text); font-size: 16px; }
+.dc-cabin .dc-playfield .dc-board > .rps-phase span { font-size: 12px; color: var(--muted); line-height: 1.28; }
+.dc-cabin .dc-playfield .dc-board > .dice-phase {
+  min-height: 29px;
+  padding: 0 3px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.dc-cabin .dc-playfield .dc-board > .dice-phase b { white-space: nowrap; }
+.dc-cabin .dc-playfield .dc-board > .dice-phase span { text-align: right; }
+.dc-cabin .dc-playfield .dc-board > .dc-arena {
+  position: relative;
+  isolation: isolate;
+  container: table / size;
+  overflow: hidden;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) 20% minmax(0, 1fr);
+  border-radius: 18px;
+  border: 1px solid #bc8545;
+  color: #fff1ce;
+  gap: 0;
+  padding: 0;
+  background: #10373c;
+  box-shadow: inset 0 0 0 3px #36150c77, inset 0 2px 24px 6px #0e051690,
+    0 1px 0 #e8ab57, 0 4px 0 #361915, 0 7px 9px #03051366;
+}
+.dc-cabin .dc-board .dc-arena .dc-player,
+.dc-cabin .dc-board .dc-arena .dc-judge {
+  display: flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+  min-width: 0;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  opacity: 1;
+}
+.dc-cabin .dc-board .dc-arena .dc-player:first-child { margin-left: 15%; }
+.dc-cabin .dc-board .dc-arena .dc-player:last-child { margin-right: 15%; }
+.dc-cabin .dc-player:first-child { --light-side: -1; }
+.dc-cabin .dc-player:last-child { --light-side: 1; }
+.dc-cabin .dc-board .dc-arena .dc-figure {
+  position: absolute;
+  display: block;
+  bottom: 43%;
+  width: min(94%, 47cqh);
+  max-width: none;
+  filter: drop-shadow(calc(var(--light-side) * 1.5px) -1px 0 #ffda88a3)
+          drop-shadow(calc(var(--light-side) * -5px) 7px 4px #030519ad);
+}
+.dc-cabin .dc-figure::before, .dc-cabin .dc-judge::before {
+  content: '';
+  position: absolute;
+  bottom: -5%;
+  width: 86%;
+  left: 7%;
+  height: 16%;
+  background: radial-gradient(ellipse, #070214dc 12%, transparent 71%);
+}
+.dc-cabin .dc-judge::before {
+  left: auto;
+  bottom: 44%;
+  width: clamp(5px, 2cqh, 10px);
+  height: 8%;
+  background: linear-gradient(90deg, #28100b, #b7571f 32%, #683318 60%, #321308);
+}
+.dc-cabin .dc-judge::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  bottom: 50%;
+  width: min(80%, 22cqh);
+  height: clamp(4px, 2cqh, 9px);
+  border: 1px solid #33130c;
+  border-radius: 12px;
+  background: linear-gradient(90deg, #d68a36 5%, transparent 6% 94%, #d68a36 95%),
+              linear-gradient(#ffd081, #a84615 45%, #451807 90%);
+  box-shadow: 0 3px 4px #0e04138a;
+}
+.dc-cabin .dc-board .dc-arena .dc-badge {
+  display: grid;
+  transform-origin: bottom center;
+  transform: scale(.85);
+}
+.dc-cabin .dc-board .dc-arena .dc-name,
+.dc-cabin .dc-board .dc-arena .rps-score {
+  position: absolute;
+  top: 56%;
+  transform: translateY(-50%);
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 3px 10px;
+  border: 1px solid #a87a4e;
+  border-radius: 30px;
+  font-size: clamp(12px,4cqh,16px);
+  line-height: 1.18;
+  font-weight: 750;
+  color: #fff3d6;
+  background: linear-gradient(#2c3b50, #10192d 70%);
+  box-shadow: inset 0 1px 1px #ffe2a147, 0 2px 0 #381e17, 0 5px 5px #06071c99;
+}
+.dc-cabin .dc-arena .dc-player.me .dc-name { color: #ffdb86; border-color: #ffca60; }
+.dc-cabin .dc-arena .dc-player:is(.dice-round-won,.won) .dc-name {
+  background: #0c533f;
+  border-color: #87ffc3;
+  color: #fff;
+  box-shadow: 0 0 16px #47f69c99;
+}
+.dc-cabin .dc-board .dc-arena .dc-judge img {
+  display: block;
+  position: absolute;
+  bottom: 51%;
+  width: min(100%, 29cqh);
+  filter: drop-shadow(0 -1px 1px #b6f3ff88) drop-shadow(0 5px 3px #06071ccb);
+}
+.dc-cabin .dc-board .dc-arena .rps-score {
+  top: 58%;
+  font-size: clamp(14px,min(5.1cqw,6cqh),25px);
+  padding: 4px min(1.3cqw,14px);
+  color: #ffdc8d;
+  font-variant-numeric: tabular-nums;
+}
+.dc-cabin .dc-arena .dc-judge .dc-vs,
+.dc-cabin .dc-arena .dc-player .dice-victories,
+.dc-cabin .dc-arena .dc-player .rps-wins {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+.dc-cabin .dc-board .dc-arena .dc-player .dc-dice {
+  display: flex;
+  position: absolute;
+  top: 73%;
+  transform: translateY(-50%);
+  gap: clamp(10px,2.4cqw,22px);
+  margin: 0;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  --table-die: min(10.5cqw, 12.5cqh, 52px);
+  perspective: calc(10 * var(--table-die));
+  --twentyone-die-size: var(--table-die);
+}
+.dc-cabin .dc-board .dc-arena .dc-player .dc-die { --die: var(--table-die); }
+.dc-cabin .twentyone-die-slot { transform-style: preserve-3d; }
+.dc-cabin .twentyone-die-slot.empty { display: none; }
+/* Look down onto the felt at 63°. The final quarter turn places the
+   face selected by DIE_FACE_ROT on top, before yaw and camera tilt. */
+.dc-cabin .dc-board .dc-tumble {
+  --die-yaw: -11deg;
+  transform: rotateX(-63deg) rotateY(var(--die-yaw)) rotateX(90deg);
+}
+.dc-cabin .dc-die:nth-child(even) .dc-tumble,
+.dc-cabin .twentyone-die-slot:nth-child(even) .dc-tumble { --die-yaw: 9deg; }
+/* The inner cube sets the result even when a hidden hand is revealed.
+   Never interpolate a second rotation towards that face. */
+.dc-cabin .dc-board .dc-cube { transition: none; }
+.dc-cabin .dc-board .dc-face {
+  border-radius: 11%;
+  box-shadow: inset 0 0 0 1px #70411e, inset 0 2px 2px #fff3c6b8, inset 0 -2px 4px #713808a6;
+}
+.dc-cabin .dc-board .dc-face:not(.f1) i {
+  width: max(3px, calc(var(--die) * .126));
+  height: max(3px, calc(var(--die) * .126));
+  min-width: 0;
+  min-height: 0;
+}
+.dc-cabin .dc-board .dc-face.f1 i {
+  width: calc(var(--die) * .56);
+  height: calc(var(--die) * .56);
+}
+.dc-cabin .dc-board .dc-face::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(125deg,#63341aae,#431906);
+  opacity: var(--rest-shade, 0);
+}
+/* Light sampled with the same quaternions as the tumble. Match the rest
+   opacity so taking off the rolling class cannot flash the last frame. */
+.dc-cabin [data-plane="front"]  { --rest-shade: 0; --first: cabin-first-front;  --second: cabin-second-front; }
+.dc-cabin [data-plane="back"]   { --rest-shade: .62; --first: cabin-first-back;   --second: cabin-second-back; }
+.dc-cabin [data-plane="right"]  { --rest-shade: .57; --first: cabin-first-right;  --second: cabin-second-right; }
+.dc-cabin [data-plane="left"]   { --rest-shade: .20; --first: cabin-first-left;   --second: cabin-second-left; }
+.dc-cabin [data-plane="top"]    { --rest-shade: .31; --first: cabin-first-top;    --second: cabin-second-top; }
+.dc-cabin [data-plane="bottom"] { --rest-shade: .46; --first: cabin-first-bottom; --second: cabin-second-bottom; }
+.dc-cabin .dc-board .dc-die:not(.unknown)::after {
+  bottom: -36%;
+  height: 46%;
+  left: -21%;
+  right: -21%;
+  background: radial-gradient(ellipse, #060514e6 10%, #0311139e 39%, transparent 70%);
+  filter: none;
+  translate: calc(var(--light-side) * -6%) 0;
+}
+.dc-cabin .dc-board .dc-arena .dc-die.unknown {
+  border-radius: 22%;
+  border: 1px dashed #fff3cb88;
+  background: #071d2880;
+  box-sizing: border-box;
+}
+.dc-cabin .dc-arena .dc-die.unknown .dc-tumble { visibility: hidden; }
+.dc-cabin .dc-arena .dc-die.unknown::before {
+  content: '?';
+  display: grid;
+  place-content: center;
+  height: 100%;
+  color: #f7eacaab;
+  font-weight: 800;
+  font-size: calc(var(--die) * .55);
+}
+.dc-cabin .dc-board .dc-arena .dc-player .dc-sum,
+.dc-cabin .dc-board .dc-arena .dc-player .twentyone-total {
+  position: absolute;
+  top: 90%;
+  transform: translateY(-50%);
+  padding: 2px min(2cqw,12px);
+  border-radius: 9px;
+  color: #fff4d6;
+  font-size: clamp(13px,5cqh,21px);
+  line-height: 1.2;
+  background: #141622ed;
+  white-space: nowrap;
+}
+.dc-cabin .dc-board .dc-arena .dc-player .twentyone-total { font-size: clamp(16px,6cqh,24px); }
+.dc-cabin .dc-arena .twentyone-total small { color: #e8dcc5; }
+.dc-cabin .dc-arena .twentyone-player.bust .twentyone-total { color: #ffad99; }
+.dc-cabin .dc-arena .twentyone-player .dc-wait { position: absolute; clip-path: inset(50%); width: 1px; }
+.dc-cabin .dc-board .dc-arena .twentyone-player .dc-wait.final {
+  display: block;
+  clip-path: none;
+  width: auto;
+  top: 40%;
+  transform: translateY(-50%);
+  z-index: 1;
+  max-width: 100%;
+  background: #101f30;
+  color: #ffe4a0;
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+.dc-cabin .dc-arena .twentyone-player .twentyone-score-delta { color: #abffc2; text-shadow: 0 1px 3px #000; }
+.dc-cabin .dc-board .dc-arena .rps-hand {
+  position: absolute;
+  top: 73%;
+  translate: 0 -50%;
+  width: min(16cqh,15cqw);
+  height: min(16cqh,15cqw);
+  font-size: min(10cqh,9cqw);
+  color: #f5e8ca;
+  background: radial-gradient(circle at 36% 13%, #34546a, #101c31 80%);
+  box-shadow: inset 0 2px 2px #fff4bf54, inset 0 -3px 6px #04051999, 0 3px 0 #291b19, 0 7px 6px #020f17a6;
+}
+.dc-cabin .dc-arena .rps-player :is(.rps-hand-label,.rps-ready) {
+  position: absolute;
+  top: 86%;
+  color: #fff;
+  line-height: 1.15;
+  font-size: clamp(11px,4.2cqh,15px);
+  text-shadow: 0 1px 3px #08080d, 0 0 4px #08080d;
+}
+.dc-cabin .dc-arena .rps-player .rps-ready { top: auto; bottom: 2%; }
+.dc-cabin .dc-board .dice-round-result {
+  flex: none;
+  min-height: 40px;
+  padding: 1px 5px;
+  border: none;
+  background: transparent;
+  line-height: 1.15;
+}
+.dc-cabin .dc-board .dice-round-result span { color: var(--muted); }
+.dc-cabin .dc-board .dice-round-result.decisive { background: #103f3b; color: #fff3da; }
+.dc-cabin .dc-board .dice-round-result.decisive b { color: #ffda87; }
+.dc-cabin .dc-board .dice-round-result.decisive span { color: #fcf1d6; }
+.dc-cabin .dc-board .dc-turn-controls .ew-btn-main:enabled {
+  background: linear-gradient(#ffda79,#f3aa36);
+  color: #392209;
+  border: 1px solid #ffc03d;
+  box-shadow: inset 0 1px #ffefb5, 0 2px 0 #9c5e22;
+  font-weight: 800;
+}
+.dc-cabin .dc-board .dc-turn-controls .dc-roll { min-width: min(230px,65cqw); }
+.dc-cabin .dc-board .dc-turn-controls .rps-pick:enabled {
+  background: #19333e;
+  color: #ffe4a0;
+  border-color: #b58b51;
+}
+.dc-cabin .dc-board .dc-turn-controls :is(.rps-pick,.ew-btn):enabled:hover { filter: brightness(1.13); }
+.dc-cabin .dc-board .dc-turn-controls .rps-pick.selected { border-color: #ebab41; }
+.dc-body.dc-cabin .game-actions .game-actions-main:disabled { visibility: hidden; }
+.dc-body.dc-cabin .game-actions { justify-content: space-between; }
+.dc-body.dc-cabin .game-actions .game-actions-back { margin-right: auto; }
+.dc-cabin .dc-board .dc-turn-controls .dc-move-status { line-height: 1.15; }
+.dc-cabin .dc-board .dc-turn-controls .rps-picks { flex-wrap: nowrap; }
+.dc-cabin .dc-board .dc-turn-controls .rps-pick { flex: 1 1 0; min-width: 0; }
+.dc-cabin .dc-board .dc-turn-controls .rps-picks { width: min(100%,430px); }
+.dc-cabin .dc-turn-controls button:enabled {
+  box-shadow: inset 0 2px 1px #fff6cf61, inset 0 -3px 3px #3a130533, 0 3px 0 #080e1a99, 0 5px 7px #04091755;
+}
+.dc-cabin .dc-turn-controls button:active:enabled { box-shadow: inset 0 2px 4px #240e0644; }
+.dc-cabin .dc-board .dc-turn-controls .dc-roll:disabled { background: #39434b; border-color: #586370; color: #d3d9df; }
+.dc-body.dc-cabin .dc-summary { min-height: 37px; flex-basis: 37px; }
+.dc-body.dc-cabin .dc-summary p { line-height: 16px; }
+@media (prefers-reduced-motion: no-preference) {
+  .dc-cabin .dc-die:has(.rolling)::after { animation: cabin-contact 1.5s linear; }
+  .dc-cabin .dc-tumble.rolling { animation-name: cabin-first-die; }
+  .dc-cabin .dc-tumble.rolling .dc-face::after { animation: var(--first) 1.5s linear both; }
+  .dc-cabin .dc-die:nth-child(even) .rolling .dc-face::after,
+  .dc-cabin .twentyone-die-slot:nth-child(even) .rolling .dc-face::after {
+    animation-name: var(--second);
+  }
+  .dc-cabin .dc-die:nth-child(even):has(.rolling)::after,
+  .dc-cabin .twentyone-die-slot:nth-child(even) .dc-die:has(.rolling)::after {
+    animation-name: cabin-second-contact;
+  }
+  .dc-cabin .dc-die:nth-child(even) .dc-tumble.rolling,
+  .dc-cabin .twentyone-die-slot:nth-child(even) .dc-tumble.rolling {
+    animation-name: cabin-second-die;
+  }
+
+  .dc-cabin .dc-arena:has(.dice-round-won:first-child) .dc-judge img { rotate: -9deg; }
+  .dc-cabin .dc-arena:has(.dice-round-won:last-child) .dc-judge img { rotate: 9deg; }
+  .dc-cabin .dc-arena .dc-judge img { transition: rotate 240ms ease-out; transform-origin: 50% 95%; }
+  .dc-cabin .dc-arena .dice-round-won .dc-figure { animation: cabin-cheer .48s ease-out; }
+  .dc-cabin .dc-board .dice-round-result.decisive { animation: cabin-verdict .28s ease-out; }
+  .act-tiles .act-game .act-game-art img { transition: transform 230ms ease-out; }
+  .act-tiles .act-game:hover .act-game-art img { transform: translateY(-3px) rotate(-3deg); }
+}
+@keyframes cabin-contact {
+  from { opacity: .18; scale: .54; }
+  29.5%,64.3%,80.5%,to { opacity: 1; scale: 1; }
+  47% { opacity: .49; scale: .77; }
+  68% { opacity: .87; scale: .96; }
+}
+@keyframes cabin-second-contact {
+  from { opacity: .14; scale: .5; }
+  33.3%,70.5%,83.3%,to { opacity: 1; scale: 1; }
+  50% { opacity: .54; scale: .8; }
+  74% { opacity: .85; scale: .96; }
+}
+@keyframes cabin-lantern { from { opacity: .25; } 45% { opacity: .8; } 56% { opacity: .5; } to { opacity: 1; } }
+
+@keyframes cabin-cheer { 40% { translate: 0 -7%; } 75% { translate: 0 1%; } }
+@keyframes cabin-verdict { from { opacity: .5; translate: 0 3px; } }
+/* Keep the upper windows in proportion on tall screens; the felt stays under the dice. */
+@container table (max-aspect-ratio: 13/10) {
+  .dc-cabin .dc-board .dc-arena .dc-figure { bottom: 45%; width: min(100%, 41cqh); }
+  .dc-cabin .dc-board .dc-arena .dc-player:first-child { margin-left: 12%; }
+  .dc-cabin .dc-board .dc-arena .dc-player:last-child { margin-right: 12%; }
+  .dc-cabin .dc-board .dc-arena .twentyone-player .dc-wait.final { top: 10%; }
+}
+@container table (max-height: 220px) {
+  .dc-cabin .dc-board .dc-arena .dc-name { font-size: 11px; padding: 1px 6px; }
+  .dc-cabin .dc-board .dc-arena .dc-badge { display: none; }
+  .dc-cabin .dc-board .dc-arena .dc-player .dc-sum { font-size: 12px; }
+}
+@container (max-height: 365px) {
+  .dc-cabin .dc-playfield .dc-board { gap: 3px; }
+  .dc-cabin .dc-playfield .dc-board .dc-turn-controls { gap: 2px; min-height: 57px; }
+  .dc-cabin .dc-playfield .dc-board > .rps-phase b { font-size: 13px; }
+  .dc-cabin .dc-playfield .dc-board > .rps-phase span { font-size: 11px; }
+  .dc-cabin .dc-playfield .dc-board > .dice-phase { min-height: 20px; }
+  .dc-cabin .dc-board .dice-round-result { min-height: 32px; }
+  .dc-cabin .dc-board .dice-round-result b { font-size: 12px; line-height: 15px; }
+  .dc-cabin .dc-board .dice-round-result span { font-size: 11px; line-height: 14px; }
+}
+@media (max-height: 500px) {
+  .modal.eco-welcome.game-frame.duel-scene:has(.dc-cabin) { height: calc(var(--vh-px,100dvh) - 8px - var(--gv-titlebar-h,0px)); max-height: none; padding: 4px 10px; gap: 1px; }
+  .duel-scene:has(.dc-cabin) .dc-header .ew-title { font-size: 15px; }
+  /* Оставляем кнопке «Назад» все 48px, включая в высоту шапки отступы экрана и звонка. */
+  .sheet.page:has(.dc-cabin) .sheet-page-bar { height: calc(var(--sheet-page-bar) - 8px); }
+  .dc-body.dc-cabin { display: grid; grid-template: auto minmax(0,1fr) auto / 1fr 1fr; gap: 3px 8px; }
+  .dc-body.dc-cabin .dc-playfield { grid-column: 1/-1; }
+  .dc-body.dc-cabin .dc-summary { align-self: center; min-height: 0; }
+  .dc-body.dc-cabin .dc-sessionbar { gap: 3px; }
+  .dc-body.dc-cabin .dc-sessionbar .duel-session-score { font-size: 10px; gap: 3px; }
+  .dc-body.dc-cabin .game-actions { min-height: 36px; gap: 3px; }
+  .dc-body.dc-cabin .game-actions .ew-btn { min-height: 36px; font-size: 12px; padding: 3px 6px; }
+  .dc-cabin .dc-playfield .dc-board .dc-turn-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) min(60%,430px);
+    align-items: center;
+    min-height: 44px;
+    gap: 10px;
+  }
+  .dc-cabin .dc-playfield .dc-board .dc-turn-controls .dc-move-status { position: static; clip-path: none; width: auto; height: auto; font-size: 11px; }
+  .dc-cabin .dc-playfield .dc-board .dc-turn-controls :is(.gr-actions,.rps-picks) { width: 100%; }
+  .dc-cabin .dc-playfield .dc-board .dc-turn-controls .rps-pick { padding: 2px; font-size: 12px; }
+  .dc-cabin .dc-playfield .dc-board .dc-turn-controls .rps-pick-emoji { font-size: 18px; }
+  .dc-cabin .dc-playfield .dc-board .dc-turn-controls .ew-btn { min-height: 38px; padding: 4px 10px; }
+  .dc-cabin .dc-playfield .dc-board .dc-turn-controls .dc-roll { min-width: 158px; }
+  .dc-cabin .dc-playfield .dc-board > .rps-phase { flex-direction: row; align-items: center; gap: 8px; min-height: 28px; }
+  .dc-cabin .dc-playfield .dc-board > .rps-phase b { flex: none; }
+  .dc-cabin .dc-playfield .dc-board > .dice-phase { min-height: 19px; }
+  .dc-cabin .dc-playfield > .wh-timer { height: 28px; }
+  .dc-cabin .dc-playfield > .wh-timer .wh-timer-big { font-size: 15px; }
+  .dc-cabin .dc-board .dice-round-result { height: 30px; min-height: 30px; flex-direction: row; gap: 8px; }
+  .dc-cabin .dc-board .dice-round-result b { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .dc-cabin .dc-board .dice-round-result span { flex: none; }
+}
+@container table (max-height: 155px) {
+  .dc-cabin .dc-board .dc-arena .dc-player { margin: 0; }
+  .dc-cabin .dc-board .dc-arena .dc-player .dc-figure { width: min(33%,75cqh); left: 2%; bottom: 12%; }
+  .dc-cabin .dc-board .dc-arena .dc-player:last-child .dc-figure { left: auto; right: 2%; }
+  .dc-cabin .dc-board .dc-arena .dc-player:first-child { padding-left: 32%; margin: 0; }
+  .dc-cabin .dc-board .dc-arena .dc-player:last-child { padding-right: 32%; margin: 0; }
+  .dc-cabin .dc-board .dc-arena .dc-player .dc-name { top: 16%; max-width: 64%; }
+  .dc-cabin .dc-board .dc-arena .dc-player .dc-dice { top: 51%; margin: 0; --table-die: min(22cqh, 6cqw); }
+  /* At this height the dice sit beside the crew, above the painted table.
+     Give both seats a raised felt tray at the new landing point. */
+  .dc-cabin .dc-arena .dc-player .dc-dice::before {
+    content: '';
+    z-index: -2;
+    position: absolute;
+    top: -25%;
+    bottom: -34%;
+    width: calc(3.6 * var(--table-die) + 22px);
+    border-radius: 50%;
+    border: 1px solid #d59a53;
+    background: radial-gradient(ellipse, #176652, #06392e 61%, #946028 64%, #55240f 68%);
+    box-shadow: 0 2px 0 #442114, 0 4px 5px #0f04188c;
+    pointer-events: none;
+  }
+  .dc-cabin .dc-board .dc-arena .twentyone-player .dc-wait.final { top: 70%; left: 1%; max-width: 32%; font-size: 10px; }
+  .dc-cabin .dc-board .dc-arena .twentyone-player:last-child .dc-wait.final { left: auto; right: 1%; }
+  .dc-cabin .dc-board .dc-arena .dc-player :is(.dc-sum,.twentyone-total) { top: 84%; font-size: 12px; }
+  .dc-cabin .dc-board .dc-arena .dc-judge img { bottom: 45%; width: min(44cqh,90%); }
+  .dc-cabin .dc-judge::before, .dc-cabin .dc-judge::after { display: none; }
+  .dc-cabin .dc-board .dc-arena .rps-score { top: 73%; }
+  .dc-cabin .dc-board .dc-arena .rps-hand { top: 53%; width: 35cqh; height: 35cqh; font-size: 24cqh; }
+  .dc-cabin .dc-board .dc-arena .rps-hand-label { display: none; }
+}

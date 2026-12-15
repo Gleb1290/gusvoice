@@ -19,11 +19,11 @@ import { voiceProfileMetadata } from '../botListeningRules';
 import { getAudioSettings, subscribeAudioSettings } from '../audioSettings';
 import { startDiag, stopDiagAndUpload } from '../diag';
 import { cameraCaptureOptions } from '../cameraSettings';
-import { isAndroid, isDesktop, isMobile, isTauri, pttKeyVk } from '../hotkeys';
+import { feedOwnsKey, isAndroid, isDesktop, isMobile, isTauri, pttKeyVk } from '../hotkeys';
 import { createMicProcessor } from '../micProcessor';
 import { micCaptureOptions, micChainNeeded, micChainSignature } from '../micProcessorRules';
 import { applyUserAudio, subscribeUserAudio } from '../localUserAudio';
-import { stopNativeShareIfActive } from '../nativeShareSession';
+import { onBrowserShareEnded, stopNativeShareIfActive } from '../nativeShareSession';
 import { onNativeKeyPtt, onNativePtt, setPttKey, setPttMouseButton } from '../nativeStreamAudio';
 import { startNativeVoiceService, stopNativeVoiceService } from '../nativeVoiceService';
 import { sharedAudioContext, startVoiceKeepAlive, stopVoiceKeepAlive } from '../voiceKeepAlive';
@@ -253,7 +253,8 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
      из обработчика жеста (livekit-client). Оболочки Tauri автовоспроизведение не блокируют — там не нужно. */
   useEffect(() => {
     if (isTauri()) return;
-    const unlock = () => {
+    const unlock = (event: Event) => {
+      if ((event.target as Element | null)?.closest?.('.voice-playback-unlock')) return;
       if (!room.canPlaybackAudio) void room.startAudio().catch(() => {});
     };
     document.addEventListener('pointerdown', unlock, true);
@@ -406,7 +407,10 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
     // sendUnpublish, firing TrackUnpublished before ParticipantDisconnected). LocalTrackUnpublished
     // covers the WEB streamer's own client (their share is a local track, not remote).
     const onTrackGone = (pub: TrackPublication, p: Participant) => {
-      if (pub.source === Track.Source.ScreenShare) cue.gone(p.identity);
+      if (pub.source !== Track.Source.ScreenShare) return;
+      cue.gone(p.identity);
+      // #277: только снятие собственного браузерного видео завершает смешанный показ с WASAPI.
+      if (p === room.localParticipant) void onBrowserShareEnded(pub.track?.mediaStreamTrack.readyState);
     };
     if (room.state === 'connected') onConnected();
     room
@@ -526,7 +530,9 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
       if (down) ptt.press(source);
       else ptt.release(source, immediate);
     });
-    const startKey = () => ptt.press('key');
+    const startKey = () => {
+      if (!feedOwnsKey(keyBinding())) ptt.press('key');
+    };
     const endKey = () => ptt.release('key');
     const startMouse = () => ptt.press('mouse');
     const endMouse = () => ptt.release('mouse');
@@ -543,7 +549,7 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
     const downKey = (e: KeyboardEvent) => {
       if (e.code !== keyBinding()) return;
       const target = e.target as HTMLElement | null;
-      if (target && (/^(INPUT|TEXTAREA)$/.test(target.tagName) || target.closest('[data-ptt="true"]'))) return;
+      if (feedOwnsKey(e.code, target) || (target && (/^(INPUT|TEXTAREA)$/.test(target.tagName) || target.closest('[data-ptt="true"]')))) return;
       startKey();
     };
     const upKey = (e: KeyboardEvent) => {

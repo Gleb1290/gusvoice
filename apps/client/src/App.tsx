@@ -32,16 +32,17 @@ import { StickerSetModal } from './components/StickerSetModal';
 import { ServerPicker } from './components/ServerPicker';
 import { SetupAdminWizard, SetupConfigureWizard } from './components/SetupWizard';
 import { MainLayout } from './components/MainLayout';
+import { CallLayerContainer } from './components/CallLayerContainer';
 import { ShareIncoming } from './components/ShareIncoming';
 import { KeyboardContentIncoming } from './components/KeyboardContentIncoming';
 import { onBgVoiceEvent, syncBgGateways } from './bgGateways';
-import { connectGateway, connectPresence } from './sockets';
+import { connectGateway, connectPresence, subscribeToServer } from './sockets';
 import { consumeDeepLink, startPushRegistration } from './nativeUnifiedPush';
 import { useStore, voiceIsHere } from './store';
 import { afterSplash } from './splashGate';
 import { captureStartupVoiceSession, clearVoiceSession } from './voiceSession';
 import { setNotifyAlwaysProbe } from './notifications';
-import { clearConvCacheWipe, deleteConvCache, finishConvCacheWipes, readConvCache } from './convCache';
+import { clearConvCacheWipe, deleteConvCacheRecord, finishConvCacheWipes, readConvCache } from './convCache';
 import { convCacheKey } from './convCacheRules';
 import { onConvCacheFlushed, startConvCacheWriter } from './convCacheWriter';
 import { initVoiceTray } from './voiceTray';
@@ -53,12 +54,13 @@ import { initAfk } from './afk';
 import { initDownloads } from './downloads';
 import { startDeviceWatch } from './deviceWatch';
 import { stopGameActivity, syncGameActivity } from './gameActivity';
-import { toast, toastError } from './toast';
+import { toast, toastError, useToasts } from './toast';
 import { playSound } from './sounds';
 import { CloseToTrayPrompt } from './components/CloseToTrayPrompt';
 import { LastCrashNotice } from './components/LastCrashNotice';
 import { UpdatePanel } from './components/UpdatePanel';
 import { setDmFileLimit } from './attachRules';
+import './components/Login.css';
 
 /**
  * Раскладка телефона — список и лента РАЗНЫЕ экраны: приложение на телефоне (`isMobile()`) или окно не шире 760 px (граница
@@ -192,6 +194,8 @@ export function App() {
   const [entry, setEntry] = useState<EntryState | null>(null);
   const [, setLandingDismissed] = useState(false);
   const invite = useRef({ origin: config.apiUrl, broken: false, landingOnExpiry: null as string | null });
+  const inviteRetryToast = useRef<{ id: number; epoch: number; userId: string } | null>(null);
+  const acceptedInviteTargets = useRef(new Map<string, { id: string; name: string }>());
   const guestNotice = useRef<{ epoch: number; id: string; text: string } | null>(null);
   const steamResult = useRef<string | null>(null);
   const web = !isTauri();
@@ -230,18 +234,16 @@ export function App() {
     const active = !!features?.includes(CAP_CONV1) && !!features?.includes(FEATURE_CONV2);
     st.setConvActive(active);
     const me = useStore.getState().user;
-    if (!active || !me) return;
-    /* Шаг 2б: первый кадр из кеша на диске — список бесед и хвосты лент до их запросов; догонка на `ready` пойдёт с
-       номера из кеша. Ключ — инстанс + человек (другой аккаунт того же инстанса — другая запись). */
+    if (!me) return;
+    // Владелец локальных записей фиксируется при входе даже на сервере без поддержки ЛС.
     const key = convCacheKey(activeInstance(), config.apiUrl, me.id);
-    st.setConvCacheKey(key);
     // Стирание, оборванное прошлой перезагрузкой после выхода, — доделать ДО чтения кеша.
     await finishConvCacheWipes();
-    // Человек уже ушёл в другой инстанс — кеш ЭТОГО в стор нового не вливаем (01.10: переход не закрыт экраном).
     if (stale()) return;
-    // Не стёрлось (база не открылась), а человек уже снова вошёл — это его же запись: метку снять, иначе следующий запуск
-    // стёр бы уже новые черновики и неотправленное.
+    st.setConvCacheKey(key);
+    // Повтор стирания голосовых записей хранится отдельно от метки снимка ЛС.
     clearConvCacheWipe(key);
+    if (!active) return;
     const rec = await readConvCache(key);
     if (stale()) return;
     if (rec) {
@@ -250,7 +252,7 @@ export function App() {
       } catch {
         // Запись прошла проверку, но подъём упал — запуск важнее кеша: чистое состояние, запись долой, список из сети.
         useStore.getState().convReset();
-        void deleteConvCache(key);
+        void deleteConvCacheRecord(key);
       }
     }
     startConvCacheWriter();
@@ -280,7 +282,16 @@ export function App() {
     const startupVoice = useStore.getState().voice ? null : captureStartupVoiceSession();
     await decideConvMode(stale);
     if (stale()) return;
-    await loadServers();
+    try {
+      await loadServers();
+    } catch {
+      if (!stale()) {
+        setEntry((current) => current?.epoch === instanceEpoch && current.attempt === attempt
+          ? { ...current, problem: 'servers' }
+          : current);
+      }
+      return;
+    }
     if (stale()) return;
     // Load push-mute rules so context-menu toggles reflect state (best-effort, non-blocking).
     void loadPushMutes();
@@ -362,7 +373,8 @@ export function App() {
         if (stale()) return;
       }
     }
-    await joinPendingInvite(stale);
+    // Явная цель перехода имеет приоритет; приглашение подождёт обычного входа.
+    if (!pending) await joinPendingInvite(stale);
     if (stale()) return;
     /**
      * Последним делом — вернуть человека туда, где он был до перезагрузки (`lastPlace.ts`).
@@ -393,26 +405,70 @@ export function App() {
   }
 
   /**
-   * Пришли по ссылке `?invite=КОД` (#142) — после входа сразу вступаем на сервер. Код забываем, когда
-   * вступили или когда он точно мёртв (нет, истёк, бан); сетевой сбой — оставляем до следующего запуска.
+   * После подтверждённого вступления повторяем только открытие сервера: код мог быть одноразовым.
+   * Цель переживает мягкий переход и доступна только аккаунту, который вступил.
    */
   async function joinPendingInvite(stale: () => boolean) {
+    const userId = useStore.getState().user?.id;
+    if (stale() || !userId) return;
+    const toastScope = { epoch: instanceEpoch, userId };
+    const key = JSON.stringify([activeId, userId]);
+    const targets = acceptedInviteTargets.current;
     const code = pendingInvite();
-    if (!code) return;
-    try {
-      const boot = await api.acceptInvite(code);
-      if (stale() || pendingInvite() !== code) return;
-      clearPendingInvite();
-      await loadServers();
-      if (!stale()) toast('success', `Вы на сервере «${boot.server.name}»`);
-    } catch (e) {
-      if (stale() || pendingInvite() !== code) return;
-      const status = (e as { status?: number }).status;
-      if (status === 404 || status === 410 || status === 403) {
-        clearPendingInvite();
-        toast('error', 'Приглашение не сработало', (e as Error).message);
+    let server = code ? undefined : targets.get(key);
+    if (!server && !code) return;
+    const obsolete = () => stale() || pendingInvite() !== (server ? null : code) ||
+      (server !== undefined && targets.get(key) !== server);
+
+    async function join() {
+      if (obsolete()) return;
+      try {
+        if (!server) {
+          if (!code) return;
+          const { server: accepted } = await api.acceptInvite(code);
+          if (obsolete()) return;
+          server = { id: accepted.id, name: accepted.name };
+          targets.set(key, server);
+          clearPendingInvite();
+        }
+        await loadServers();
+        if (obsolete()) return;
+        await useStore.getState().openServer(server.id);
+        if (obsolete()) return;
+        const state = useStore.getState();
+        if (state.currentServerId === server.id && state.view === 'server') {
+          targets.delete(key);
+          subscribeToServer(server.id);
+          toast('success', `Вы на сервере «${server.name}»`);
+          return;
+        }
+      } catch (error) {
+        if (obsolete()) return;
+        const status = (error as { status?: number } | null)?.status;
+        if (server) {
+          const notice = noticeFromRefusal(error, server);
+          if (notice) {
+            useStore.getState().noteAccessClosed(notice);
+            return;
+          }
+        }
+        if (status === 404 || status === 410 || status === 403) {
+          if (!server) clearPendingInvite();
+          if (server) toastError(error, 'Не удалось открыть сервер');
+          else if (status === 403) toastError(error, 'Приглашение не сработало');
+          else toast('error', 'Приглашение недействительно', 'Попросите новую ссылку у отправителя.');
+          return;
+        }
       }
+      const id = toast('error', server ? 'Не удалось открыть сервер' : 'Не удалось принять приглашение',
+        server ? 'Вы уже вступили на сервер. Можно повторить открытие.' : 'Приглашение сохранено. Можно повторить попытку.', {
+          sticky: true,
+          action: { label: 'Повторить', onClick: () => { void join(); } },
+        });
+      inviteRetryToast.current = { ...toastScope, id };
     }
+
+    await join();
   }
 
   async function finishAuthentication(stale: () => boolean) {
@@ -454,9 +510,6 @@ export function App() {
     // Desktop download toasts — WebView2 saves chat attachments silently; no-op on web.
     initDownloads();
     initAfk();
-    // Ссылка-приглашение с рабочего стола (§4.2.2): клик в мессенджере → схема `gusvoice://` →
-    // сюда. Окно проверки поднимет рейл; входить по ссылке само приложение не станет никогда.
-    onDeepLink((url) => offerInviteLink(url));
     // До всего остального: код из ссылки-приглашения убирается из адреса и ждёт входа (#142).
     if (!needsServerPick()) scopePendingInvite(config.apiUrl);
     if (web && getToken()) {
@@ -638,6 +691,14 @@ export function App() {
   // настройках просто остаётся ссылка на то, чего больше нет.
   useEffect(() => startDeviceWatch(), []);
 
+  useEffect(() => () => {
+    const retry = inviteRetryToast.current;
+    if (retry && retry.epoch === instanceEpoch && retry.userId === user?.id) {
+      useToasts.getState().dismiss(retry.id);
+      inviteRetryToast.current = null;
+    }
+  }, [instanceEpoch, user?.id]);
+
   const current = entry?.epoch === instanceEpoch && entry.attempt === attempt ? entry : null;
   const setup = current?.setup;
   const problem = current ? current.problem : 'checking';
@@ -676,7 +737,7 @@ export function App() {
         : null)}
       targets={recoveryTargets}
       onSelect={choose}
-      onRetry={recover === 'unreachable' || recover === 'refused' ? () => {
+      onRetry={recover === 'unreachable' || recover === 'refused' || recover === 'servers' ? () => {
         if (!entryChanged()) setAttempt(++requestedAttempt.current);
       } : undefined}
       onReturnToVoice={voiceTarget ? () => {
@@ -740,11 +801,19 @@ export function App() {
     </>
   ) : null;
 
+  // ServerPicker перезагружает WebView. До появления панели серверов ссылка должна
+  // оставаться в процессе оболочки, иначе перезагрузка сотрёт её вместе с JS.
+  const canPreviewInvite = !screen;
+  useEffect(() => {
+    if (!canPreviewInvite) return;
+    return onDeepLink(offerInviteLink);
+  }, [canPreviewInvite]);
+
   // Пока у комнаты есть своя сессия, смена показанного инстанса меняет содержимое того же MainLayout.
   const keepRoom = !!voiceOwner && !!getToken() && !!recoveryScreen && !pickingServer;
   const content = !screen || keepRoom ? (
     <>
-      <MainLayout connectionScreen={screen} />
+      <MainLayout connectionScreen={screen} callLayer={<CallLayerContainer />} />
       {/* «Поделиться в GusVoice» (09.10, G79): окно выбора беседы для пришедшего из чужого приложения (только Android). */}
       {!screen && <ShareIncoming />}
       {/* Картинки и GIF из клавиатуры (G50): встают вложением в поле открытой беседы (только Android). */}

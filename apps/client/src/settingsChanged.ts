@@ -85,12 +85,11 @@ export const GROUP_ITEMS: Record<string, Item[]> = {
   // Выбранное устройство — тоже отличие от «как решит система». Человек, у которого пропал звук,
   // первым делом должен увидеть, что микрофон здесь выбран руками.
   'set-g-devices': [
-    (s) => s.audio.inputDeviceId,
     (s) => s.audio.outputDeviceId,
     (s) => s.audio.cameraDeviceId,
     (s) => s.camera,
   ],
-  'set-g-mic': [(s) => s.audio.inputGain, (s) => s.audio.vadThreshold],
+  'set-g-mic': [(s) => s.audio.inputDeviceId, (s) => s.audio.inputGain, (s) => s.audio.vadThreshold],
   'set-g-audio-proc': [(s) => s.audio.noiseFilter, (s) => s.audio.echoCancellation, (s) => s.audio.autoGainControl],
   'set-g-ptt': [(s) => s.audio.pushToTalk, (s) => s.audio.pttKey, (s) => s.audio.pttReleaseMs],
   'set-g-hotkeys': [

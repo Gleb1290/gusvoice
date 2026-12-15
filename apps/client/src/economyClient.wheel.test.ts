@@ -38,6 +38,16 @@ function fixture(edit?: Edit) {
   return { client: module.exports, requests, writes, state };
 }
 type Fixture = ReturnType<typeof fixture>;
+it('поздний снимок не отменяет свежее событие, более новый ответ догоняет его', async () => {
+  for (const shift of [-1, 0, 1]) {
+    const f = fixture();
+    f.client.ensureWheel('s');
+    f.state.wheel.s = { ...snap('s'), serverNow: new Date(1000).toISOString(), jackpot: 40 };
+    f.requests[0].resolve({ ...snap('s'), serverNow: new Date(1000 + shift).toISOString(), jackpot: 17 });
+    await flush();
+    assert.equal(f.state.wheel.s.jackpot, shift > 0 ? 17 : 40);
+  }
+});
 function paired(title: string, check: (f: Fixture) => Promise<void>, edit: Edit | (() => Edit)) {
   it(`R329 ensureWheel: ${title}`, async () => {
     await check(fixture());

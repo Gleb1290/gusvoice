@@ -535,6 +535,11 @@ export function UserContextMenu({
   const callsOn = useStore((s) => s.convActive && serverCalls(s.serverFeatures) && !s.blockedUsers.some((u) => u.id === target.userId));
   const requestMention = useStore((s) => s.requestMention);
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
+  const settingsOpen = useStore((s) => s.settingsOpen);
+  const [editingProfile, setEditingProfile] = useState(false);
+  useEffect(() => {
+    if (!settingsOpen) setEditingProfile(false);
+  }, [settingsOpen]);
   const pushMutedDmUsers = useStore((s) => s.pushMutedDmUsers);
   const setPushMuted = useStore((s) => s.setPushMuted);
   const audio = useUserAudio(target.userId);
@@ -761,6 +766,15 @@ export function UserContextMenu({
   // exactly like the stream slider — the 100% neutral point is the separate `.ctx-vol2-detent` tick.
   const volFrac = audio.muted ? 0 : audio.volume / MAX_VOLUME;
 
+  function editProfile() {
+    setView('profile');
+    setEditingProfile(true);
+    setSettingsOpen(true, 'profile');
+  }
+
+  // Убираем карточку вместе с её обработчиками Esc/«Назад» на время редактирования.
+  if (editingProfile && settingsOpen) return null;
+
   if (view === 'connection' && p) {
     return (
       <ContextMenu pos={pos} onClose={onClose} width={300}>
@@ -810,7 +824,7 @@ export function UserContextMenu({
       onClose,
       onDm: () => run(() => openDmWith(target.userId)),
       onCall: profileCall,
-      onEdit: () => run(() => setSettingsOpen(true)),
+      onEdit: editProfile,
       onMute: () => setPushMuted('dm_user', target.userId, !pushMuted).catch(toastError),
       botListeningChoice: target.bot && !isSelf ? renderBotListening?.(target, false) : undefined,
       botActivity,
@@ -833,7 +847,7 @@ export function UserContextMenu({
           onBack={() => setView('menu')}
           onDm={() => run(() => openDmWith(target.userId))}
           onCall={profileCall}
-          onEdit={() => run(() => setSettingsOpen(true))}
+          onEdit={editProfile}
           onReopen={() => setView('menu')}
           onSharedMedia={onClose}
           botActivity={botActivity}
@@ -1226,14 +1240,18 @@ export function UserContextMenu({
 
       {isSelf && (
         <>
-          {!fromProfile && <MenuItem icon="user" label="Профиль" onClick={() => setView('profile')} />}
+          {!fromProfile && (
+            <>
+              <MenuItem icon="user" label="Профиль" onClick={() => setView('profile')} />
+              <MenuItem icon="edit" label="Изменить профиль" onClick={editProfile} />
+            </>
+          )}
           {/* Свой ник — ТОЛЬКО в ветке isSelf (#19/#72). Раньше пункт лежал внутри блока `!isSelf`,
               а `canRename` требует `isSelf` — взаимоисключающе, поэтому не показывался вообще. */}
           {canRename && (
             <MenuItem
               icon="edit"
-              label="Изменить ник"
-              sub="только на этом сервере"
+              label="Изменить ник на сервере"
               onClick={() => {
                 setNickDraft(member?.nickname ?? '');
                 setView('nickname');

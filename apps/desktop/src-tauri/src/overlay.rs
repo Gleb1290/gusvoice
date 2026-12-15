@@ -14,7 +14,10 @@ use tauri::{
     AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
-/// Метки окон. Их ДВА, и модуль работает с обоими одинаково.
+#[cfg(target_os = "windows")]
+mod bounds;
+
+/// Метки окон. Сторож геометрии обслуживает только список участников.
 ///
 /// 🔴 Почему параметр, а не копия модуля. Здесь собран дорого доставшийся опыт: правило «строить окно
 /// только из `setup`» (сборка из синхронной команды дедлочит событийный цикл Windows), сторож
@@ -116,6 +119,12 @@ pub fn show(app: &AppHandle, label: &str) -> tauri::Result<()> {
     let Some(win) = get(app, label) else {
         return Ok(());
     };
+    #[cfg(target_os = "windows")]
+    if label == ROSTER {
+        if let Ok(hwnd) = win.hwnd() {
+            bounds::repair(hwnd);
+        }
+    }
     win.show()?;
     // Re-assert topmost — some fullscreen apps steal it on focus changes.
     let _ = win.set_always_on_top(true);
@@ -212,7 +221,7 @@ pub fn start_topmost_guard() {
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_millis(1200));
         // Все окна одним проходом: их всего три, и просесть может любое.
-        for slot in HWNDS.iter() {
+        for (index, slot) in HWNDS.iter().enumerate() {
             let raw = slot.load(Ordering::Relaxed);
             if raw == 0 {
                 continue; // окно ещё ни разу не показывали
@@ -220,7 +229,13 @@ pub fn start_topmost_guard() {
             let hwnd = HWND(raw as *mut core::ffi::c_void);
             unsafe {
                 // Скрытое окно поднимать не нужно — вылезет поверх игры, когда его не просили.
-                if IsWindowVisible(hwnd).as_bool() && dropped_below_normal(hwnd) {
+                if !IsWindowVisible(hwnd).as_bool() {
+                    continue;
+                }
+                if index == slot_of(ROSTER) {
+                    bounds::repair(hwnd);
+                }
+                if dropped_below_normal(hwnd) {
                     reassert_topmost(hwnd);
                 }
             }
@@ -272,6 +287,13 @@ pub fn set_position(app: &AppHandle, label: &str, x: i32, y: i32) -> tauri::Resu
     let Some(win) = get(app, label) else {
         return Ok(());
     };
+    #[cfg(target_os = "windows")]
+    let (x, y) = if label == ROSTER {
+        let size = win.outer_size()?;
+        bounds::restore(x, y, size.width, size.height)
+    } else {
+        (x, y)
+    };
     win.set_position(PhysicalPosition::new(x, y))?;
     Ok(())
 }
@@ -284,7 +306,9 @@ pub fn set_corner(app: &AppHandle, label: &str, corner: &str, margin_x: i32, mar
     let Some(mon) = win.primary_monitor()? else {
         return Ok(());
     };
-    let ms = mon.size();
+    let area = mon.work_area();
+    let roster = label == ROSTER && cfg!(target_os = "windows");
+    let ms = if roster { &area.size } else { mon.size() };
     let ws = win.outer_size()?;
     let (mw, mh) = (ms.width as i32, ms.height as i32);
     let (ww, wh) = (ws.width as i32, ws.height as i32);
@@ -297,6 +321,11 @@ pub fn set_corner(app: &AppHandle, label: &str, corner: &str, margin_x: i32, mar
         // центр, и ползунок отступа выглядел бы сломанным. По вертикали он осмыслен.
         Corner::TopCenter => ((mw - ww) / 2, margin_y),
         Corner::Center => ((mw - ww) / 2, (mh - wh) / 2),
+    };
+    let (x, y) = if roster {
+        (area.position.x + x.clamp(0, (mw - ww).max(0)), area.position.y + y.clamp(0, (mh - wh).max(0)))
+    } else {
+        (x, y)
     };
     win.set_position(PhysicalPosition::new(x, y))?;
     Ok(())

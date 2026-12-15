@@ -177,7 +177,7 @@ export function createVoiceHoldController<T extends HoldTake>(deps: VoiceHoldDep
     rec = null;
     pausedRec = null;
     stopping = null;
-    set({ recording: false, preview: null, paused: false, holdUi: null, recMs: 0, recLevel: 0 });
+    set({ recording: false, preview: null, paused: false, holdUi: null, recBusy: false, recMs: 0, recLevel: 0 });
   }
 
   /** Отпустил палец / «отправить» в записи без рук: остановить и отправить. */
@@ -185,16 +185,21 @@ export function createVoiceHoldController<T extends HoldTake>(deps: VoiceHoldDep
     const r = rec;
     if (!r) return;
     rec = null;
+    stopping = r;
+    const gen = generation;
     set({ recording: false, recBusy: true });
     try {
       const take = await r.stop();
-      // Короче порога — промах по кнопке, а не сообщение. Молча выбрасываем (Telegram так же).
-      if (take.durationMs < minTake()) return;
+      if (stopping === r) stopping = null;
+      if (gen !== generation || take.durationMs < minTake()) return;
+      set({ preview: { take, url: deps.previewUrl(take) } });
       await deps.send(take);
+      if (gen === generation) set({ preview: null });
     } catch (err) {
-      deps.toastError(err);
+      if (gen === generation) deps.toastError(err);
     } finally {
-      set({ recBusy: false });
+      if (stopping === r) stopping = null;
+      if (gen === generation) set({ recBusy: false });
     }
   }
 
@@ -251,28 +256,34 @@ export function createVoiceHoldController<T extends HoldTake>(deps: VoiceHoldDep
 
   async function sendPreview(): Promise<void> {
     const p = state.preview;
-    if (!p) return;
+    if (!p || state.recBusy) return;
     const r = pausedRec;
     pausedRec = null;
-    set({ preview: null, paused: false, recBusy: true });
+    stopping = r;
+    const gen = generation;
+    set({ paused: false, recBusy: true });
     try {
-      if (r) {
-        // Запись на паузе: дописать файл до конца (снимок прослушивания — не последний кусок).
-        const take = await r.stop();
-        if (take.durationMs < minTake()) return;
-        await deps.send(take);
+      // Запись на паузе может содержать ещё не прочитанный последний кусок.
+      const take = r ? await r.stop() : p.take;
+      if (stopping === r) stopping = null;
+      if (gen !== generation) return;
+      if (take.durationMs < minTake()) {
+        set({ preview: null });
         return;
       }
-      await deps.send(p.take);
+      if (take !== p.take) set({ preview: { take, url: deps.previewUrl(take) } });
+      await deps.send(take);
+      if (gen === generation) set({ preview: null });
     } catch (err) {
-      deps.toastError(err);
+      if (gen === generation) deps.toastError(err);
     } finally {
-      set({ recBusy: false });
+      if (stopping === r) stopping = null;
+      if (gen === generation) set({ recBusy: false });
     }
   }
 
   function discardPreview(): void {
-    cancel();
+    if (!state.recBusy) cancel();
   }
 
   /**
@@ -300,7 +311,7 @@ export function createVoiceHoldController<T extends HoldTake>(deps: VoiceHoldDep
 
   /** Есть что терять: идёт запись, открывается микрофон или слушают несохранённое — уход спрашивает подтверждение. */
   function active(): boolean {
-    return !!opening || !!rec || state.recording || !!state.preview || !!hold;
+    return !!opening || !!rec || !!stopping || state.recording || !!state.preview || !!hold;
   }
 
   /**

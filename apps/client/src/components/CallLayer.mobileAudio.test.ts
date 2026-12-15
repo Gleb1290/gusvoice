@@ -101,6 +101,7 @@ function fixture(mobile = true, muted = true, mutation?: Mutation, browser = fal
   assert.equal(effects.length, 4, 'настоящий hook зарегистрировал эффекты join/mute/camera/screen');
   const cleanup = effects[0]() as () => void;
   return { order, options, micOpen, connect, publish, mute, mic, track, cleanup, errors, contexts,
+    replaceCall: () => { state.join = { ...state.join }; },
     contextAtConnect: () => contextAtConnect, mixAtConnect: () => mixAtConnect, mixAtConstruction: () => mixAtConstruction,
     mobile: platform.exports.isMobile,
     capture: () => capture, stopped: () => stopped, attached: () => attached, removed: () => removed,
@@ -191,20 +192,55 @@ test('R236 stopMicTrackOnMute остаётся false в настоящих оп�
   await keepMic();
   await counterfact(() => assert.rejects(keepMic(['publishDefaults: { dtx: true, red: true, stopMicTrackOnMute: false }', 'publishDefaults: { dtx: true, red: true, stopMicTrackOnMute: true }']), killed('R236-keep:', true, false)));
 });
-async function mutedPublish(mutation?: Mutation) {
-  const f = fixture(true, true, mutation);
+// R236. Управляем моментом завершения mute и публикации, в том числе при уходе из звонка.
+test('при выключенном микрофоне публикация начинается ровно один раз после заглушения', async () => {
+  const f = fixture(true, true);
   try {
     await openAndConnect(f);
-    assert.equal(f.order.includes('publish'), false, 'R236-mute: публикация ждёт завершения mute');
-    assert.equal(f.order.includes('mute'), true);
+    assert.ok(f.order.includes('mute'));
+    assert.ok(!f.order.includes('publish'));
+    assert.ok(!f.order.includes('ready:true'));
     f.mute.resolve(); await settle();
-    assert.equal(f.order.indexOf('mute') < f.order.indexOf('publish'), true);
+    assert.deepEqual(f.order.filter(x => x === 'mute' || x === 'publish'), ['mute', 'publish']);
+    assert.ok(!f.order.includes('ready:true'));
     f.publish.resolve(); await settle();
+    assert.equal(f.order.filter(x => x === 'ready:true').length, 1);
+    assert.equal(f.order.filter(x => x === 'publish').length, 1);
   } finally { f.cleanup(); }
-}
-test('R236 muted мобильный звонок сначала дожидается mute, только затем публикует микрофон', async () => {
-  await mutedPublish();
-  await counterfact(() => assert.rejects(mutedPublish(['if (useCall.getState().muted) await t.mute();\n            await r.localParticipant.publishTrack(t);', 'await r.localParticipant.publishTrack(t);\n            if (useCall.getState().muted) await t.mute();']), killed('R236-mute:', true, false)));
+});
+test('выход во время заглушения останавливает микрофон и запрещает позднюю публикацию', async () => {
+  const f = fixture(true, true);
+  await openAndConnect(f);
+  assert.ok(f.order.includes('mute'));
+  f.cleanup();
+  assert.equal(f.stopped(), 1);
+  f.mute.resolve(); await settle();
+  assert.ok(!f.order.includes('publish'));
+  assert.ok(!f.order.includes('ready:true'));
+  assert.equal(f.stopped(), 1);
+  f.emit('TrackSubscribed');
+  assert.equal(f.attached(), 0);
+});
+test('смена звонка до очистки старого эффекта отменяет заглушённую публикацию', async () => {
+  const f = fixture(true, true);
+  try {
+    await openAndConnect(f);
+    assert.ok(f.order.includes('mute'));
+    f.replaceCall();
+    f.mute.resolve(); await settle();
+    assert.ok(!f.order.includes('publish'));
+    assert.ok(!f.order.includes('ready:true'));
+  } finally { f.cleanup(); }
+});
+test('отказ заглушения не открывает микрофон собеседнику', async () => {
+  const f = fixture(true, true);
+  try {
+    await openAndConnect(f);
+    f.mute.reject(new Error('mute failed')); await settle();
+    assert.ok(!f.order.includes('publish'));
+    assert.equal(f.stopped(), 1);
+    assert.equal(f.errors.length, 1);
+  } finally { f.cleanup(); }
 });
 async function readyAfter(mutation?: Mutation) {
   const f = fixture(true, false, mutation);
@@ -220,17 +256,25 @@ test('R236 ready не становится true до завершения пуб
   await readyAfter();
   await counterfact(() => assert.rejects(readyAfter(['        try {\n          const t = mic as LocalAudioTrack | null;', '        if (!gone) setReady(true);\n        try {\n          const t = mic as LocalAudioTrack | null;']), killed('R236-ready:', true, false)));
 });
-async function readyFinally(mutation?: Mutation) {
-  const f = fixture(true, false, mutation);
+test('отказ публикации освобождает микрофон и позволяет попробовать снова', async () => {
+  const f = fixture(true, false);
   try {
-    await openAndConnect(f); f.publish.reject(new Error('fixture publish refused')); await settle();
-    assert.equal(f.order.includes('ready:true'), true, 'R236-finally: после ошибки публикации слежение может повторить микрофон');
+    await openAndConnect(f);
+    f.publish.reject(new Error('fixture publish refused')); await settle();
+    assert.equal(f.order.includes('ready:true'), true);
+    assert.equal(f.stopped(), 1);
     assert.equal(f.errors.length, 1);
   } finally { f.cleanup(); }
-}
-test('R236 ready устанавливается в finally и при ошибке публикации, перенос за try не проходит', async () => {
-  await readyFinally();
-  await counterfact(() => assert.rejects(readyFinally(['        } finally {\n          if (!gone) setReady(true);\n        }', '        } catch (e) { throw e; }\n        if (!gone) setReady(true);']), killed('R236-finally:', false, true)));
+});
+test('завершившаяся после смены звонка публикация не переводит следующий звонок в готовые', async () => {
+  const f = fixture(true, false);
+  try {
+    await openAndConnect(f);
+    assert.ok(f.order.includes('publish'));
+    f.replaceCall();
+    f.publish.resolve(); await settle();
+    assert.ok(!f.order.includes('ready:true'));
+  } finally { f.cleanup(); }
 });
 async function cleanup(mutation?: Mutation) {
   const f = fixture(true, false, mutation);

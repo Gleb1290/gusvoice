@@ -5,6 +5,7 @@ import { hintLeft } from '../hintPlacement';
 import { useStore } from '../store';
 import { toastError } from '../toast';
 import { Icon } from './Icon';
+import { BottomSheet } from './BottomSheet';
 
 /**
  * Задержка подсказки под мышью. Заметно короче секунды у пикера эмодзи — и намеренно: там подсказка
@@ -37,21 +38,20 @@ export function SoundboardPicker({
   onClose,
 }: {
   channelId: string;
-  /** Прямоугольник кнопки, от которой раскрываемся. */
-  anchor: DOMRect;
+  /** Без якоря открываем мобильный лист. */
+  anchor?: DOMRect;
   onClose: () => void;
 }) {
   const serverId = useStore((s) => s.bootstrap?.server.id);
   const economy = useStore((s) => (serverId ? s.economy[serverId] : undefined));
   const [clips, setClips] = useState<SoundboardClip[] | null>(null);
+  const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const box = useRef<HTMLDivElement | null>(null);
   // ⚠️ Скрыта до первого замера: панель, мигнувшая в углу и перепрыгнувшая на место, выглядит
   // поломкой. Тот же приём, что у пикеров эмодзи и стикеров.
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
-  const entry = economy?.enabled ? economy.shop?.find((e) => e.item === 'soundboard') : undefined;
-  const price = entry?.enabled && entry.priceCoins > 0 ? entry.priceCoins : null;
   const balance = economy?.wallet.balance ?? 0;
   // ⚠️ Имя валюты — из настроек сервера: владелец её переименовывает (аудит текстов 03.09).
   const currencyName = economy?.currencyName ?? 'монет';
@@ -59,12 +59,14 @@ export function SoundboardPicker({
   useEffect(() => {
     if (!serverId) return;
     let alive = true;
+    setFailed(false);
+    setClips(null);
     api
       .listSoundboard(serverId)
       .then((r) => alive && setClips(r.clips))
       // Пустой список, а не отсутствие панели: «не загрузилось» и «звуков нет» человек различает
       // по тексту внутри, а не по тому, открылось окно или нет.
-      .catch(() => alive && setClips([]));
+      .catch(() => alive && setFailed(true));
     return () => {
       alive = false;
     };
@@ -75,9 +77,10 @@ export function SoundboardPicker({
    * двумя десятками кнопок — разной высоты, и место надо выбирать по итоговому размеру.
    */
   useLayoutEffect(() => {
+    if (!anchor) return;
     function place() {
       const el = box.current;
-      if (!el) return;
+      if (!el || !anchor) return;
       setPos(placeByAnchor(toLayoutRect(anchor), el.offsetWidth, el.offsetHeight, 8, viewportSafe()));
     }
     place();
@@ -87,10 +90,11 @@ export function SoundboardPicker({
       window.removeEventListener('resize', place);
       window.visualViewport?.removeEventListener('resize', place);
     };
-  }, [anchor, clips]);
+  }, [anchor, clips, failed]);
 
   // Закрытие по клику мимо и по Esc — как у остальных всплывающих панелей.
   useEffect(() => {
+    if (!anchor) return;
     const away = (e: MouseEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) onClose();
     };
@@ -101,7 +105,7 @@ export function SoundboardPicker({
       document.removeEventListener('mousedown', away);
       document.removeEventListener('keydown', esc);
     };
-  }, [onClose]);
+  }, [anchor, onClose]);
 
   // ─────────── Подсказка с ПОЛНЫМ именем звука под мышью ───────────
   //
@@ -139,6 +143,7 @@ export function SoundboardPicker({
   }
 
   function armHint(el: HTMLElement, clip: SoundboardClip, note: string) {
+    if (!anchor) return;
     clearHint();
     // ⚠️ Мерим СЕЙЧАС, а не в теле таймера: к моменту срабатывания React уже обнулит
     // `currentTarget`, и замер вернул бы null. Ровно на этом гас весь интерфейс в #127.
@@ -166,8 +171,60 @@ export function SoundboardPicker({
     }
   }
 
-  const poor = price !== null && balance < price;
-
+  const grid = failed ? (
+    <div className="sb-empty" role="alert">Не удалось загрузить звуки. Открой саундборд ещё раз.</div>
+  ) : clips === null ? (
+    <div className="sb-empty">Загружаю…</div>
+  ) : clips.length === 0 ? (
+    <div className="sb-empty">Звуков пока нет — их добавляет тот, кому выдали управление саундбордом</div>
+  ) : (
+    <div
+      className="sb-grid"
+      // Уехал список под мышью — подсказка осталась бы висеть над чужой кнопкой.
+      onScroll={clearHint}
+    >
+      {clips.map((c) => {
+        // ⚠️ «Не хватает» считается ПО ЭТОМУ звуку: при разных ценах общий признак означал бы,
+        // что дешёвые кнопки гаснут из-за дорогой.
+        // Сервер отклоняет нулевую цену (buyBlock → free). Это не бесплатный запуск.
+        const unpriced = !(c.priceCoins > 0);
+        const cPoor = c.priceCoins > balance;
+        const note = unpriced
+          ? 'Звук выключен. Для воспроизведения нужна цена от одной монеты.'
+          : cPoor
+            ? `Не хватает: нужно ${c.priceCoins} ${currencyName}, у тебя ${balance}`
+            : `Проиграть всем в канале · ${c.priceCoins}`;
+        return (
+          <button
+            key={c.id}
+            type="button"
+            className="sb-btn"
+            disabled={unpriced || cPoor || busy !== null}
+            // 🔴 Вместо `title`: свою подсказку рисуем сами, а браузерная всплывала бы поверх
+            // неё вторым окошком в чужом стиле. Читалкам полный текст остаётся здесь — они
+            // `title` и раньше озвучивали, потерять это молча нельзя.
+            aria-label={`${c.name} — ${note}`}
+            onMouseEnter={(e) => armHint(e.currentTarget, c, note)}
+            onMouseLeave={clearHint}
+            onFocus={(e) => armHint(e.currentTarget, c, note)}
+            onBlur={clearHint}
+            onClick={() => void fire(c)}
+          >
+            <Icon name="volume" size={14} />
+            <span className="sb-btn-name">{c.name}</span>
+            {/* 🔴 Цена ВСЕГДА на кнопке, даже когда не хватает. Серая кнопка без числа читается
+                как «сломалось»; с числом — как «дорого», и это разные сообщения. */}
+            <span className={`sb-btn-price${unpriced || cPoor ? ' poor' : ''}`}>{unpriced ? 'Выкл.' : c.priceCoins}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+  if (!anchor) return (
+    <BottomSheet title="Саундборд" subtitle={`У тебя ${balance} · Звук услышит весь канал`} onClose={onClose}>
+      <div className="sb-mobile">{grid}</div>
+    </BottomSheet>
+  );
   return (
     <>
       <div
@@ -177,53 +234,9 @@ export function SoundboardPicker({
       >
         <div className="sb-head">
           <span className="sb-title">Саундборд</span>
-          {/* 🔴 В шапке теперь только БАЛАНС: цена у каждого звука своя (решение 02.09), и одно
-              число здесь врало бы про весь набор. Цена стоит на самой кнопке. */}
           <span className="sb-price">у тебя {balance}</span>
         </div>
-        {clips === null ? (
-          <div className="sb-empty">Загружаю…</div>
-        ) : clips.length === 0 ? (
-          <div className="sb-empty">Звуков пока нет — их добавляет тот, кому выдали управление саундбордом</div>
-        ) : (
-          <div
-            className="sb-grid"
-            // Уехал список под мышью — подсказка осталась бы висеть над чужой кнопкой.
-            onScroll={clearHint}
-          >
-            {clips.map((c) => {
-              // ⚠️ «Не хватает» считается ПО ЭТОМУ звуку: при разных ценах общий признак означал бы,
-              // что дешёвые кнопки гаснут из-за дорогой.
-              const cPoor = c.priceCoins > balance;
-              const note = cPoor
-                ? `Не хватает: нужно ${c.priceCoins} ${currencyName}, у тебя ${balance}`
-                : `Проиграть всем в канале · ${c.priceCoins}`;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  className="sb-btn"
-                  disabled={cPoor || busy !== null}
-                  // 🔴 Вместо `title`: свою подсказку рисуем сами, а браузерная всплывала бы поверх
-                  // неё вторым окошком в чужом стиле. Читалкам полный текст остаётся здесь — они
-                  // `title` и раньше озвучивали, потерять это молча нельзя.
-                  aria-label={`${c.name} — ${note}`}
-                  onMouseEnter={(e) => armHint(e.currentTarget, c, note)}
-                  onMouseLeave={clearHint}
-                  onFocus={(e) => armHint(e.currentTarget, c, note)}
-                  onBlur={clearHint}
-                  onClick={() => void fire(c)}
-                >
-                  <Icon name="volume" size={14} />
-                  <span className="sb-btn-name">{c.name}</span>
-                  {/* 🔴 Цена ВСЕГДА на кнопке, даже когда не хватает. Серая кнопка без числа читается
-                      как «сломалось»; с числом — как «дорого», и это разные сообщения. */}
-                  <span className={`sb-btn-price${cPoor ? ' poor' : ''}`}>{c.priceCoins}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        {grid}
       </div>
       {/* 🔴 СОСЕД панели, а не ребёнок: у `.sb-pop` стоит `overflow: hidden`, и подсказка внутри неё
           обрезалась бы ровно у крайних кнопок — там, где имя длиннее всего и подсказка нужнее всего.

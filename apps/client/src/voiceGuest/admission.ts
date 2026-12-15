@@ -10,6 +10,13 @@ export interface GuestAdmission {
 
 type SavedAdmission = GuestAdmission | 'ended';
 
+export function guestAdmissionState(saved: SavedAdmission | null) {
+  if (saved === 'ended') return { phase: 'ended' } as const;
+  if (saved?.leaving) return { phase: 'leave-failed', admission: saved } as const;
+  if (saved?.sessionToken) return { phase: 'paused', admission: saved, token: saved.sessionToken } as const;
+  return { phase: 'ready', admission: saved } as const;
+}
+
 export function admissionStore(code: string) {
   const key = 'gv.voiceGuest.v1.' + code;
   let current: SavedAdmission | null = null;

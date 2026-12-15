@@ -34,6 +34,17 @@ export interface Hotkeys {
 
 const KEY = 'gv_hotkeys';
 
+/** Не посылать голосовую команду при перемотке или переходе по сообщениям.
+ * Глобальный обработчик Windows получает нажатие отдельно от DOM. Отпускание рации не фильтруем. */
+export function feedOwnsKey(code: string | null, target?: Element | null): boolean {
+  if (!code || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(code)) return false;
+  if (target === undefined) {
+    if (typeof document === 'undefined' || !document.hasFocus?.()) return false;
+    target = document.activeElement;
+  }
+  return !!target?.matches?.('[role="slider"], .messages, .message[data-mid]');
+}
+
 export const HOTKEY_DEFAULTS: Hotkeys = {
   mute: '',
   deafen: '',

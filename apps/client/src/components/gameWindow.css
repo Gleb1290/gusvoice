@@ -1,0 +1,34 @@
+.game-window-button {
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;min-width:36px;min-height:36px;
+  background:none;border:0;border-radius:10px;color:var(--muted);cursor:pointer;padding:0 6px;font:inherit;
+}
+.game-window-button:hover,.game-window-button[aria-pressed=true] {color:var(--accent);background:#ffd28414}
+.act-window-row {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.act-window-row .game-window-button {margin-left:auto;font-size:13px}
+.game-floating {
+  position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;background:var(--bg-2);
+  --sa-t:0px;--sa-b:0px;--gv-titlebar-h:0px;
+}
+.game-floating.game-mini {
+  z-index:1001;inset:auto 12px 12px auto;width:min(640px,90vw);height:min(495px,85dvh);
+  border-radius:16px;box-shadow:0 0 0 1px #928373,0 12px 52px #000b;
+}
+@media (max-width:760px) and (orientation:portrait) {
+  .game-floating.game-mini {width:min(330px,90vw);height:min(570px,78dvh);bottom:calc(16px + env(safe-area-inset-bottom))}
+}
+.game-grip {height:30px;flex:none;display:grid;place-items:center;cursor:grab;touch-action:none;background:#172439}
+.game-grip:active {cursor:grabbing}
+.game-grip::before {content:"";width:48px;height:4px;background:#a5b2c5;border-radius:5px}
+.game-floating .game-window-content {transform:translateZ(0);flex:1;min-height:0;overflow:hidden}
+.game-floating .game-window-content .modal-overlay {padding:0;inset:0}
+.game-floating .game-window-content .modal-overlay > .nw-shell {width:100%;height:100%;border-radius:0}
+.game-floating .game-window-content .modal.eco-welcome.game-frame {
+  zoom:var(--game-scale);height:720px;max-height:100%;max-width:100%;border-radius:0;
+}
+.game-floating .game-window-content .sheet-scrim {inset:0;padding:0}
+.game-floating .game-window-content .sheet {width:100%;max-height:100%;border-radius:0}
+.game-floating .game-window-content .sheet.page {height:100%}
+.wh-tools {grid-column:1/-1;min-width:0;display:flex;align-items:center;gap:6px;justify-content:flex-end}
+.wh-tools input {width:min(120px,24%);min-width:0;accent-color:var(--accent)}
+.wh-tools output {font-size:12px;width:36px;font-variant-numeric:tabular-nums}
+.wh-tools .game-rules-trigger {min-height:36px;padding:0 6px}

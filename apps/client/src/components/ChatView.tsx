@@ -114,6 +114,7 @@ export function ChatView({ channel }: { channel: Channel }) {
 
   return (
     <MessagePane
+      key={user?.id}
       reactorOf={reactorOf}
       serverId={serverId}
       newSince={channelForceMuted(channel) ? null : newSince}
@@ -161,14 +162,19 @@ export function ChatView({ channel }: { channel: Channel }) {
         const msg = await api.sendMessage(channel.id, '', [], null, stickerId);
         appendMessage(channel.id, msg);
       }}
-      onSendVoice={async (take, _opts, onProgress) => {
-        // Огибающая и длительность считаются при записи и приклеиваются к вложению — сервер их
-        // только валидирует и хранит (#20).
-        const att = await api.uploadAttachment(channel.id, take.file, { onProgress });
-        const msg = await api.sendMessage(channel.id, '', [
-          { ...att, waveform: take.waveform, durationMs: take.durationMs },
-        ]);
-        appendMessage(channel.id, msg);
+      onSendVoice={async (take, _opts, onProgress, attempt) => {
+        let attachment = attempt?.attachment;
+        if (!attachment) {
+          const att = await api.uploadAttachment(channel.id, take.file, { signal: attempt?.signal, onProgress });
+          if (!att.url) throw new Error('Сервер не подтвердил загрузку записи');
+          attachment = { ...att, waveform: take.waveform, durationMs: take.durationMs };
+        }
+        await attempt?.beforePost(attachment);
+        attempt?.signal.throwIfAborted();
+        if (attempt && !attempt.currentAccount()) throw new Error('Аккаунт записи сменился');
+        const msg = await api.sendMessage(channel.id, '', [attachment], undefined, undefined, attempt?.key);
+        if (!msg?.id) throw new Error('Сервер не подтвердил отправку записи');
+        if (!attempt || attempt.currentAccount()) appendMessage(channel.id, msg);
       }}
       draft={initialDraft}
       onDraftChange={(text, replyToId) => useStore.getState().setChannelDraft(channel.id, text, replyToId)}

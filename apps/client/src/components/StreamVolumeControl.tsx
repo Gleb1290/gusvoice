@@ -19,7 +19,9 @@ export function useStreamVolumePop() {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      if (ref.current?.contains(doc.activeElement)) ref.current.querySelector('button')?.focus();
+      setOpen(false);
     };
     doc.addEventListener('pointerdown', down, true);
     doc.addEventListener('keydown', key);

@@ -4,6 +4,7 @@ import { adminApi } from '../adminApi';
 import { LOCAL_NAME_FED_HINT } from '../fedOverview';
 import { toast, toastError } from '../toast';
 import { InstanceUpdateCard } from './InstanceUpdateCard';
+import { Toggle } from './Toggle';
 
 /**
  * Настройки инстанса: название, иконка, кто может регистрироваться (#142), кто может начать личную переписку (05.10,
@@ -215,18 +216,32 @@ export function InstanceIconPicker({
 /** Вкладка «Инстанс» админ-панели: то же, что шаги мастера, но в любой момент. */
 export function InstanceSettingsPanel() {
   const [s, setS] = useState<AdminInstanceSettings | null>(null);
-  const [name, setName] = useState('');
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [loadState, setLoadState] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const mutationVersion = useRef(0);
+  const name = nameDraft ?? s?.name ?? '';
+
+  function reload() {
+    setLoadState('loading');
+    setAttempt((current) => current + 1);
+  }
 
   useEffect(() => {
+    let active = true;
+    const version = mutationVersion.current;
     adminApi()
       .adminInstance()
-      .then((r) => {
-        setS(r);
-        setName(r.name ?? '');
+      .then((settings) => {
+        if (!active) return;
+        // A successful write after this read began has newer data.
+        if (mutationVersion.current === version) setS(settings);
+        setLoadState('loaded');
       })
-      .catch((e) => toastError(e));
-  }, []);
+      .catch(() => { if (active) setLoadState('error'); });
+    return () => { active = false; };
+  }, [attempt]);
 
   /**
    * Федерация на этом инстансе поднята — тогда под названием подсказка, что у соседей оно ДРУГОЕ (#204). Не узнали
@@ -241,11 +256,15 @@ export function InstanceSettingsPanel() {
   }, []);
 
   if (!s) {
-    return (
-      <div className="muted" role="status">
-        Загрузка…
-      </div>
-    );
+    if (loadState === 'error') {
+      return (
+        <div className="error">
+          <p role="alert">Не удалось загрузить настройки инстанса.</p>
+          <button type="button" onClick={reload}>Повторить</button>
+        </div>
+      );
+    }
+    return <div className="muted" role="status">Загружаем настройки инстанса…</div>;
   }
 
   async function save(patch: {
@@ -253,11 +272,15 @@ export function InstanceSettingsPanel() {
     registration?: RegistrationPolicy;
     dmPolicy?: DmPolicy;
     fedDmPolicy?: 'shared' | 'anyone';
+    yearReviewEnabled?: boolean;
   }) {
     setBusy(true);
     try {
       await adminApi().adminSetInstance(patch);
+      mutationVersion.current++;
       setS((cur) => (cur ? { ...cur, ...patch } : cur));
+      if (patch.yearReviewEnabled !== undefined) window.dispatchEvent(new CustomEvent('gv-year-review-changed'));
+      if (patch.name !== undefined) setNameDraft((draft) => draft === nameDraft ? null : draft);
       toast('success', 'Сохранено');
     } catch (e) {
       toastError(e);
@@ -268,10 +291,17 @@ export function InstanceSettingsPanel() {
 
   return (
     <div className="smtp-form">
+      <div className="smtp-actions">
+        {loadState === 'loading' && <span className="muted" role="status">Обновляем настройки. Показаны последние загруженные данные.</span>}
+        {loadState === 'error' && <span className="error" role="alert">Не удалось обновить настройки. Показаны последние загруженные данные.</span>}
+        <button type="button" className="link" disabled={busy || loadState === 'loading'} onClick={reload}>
+          {loadState === 'error' ? 'Повторить' : 'Обновить настройки'}
+        </button>
+      </div>
       <InstanceUpdateCard />
       <label className="field">
         <span>Название инстанса</span>
-        <input value={name} maxLength={64} onChange={(e) => setName(e.target.value)} placeholder="Например, Гнездо" />
+        <input value={name} maxLength={64} onChange={(e) => setNameDraft(e.target.value)} placeholder="Например, Гнездо" />
       </label>
       {fedOn && <p className="muted inst-name-hint">{LOCAL_NAME_FED_HINT}</p>}
       <div className="smtp-actions">
@@ -284,7 +314,10 @@ export function InstanceSettingsPanel() {
           Сохранить название
         </button>
       </div>
-      <InstanceIconPicker iconUrl={s.iconUrl} name={name} onChange={(iconUrl) => setS({ ...s, iconUrl })} />
+      <InstanceIconPicker iconUrl={s.iconUrl} name={name} onChange={(iconUrl) => {
+        mutationVersion.current++;
+        setS((current) => current && { ...current, iconUrl });
+      }} />
       <hr className="smtp-sep" />
       <div className="field">
         <span>Кто может регистрироваться</span>
@@ -312,6 +345,26 @@ export function InstanceSettingsPanel() {
             <span>Кто может начать переписку с людьми других инстансов</span>
           </div>
           <FedDmPolicyPicker value={s.fedDmPolicy} onChange={(fedDmPolicy) => void save({ fedDmPolicy })} />
+        </>
+      )}
+      {typeof s.yearReviewEnabled === 'boolean' && (
+        <>
+          <hr className="smtp-sep" />
+          <div className="admin-bot-toggle">
+            <span className="admin-bot-toggle-text">
+              <strong id="year-review-title">Итоги года</strong>
+              <span id="year-review-hint" className="muted">
+                Участники всех серверов инстанса смогут открыть итоги над списком каналов. Для каждого сервера итоги считаются отдельно.
+              </span>
+            </span>
+            <Toggle
+              checked={s.yearReviewEnabled}
+              disabled={busy || loadState === 'loading'}
+              labelledBy="year-review-title"
+              describedBy="year-review-hint"
+              onChange={(yearReviewEnabled) => void save({ yearReviewEnabled })}
+            />
+          </div>
         </>
       )}
     </div>

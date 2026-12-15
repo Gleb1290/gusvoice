@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows::core::{implement, Interface, Ref, Result, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::core::{implement, Interface, Owned, Ref, Result, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, E_FAIL, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::{
     eConsole, eRender, ActivateAudioInterfaceAsync, AudioSessionStateActive,
     IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
@@ -31,7 +31,7 @@ use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, BLOB, CLSCTX_ALL, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::{
     CreateEventW, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
 };
 use windows::Win32::System::Variant::VT_BLOB;
 
@@ -42,13 +42,13 @@ const BITS: u16 = 32; // IEEE float
 /// COM completion handler for ActivateAudioInterfaceAsync — just signals an event when activation done.
 #[implement(IActivateAudioInterfaceCompletionHandler)]
 struct CompletionHandler {
-    event: HANDLE,
+    event: Owned<HANDLE>,
 }
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for CompletionHandler_Impl {
     fn ActivateCompleted(&self, _op: Ref<'_, IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
         unsafe {
-            let _ = windows::Win32::System::Threading::SetEvent(self.event);
+            let _ = windows::Win32::System::Threading::SetEvent(*self.event);
         }
         Ok(())
     }
@@ -93,7 +93,8 @@ unsafe fn activate_loopback_client(target_pid: u32, mode: PROCESS_LOOPBACK_MODE)
     }
 
     let event = CreateEventW(None, false, false, PCWSTR::null())?;
-    let handler: IActivateAudioInterfaceCompletionHandler = CompletionHandler { event }.into();
+    // On activation timeout the callback can still run. Keep its event alive with the callback.
+    let handler: IActivateAudioInterfaceCompletionHandler = CompletionHandler { event: Owned::new(event) }.into();
 
     let op_result = ActivateAudioInterfaceAsync(PCWSTR(path.as_ptr()), &IAudioClient::IID, Some(&prop), &handler);
     // CRITICAL: our PROPVARIANT's BLOB points at the STACK `params`. PROPVARIANT::drop runs
@@ -104,8 +105,9 @@ unsafe fn activate_loopback_client(target_pid: u32, mode: PROCESS_LOOPBACK_MODE)
     let op: IActivateAudioInterfaceAsyncOperation = op_result?;
 
     // Wait for activation to complete (handler signals `event`).
-    WaitForSingleObject(event, 2000);
-    let _ = CloseHandle(event);
+    if WaitForSingleObject(event, 2000) != WAIT_OBJECT_0 {
+        return Err(E_FAIL.into());
+    }
 
     let mut hr = windows::core::HRESULT(0);
     let mut unknown: Option<windows::core::IUnknown> = None;
@@ -123,8 +125,8 @@ unsafe fn run_capture(
     mut sink: impl FnMut(&[f32]),
     should_stop: impl Fn() -> bool,
 ) -> Result<()> {
-    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-
+    // Both callers initialise COM once per thread, including across capture retries.
+    let event = Owned::new(CreateEventW(None, false, false, PCWSTR::null())?);
     let client = activate_loopback_client(target_pid, mode)?;
 
     // Process loopback has no device mix format — we specify one: 48 kHz stereo float.
@@ -147,17 +149,19 @@ unsafe fn run_capture(
         None,
     )?;
 
-    let event = CreateEventW(None, false, false, PCWSTR::null())?;
-    client.SetEventHandle(event)?;
+    client.SetEventHandle(*event)?;
     let capture: IAudioCaptureClient = client.GetService()?;
     client.Start()?;
 
     let result = (|| -> Result<()> {
         while !should_stop() {
-            if WaitForSingleObject(event, 200) != WAIT_OBJECT_0 {
-                continue; // timed out — loop back to re-check should_stop
+            // A quiet stream has no packets. Still query WASAPI on timeout so device
+            // invalidation is detected even if Windows stopped signalling the event.
+            match WaitForSingleObject(*event, 200) {
+                WAIT_OBJECT_0 | WAIT_TIMEOUT => {}
+                _ => return Err(E_FAIL.into()),
             }
-            loop {
+            while !should_stop() {
                 let packet = capture.GetNextPacketSize()?;
                 if packet == 0 {
                     break;
@@ -180,7 +184,6 @@ unsafe fn run_capture(
     })();
 
     let _ = client.Stop();
-    let _ = CloseHandle(event);
     result
 }
 
@@ -305,6 +308,33 @@ static STREAM_STOP: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 const BATCH_MS: usize = 40;
 const BATCH_SAMPLES: usize = SAMPLE_RATE as usize / 1000 * BATCH_MS * CHANNELS as usize;
 
+// Only actual WASAPI failures trigger a retry. Never infer a fault from silent PCM.
+fn capture_with_recovery(
+    mut capture: impl FnMut() -> Result<()>,
+    can_retry: impl Fn() -> bool,
+    pause: impl Fn(Duration),
+) -> Result<()> {
+    let mut retries = 0;
+    loop {
+        let started = Instant::now();
+        let error = match capture() {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        if started.elapsed() >= Duration::from_secs(30) {
+            retries = 0;
+        }
+        if retries >= 3 || !can_retry() {
+            return Err(error);
+        }
+        pause(Duration::from_millis(250 << retries));
+        if !can_retry() {
+            return Err(error);
+        }
+        retries += 1;
+    }
+}
+
 /// Continuously capture stream audio per `target`, handing each block to `sink` as raw little-endian
 /// bytes (interleaved f32, 48 kHz stereo) — the webview wraps these into a MediaStreamTrack. Runs on its
 /// own thread until `stop_stream()`. Any in-flight capture is stopped first.
@@ -312,10 +342,9 @@ const BATCH_SAMPLES: usize = SAMPLE_RATE as usize / 1000 * BATCH_MS * CHANNELS a
 /// `ExcludeSelf` (full-screen share) = everything minus GusVoice's own voice process; `IncludeProcess`
 /// (window share) = ONLY that window's process tree, so the stream carries just the streamed app's audio.
 pub fn start_stream<F: Fn(&[u8]) + Send + 'static>(target: AudioTarget, sink: F) {
-    stop_stream();
     let stop = Arc::new(AtomicBool::new(false));
-    if let Ok(mut g) = STREAM_STOP.lock() {
-        *g = Some(stop.clone());
+    if let Some(previous) = STREAM_STOP.lock().unwrap_or_else(|e| e.into_inner()).replace(stop.clone()) {
+        previous.store(true, Ordering::Release);
     }
     std::thread::spawn(move || {
         unsafe {
@@ -328,32 +357,86 @@ pub fn start_stream<F: Fn(&[u8]) + Send + 'static>(target: AudioTarget, sink: F)
             }
             AudioTarget::IncludeProcess(pid) => (pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE),
         };
-        // Копим до `BATCH_SAMPLES` и только потом отдаём в окно — см. `BATCH_MS`.
-        let mut batch: Vec<f32> = Vec::with_capacity(BATCH_SAMPLES * 2);
-        let _ = unsafe {
-            run_capture(
-                pid,
-                mode,
-                |block| {
-                    batch.extend_from_slice(block);
-                    if batch.len() < BATCH_SAMPLES {
-                        return;
-                    }
-                    // Reinterpret the f32 slice as little-endian bytes for the webview to wrap into AudioData.
-                    let bytes = std::slice::from_raw_parts(batch.as_ptr() as *const u8, size_of::<f32>() * batch.len());
-                    sink(bytes);
-                    batch.clear();
-                },
-                || stop.load(Ordering::Relaxed),
-            )
+        // Retain the identity of the original process. A reused PID or a different window
+        // must never become the source of a retry. Lack of access disables retries only.
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid).ok().map(|h| Owned::new(h)) };
+        let stopped = || stop.load(Ordering::Acquire);
+        let can_retry = || {
+            !stopped() && process.as_ref().is_some_and(|handle| unsafe {
+                WaitForSingleObject(**handle, 0) == WAIT_TIMEOUT
+            })
         };
+        if stopped() { return; }
+        let result = capture_with_recovery(
+            || {
+                let mut batch: Vec<f32> = Vec::with_capacity(BATCH_SAMPLES * 2);
+                unsafe {
+                    run_capture(pid, mode, |block| {
+                        batch.extend_from_slice(block);
+                        if batch.len() < BATCH_SAMPLES {
+                            return;
+                        }
+                        if !stopped() {
+                            sink(std::slice::from_raw_parts(batch.as_ptr().cast::<u8>(), size_of_val(batch.as_slice())));
+                        }
+                        batch.clear();
+                    }, stopped)
+                }
+            },
+            can_retry,
+            std::thread::sleep,
+        );
+        if let Err(error) = result {
+            if !stopped() {
+                eprintln!("[stream-audio] WASAPI capture ended: {:?}", error.code());
+            }
+        }
     });
 }
 
 pub fn stop_stream() {
-    if let Ok(mut g) = STREAM_STOP.lock() {
-        if let Some(stop) = g.take() {
-            stop.store(true, Ordering::Relaxed);
+    if let Some(stop) = STREAM_STOP.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        stop.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn transient_error_recovers_and_clean_exit_stays_stopped() {
+        let mut calls = 0;
+        let result = capture_with_recovery(|| {
+            calls += 1;
+            if calls == 1 { Err(E_FAIL.into()) } else { Ok(()) }
+        }, || true, |_| {});
+        assert!(result.is_ok());
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn no_retry_after_stop_or_target_loss_during_backoff() {
+        let live = Cell::new(true);
+        let mut calls = 0;
+        let result = capture_with_recovery(|| {
+            calls += 1;
+            Err(E_FAIL.into())
+        }, || live.get(), |_| live.set(false));
+        assert!(result.is_err());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn permanent_failure_is_bounded_and_unknown_target_is_never_retried() {
+        for (verified, expected) in [(true, 4), (false, 1)] {
+            let mut attempts = 0;
+            assert!(capture_with_recovery(|| {
+                attempts += 1;
+                Err(E_FAIL.into())
+            }, || verified, |_| {}).is_err());
+            assert_eq!(attempts, expected);
         }
     }
 }

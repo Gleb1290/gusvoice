@@ -136,8 +136,7 @@ export function ServerSoundboardPanel({ serverId, canManageClips }: { serverId: 
   /**
    * Поменять цену звука.
    *
-   * ⚠️ Пустое поле — это `null`, «вернуть на общую», а НЕ ноль. Ноль означает «даром», и владелец
-   * должен уметь поставить его осознанно, а не стиранием поля.
+   * Пустое поле возвращает общую цену. Нулевая цена блокирует покупку (buyBlock).
    */
   async function savePrice(clip: SoundboardClip, text: string) {
     const wanted = text.trim() === '' ? null : Math.floor(Number(text));
@@ -195,6 +194,7 @@ export function ServerSoundboardPanel({ serverId, canManageClips }: { serverId: 
       <div className="muted" style={{ fontSize: 12 }}>
         Короткие звуки, которые любой участник может проиграть всем в голосовом канале. Выстрел
         стоит монет — этим он себя и сдерживает.
+        {canManageClips && ' Оставь цену пустой для общей ставки или поставь 0, чтобы отключить звук.'}
         {limits &&
           ` Не длиннее ${limits.maxSeconds} с и ${Math.round(limits.maxBytes / 1024)} КБ.`}
       </div>
@@ -251,7 +251,7 @@ export function ServerSoundboardPanel({ serverId, canManageClips }: { serverId: 
               type="number"
               className="sbp-price-input"
               placeholder={limits ? `${limits.defaultPriceCoins} мон` : 'мон'}
-              title="Цена выстрела в монетах. Пусто — общая цена каталога."
+              title="Цена в монетах. Пусто — общая цена, 0 — звук выключен."
               min={0}
               max={limits?.maxPriceCoins}
               value={price}
@@ -310,13 +310,13 @@ export function ServerSoundboardPanel({ serverId, canManageClips }: { serverId: 
                 className="sbp-price-input"
                 defaultValue={c.ownPriceCoins ?? ''}
                 placeholder={limits ? String(limits.defaultPriceCoins) : ''}
-                title="Цена выстрела в монетах. Пусто — общая цена каталога."
+                title="Цена в монетах. Пусто — общая цена, 0 — звук выключен."
                 min={0}
                 max={limits?.maxPriceCoins}
                 disabled={busy}
                 onBlur={(e) => void savePrice(c, e.target.value)}
               />}
-              <span className="sbp-price-coins">≈ {c.priceMinutes} мин</span>
+              <span className="sbp-price-coins">{c.priceCoins > 0 ? `≈ ${c.priceMinutes} мин` : 'Выключен'}</span>
               {/* Прослушать — локально и только себе: это проверка «тот ли файл залил», а не выстрел,
                   и уж точно не повод разбудить весь канал. */}
               <button type="button" className="sound-icon-btn" title="Послушать себе" onClick={() => playClip(c.url)}>

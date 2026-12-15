@@ -1,5 +1,5 @@
 import type { InstanceInfo } from '@gusvoice/shared';
-import { type MouseEvent, useEffect, useRef, useState } from 'react';
+import { type MouseEvent, useEffect, useState } from 'react';
 import { api, setToken } from '../api';
 import {
   activeInstance,
@@ -83,45 +83,34 @@ export function passwordStrength(pw: string): { score: number; label: string } {
   return { score, label: ['Слабый', 'Слабый', 'Средний', 'Хороший', 'Надёжный'][score] };
 }
 
-/** Six single-char boxes for the e-mail verification code, with auto-advance + backspace. */
-function CodeInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const refs = useRef<(HTMLInputElement | null)[]>([]);
-  const chars = Array.from({ length: 6 }, (_, i) => value[i] ?? '');
-
-  function setChar(i: number, c: string) {
-    const digit = c.replace(/\D/g, '').slice(-1);
-    const next = chars.slice();
-    next[i] = digit;
-    onChange(next.join('').slice(0, 6));
-    if (digit && i < 5) refs.current[i + 1]?.focus();
-  }
-
+function CodeInput({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   return (
-    <div className="code-boxes">
-      {chars.map((c, i) => (
-        <input
-          key={i}
-          ref={(el) => (refs.current[i] = el)}
-          className="code-box"
-          inputMode="numeric"
-          maxLength={1}
-          value={c}
-          autoFocus={i === 0}
-          onChange={(e) => setChar(i, e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Backspace' && !chars[i] && i > 0) refs.current[i - 1]?.focus();
-          }}
-          onPaste={(e) => {
-            // Paste the whole code into any box: pull the digits and spread them across the boxes.
-            e.preventDefault();
-            const digits = (e.clipboardData.getData('text') || '').replace(/\D/g, '').slice(0, 6);
-            if (!digits) return;
-            onChange(digits);
-            refs.current[Math.min(digits.length, 5)]?.focus();
-          }}
-        />
-      ))}
-    </div>
+    <input
+      className="code-box"
+      name="one-time-code"
+      aria-label={label}
+      autoComplete="one-time-code"
+      inputMode="numeric"
+      maxLength={6}
+      value={value}
+      autoFocus
+      onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, 6))}
+      onPaste={(e) => {
+        const digits = e.clipboardData.getData('text').replace(/\D/g, '');
+        if (digits.length < 6) return;
+        e.preventDefault();
+        onChange(digits.slice(0, 6));
+      }}
+    />
+  );
+}
+
+function PasswordToggle({ shown, onToggle }: { shown: boolean; onToggle: () => void }) {
+  const label = shown ? 'Скрыть пароль' : 'Показать пароль';
+  return (
+    <button type="button" className="auth-ic login-password-toggle" aria-label={label} title={label} onClick={onToggle}>
+      <Icon name="eye" size={17} />
+    </button>
   );
 }
 
@@ -284,7 +273,7 @@ export function Login({
   const pwMismatch = mode === 'reset' && confirmPassword.length > 0 && confirmPassword !== password;
 
   return (
-    <div className="auth-wrap">
+    <div className="auth-wrap login-wrap">
       <div className="auth-col">
         <div className="auth-brand">
           <div className="auth-badge">
@@ -348,7 +337,7 @@ export function Login({
             <div style={{ textAlign: 'center' }}>
               <div className="auth-title">Проверьте почту</div>
               <div className="auth-sub">Введите 6-значный код, отправленный на вашу почту.</div>
-              <CodeInput value={code} onChange={setCode} />
+              <CodeInput label="Шестизначный код подтверждения почты" value={code} onChange={setCode} />
               {info && <div className="muted" style={{ marginBottom: 12 }}>{info}</div>}
               {error && <div className="error" style={{ marginBottom: 12 }}>{error}</div>}
               <button type="submit" className="auth-cta" disabled={busy || code.length < 6}>
@@ -377,10 +366,10 @@ export function Login({
                   <span className="auth-ic">
                     <Icon name="lock" size={17} />
                   </span>
-                  <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="xxxx-xxxx" autoFocus />
+                  <input aria-label="Резервный код" value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="xxxx-xxxx" autoFocus />
                 </div>
               ) : (
-                <CodeInput value={totpCode} onChange={setTotpCode} />
+                <CodeInput label="Шестизначный код из приложения-аутентификатора" value={totpCode} onChange={setTotpCode} />
               )}
               {info && <div className="muted" style={{ marginBottom: 12 }}>{info}</div>}
               {error && <div className="error" style={{ marginBottom: 12 }}>{error}</div>}
@@ -443,20 +432,20 @@ export function Login({
             <div style={{ textAlign: 'center' }}>
               <div className="auth-title">Новый пароль</div>
               <div className="auth-sub">Введите код из письма и придумайте новый пароль.</div>
-              <CodeInput value={code} onChange={setCode} />
-              <div className="auth-field" style={{ marginTop: 4 }}>
+              <CodeInput label="Шестизначный код сброса пароля" value={code} onChange={setCode} />
+              <div className="auth-field login-password-field" style={{ marginTop: 4 }}>
                 <span className="auth-ic">
                   <Icon name="lock" size={17} />
                 </span>
                 <input
                   type={showPw ? 'text' : 'password'}
+                  aria-label="Новый пароль"
+                  autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="новый пароль"
                 />
-                <button type="button" className="auth-ic" style={{ background: 'none', padding: 0 }} title={showPw ? 'Скрыть' : 'Показать'} onClick={() => setShowPw((v) => !v)}>
-                  <Icon name="eye" size={17} />
-                </button>
+                <PasswordToggle shown={showPw} onToggle={() => setShowPw((v) => !v)} />
               </div>
               {password && (
                 <div className="pw-strength">
@@ -474,6 +463,8 @@ export function Login({
                 </span>
                 <input
                   type={showPw ? 'text' : 'password'}
+                  aria-label="Повторите пароль"
+                  autoComplete="new-password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="повторите пароль"
@@ -525,12 +516,12 @@ export function Login({
                       : 'Пара секунд — и вы в деле'}
               </div>
 
-              <div className="auth-label">{isLogin ? 'Имя пользователя или email' : 'Имя пользователя'}</div>
+              <label className="auth-label login-label" htmlFor="login-username">{isLogin ? 'Имя пользователя или email' : 'Имя пользователя'}</label>
               <div className="auth-field">
                 <span className="auth-ic">
                   <Icon name="user" size={17} />
                 </span>
-                <input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus placeholder={isLogin ? 'username или email' : 'username'} />
+                <input id="login-username" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} autoFocus placeholder={isLogin ? 'username или email' : 'username'} />
               </div>
 
               {isRegister && (
@@ -572,26 +563,20 @@ export function Login({
                 </>
               )}
 
-              <div className="auth-label">Пароль</div>
-              <div className="auth-field">
+              <label className="auth-label login-label" htmlFor="login-password">Пароль</label>
+              <div className="auth-field login-password-field">
                 <span className="auth-ic">
                   <Icon name="lock" size={17} />
                 </span>
                 <input
+                  id="login-password"
                   type={showPw ? 'text' : 'password'}
+                  autoComplete={isLogin ? 'current-password' : 'new-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
                 />
-                <button
-                  type="button"
-                  className="auth-ic"
-                  style={{ background: 'none', padding: 0 }}
-                  title={showPw ? 'Скрыть' : 'Показать'}
-                  onClick={() => setShowPw((v) => !v)}
-                >
-                  <Icon name="eye" size={17} />
-                </button>
+                <PasswordToggle shown={showPw} onToggle={() => setShowPw((v) => !v)} />
               </div>
 
               {/* Password reset is for EXISTING users, so (unlike self-service registration) it must be

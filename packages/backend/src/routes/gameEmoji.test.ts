@@ -49,6 +49,24 @@ function fixture(t: TestContext, overrides: Partial<Parameters<typeof gameEmojiR
   };
 }
 
+it('после перезапуска берёт клип из общего кэша, а отключение импорта закрывает и кэш', async t => {
+  const saved = new Map<string, Buffer>();
+  const sharedClips = {
+    read: async (key: string) => saved.get(key) ?? null,
+    write: async (key: string, data: Buffer) => { saved.set(key, data); },
+  };
+  const first = fixture(t, { sharedClips });
+  assert.equal((await first.get('slot/0')).statusCode, 200);
+  assert.equal(first.files.length, 1);
+  const reopened = fixture(t, { sharedClips, getStickerSet: async () => { throw Error('offline'); } });
+  const response = await reopened.get('slot/0');
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.rawPayload, tgs);
+  assert.equal((await reopened.get('basketball/0')).statusCode, 503);
+  const disabled = fixture(t, { sharedClips, telegramConfigured: () => false });
+  assert.equal((await disabled.get('slot/0')).statusCode, 503);
+});
+
 it('без входа отдаёт крайние кадры обеих игр настоящими байтами TGS', async (t) => {
   const f = fixture(t);
   for (const path of ['slot/0', 'slot/20', 'basketball/0', 'basketball/5']) {

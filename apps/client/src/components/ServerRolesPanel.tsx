@@ -248,6 +248,7 @@ export function ServerRolesPanel({
   const [permQuery, setPermQuery] = useState('');
   const [createdId, setCreatedId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [orderStatus, setOrderStatus] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const leaving = useRef(false);
@@ -482,15 +483,28 @@ export function ServerRolesPanel({
   }
 
   async function moveRole(ids: string[]) {
+    if (busy) return;
     setBusy(true);
     setError(null);
+    setOrderStatus('Сохраняем порядок…');
     try {
       await api.reorderRoles(serverId, ids);
-      const reordered = await api.listRoles(serverId);
-      const positions = new Map(reordered.map((role) => [role.id, role.position]));
-      setRoles((current) => current.map((role) => ({ ...role, position: positions.get(role.id) ?? role.position })));
-      await refreshTree();
+      // The confirmed order uses consecutive positions, highest first.
+      function applyPositions(positions: Map<string, number>) {
+        setRoles((current) => current.map((role) => ({ ...role, position: positions.get(role.id) ?? role.position })));
+      }
+      applyPositions(new Map(ids.map((id, index) => [id, ids.length - index])));
+      setOrderStatus('Порядок сохранён');
+      await Promise.all([
+        api.listRoles(serverId).then((reordered) => {
+          applyPositions(new Map(reordered.map((role) => [role.id, role.position])));
+        }),
+        useStore.getState().refreshBootstrap(serverId),
+      ]).catch(() => {
+        setOrderStatus('Порядок сохранён. Не удалось обновить данные сервера.');
+      });
     } catch (e) {
+      setOrderStatus('');
       setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -582,7 +596,8 @@ export function ServerRolesPanel({
               <input type="search" placeholder="Поиск по названию" value={roleQuery}
                 onChange={(event) => setRoleQuery(event.target.value)} />
             </label>
-            <small>Старшие роли вверху</small>
+            <small>Старшие роли вверху. Перестановка сохраняется сразу.</small>
+            <div className="muted" role="status">{orderStatus}</div>
           </div>
           <div className="role-editor-list" ref={catalogList}>
             {displayRoles.filter((role) => matches(roleWords, roleName(role))).map((role) => {
@@ -592,17 +607,34 @@ export function ServerRolesPanel({
               const details = [role.isGuests ? 'Системная роль' : role.managedBotId ? 'Роль бота' : '',
                 role.isEveryone ? 'Все участники' : `Участники: ${count}`].filter(Boolean).join(' · ');
               return (
-                <button key={role.id} type="button" className="role-editor-entry" aria-current={active ? 'true' : undefined}
-                  onClick={() => {
-                    if (active) {
-                      showDetail();
-                    } else {
-                      void guardLeave(() => { selectRole(role); showDetail(); });
-                    }
-                  }}>
-                  <span className="role-editor-dot" style={{ backgroundColor: role.color ? colorToHex(role.color) : undefined }} />
-                  <span><strong>{roleName(role)}</strong><small>{details}</small></span>
-                </button>
+                <div className="role-editor-catalog-row" key={role.id}>
+                  <button type="button" className="role-editor-entry" aria-current={active ? 'true' : undefined}
+                    onClick={() => {
+                      if (active) {
+                        showDetail();
+                      } else {
+                        void guardLeave(() => { selectRole(role); showDetail(); });
+                      }
+                    }}>
+                    <span className="role-editor-dot" style={{ backgroundColor: role.color ? colorToHex(role.color) : undefined }} />
+                    <span><strong>{roleName(role)}</strong><small>{details}</small></span>
+                  </button>
+                  {canManageRoles && !role.isEveryone && (
+                    <div className="role-editor-order" role="group" aria-label={`Порядок роли «${roleName(role)}»`}>
+                      {([-1, 1] as const).map((offset) => {
+                        const plan = reorderPlan(role, offset);
+                        const label = offset === -1 ? 'Выше' : 'Ниже';
+                        return (
+                          <button key={offset} className="btn" type="button" disabled={busy || !plan.ids}
+                            aria-label={plan.reason ? `${label}. ${plan.reason}` : label} title={plan.reason ?? label}
+                            onClick={() => { if (plan.ids) void moveRole(plan.ids); }}>
+                            {offset === -1 ? '↑' : '↓'}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               );
             })}
             {!loading && !displayRoles.some((r) => matches(roleWords, roleName(r))) &&
@@ -667,21 +699,6 @@ export function ServerRolesPanel({
                         labelledBy="role-mentionable" describedBy="role-mentionable-help"
                         onChange={(mentionable) => setDraft({ ...draft, mentionable })} />
                     </div>
-                    {canManageRoles && !selected.isEveryone && (
-                      <div className="role-editor-order">
-                        <span>Порядок роли</span>
-                        {([-1, 1] as const).map((offset) => {
-                          const plan = reorderPlan(selected, offset);
-                          const label = offset === -1 ? 'Выше' : 'Ниже';
-                          return <div key={offset}>
-                            <button className="btn" type="button" disabled={busy || !plan.ids}
-                              aria-describedby={plan.reason ? `role-order-${offset}` : undefined}
-                              onClick={() => { if (plan.ids) void moveRole(plan.ids); }}>{label}</button>
-                            {plan.reason && <small id={`role-order-${offset}`}>{plan.reason}</small>}
-                          </div>;
-                        })}
-                      </div>
-                    )}
                     {canManageRoles && (
                       <div className="role-editor-remove">
                         <button type="button" className="btn danger" onClick={() => deleteRole(selected)}

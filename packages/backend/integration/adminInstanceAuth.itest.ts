@@ -85,7 +85,11 @@ async function fixture(raw = adminSource) {
     { id: 'ordinary', username: 'owner', displayName: 'Участник', passwordHash: 'fixture', verified: true },
   ]);
   await setup.setInstanceMeta({ name: initialName, iconUrl: null });
-  const app = Fastify(); await app.register(admin.adminRoutes); await app.ready();
+  const app = Fastify();
+  // В приложении ошибки схемы переводит в HTTP 400 общий обработчик из index.ts.
+  app.setErrorHandler((error, _req, reply) => error instanceof z.ZodError
+    ? reply.code(400).send({ error: 'validation', details: error.issues }) : reply.send(error));
+  await app.register(admin.adminRoutes); await app.ready();
   return {
     app, auth, setup, unexpected, invalidations,
     failNextPublish: () => { failPublish = true; },
@@ -213,6 +217,57 @@ test('после ошибки рассылки повтор того же зна
       serverId: 'server-a', event: { t: 'server.invalidate', serverId: 'server-a' }, stored: true,
     }]);
   });
+});
+
+test('выбор держателя для итогов года сохраняется при смене комплектации и правке других настроек', async () => {
+  const f = await fixture();
+  try {
+    const request = { url: '/admin/instance', headers: f.headers('owner') };
+    async function readEnabled() {
+      const result = await f.app.inject({ ...request, method: 'GET' });
+      assert.equal(result.statusCode, 200);
+      return result.json().yearReviewEnabled;
+    }
+    assert.equal(await readEnabled(), false);
+    f.setup.configureYearReviewDefault(true);
+    assert.equal(await readEnabled(), true);
+    for (const yearReviewEnabled of [false, true]) {
+      const saved = await f.app.inject({ ...request, method: 'PUT', payload: { yearReviewEnabled } });
+      assert.equal(saved.statusCode, 200);
+      f.setup.configureYearReviewDefault(!yearReviewEnabled);
+      const renamed = await f.app.inject({ ...request, method: 'PUT', payload: { name: 'Гавань' } });
+      assert.equal(renamed.statusCode, 200);
+      assert.equal(await readEnabled(), yearReviewEnabled);
+      assert.equal(await f.setup.yearReviewEnabled(), yearReviewEnabled);
+    }
+  } finally { await f.app.close(); }
+});
+
+test('создатель и администратор отдельного сервера не могут включить итоги года для инстанса', async () => {
+  await withEconomyServers(async (f) => {
+    for (const user of ['ordinary', 'server-admin'] as const) {
+      const response = await f.app.inject({
+        method: 'PUT', url: '/admin/instance', headers: f.headers(user), payload: { yearReviewEnabled: true },
+      });
+      assert.equal(response.statusCode, 403);
+    }
+    assert.equal(await f.setup.yearReviewEnabled(), false);
+  });
+});
+
+test('некорректный флаг итогов года отклоняет весь запрос до изменения настроек', async () => {
+  const f = await fixture();
+  try {
+    const before = await t.db.select().from(schema.instanceSettings);
+    for (const yearReviewEnabled of ['false', 1, null]) {
+      const response = await f.app.inject({
+        method: 'PUT', url: '/admin/instance', headers: f.headers('owner'), payload: { yearReviewEnabled, name: 'Гавань' },
+      });
+      assert.equal(response.statusCode, 400);
+      assert.deepEqual(response.json().details[0].path, ['yearReviewEnabled']);
+    }
+    assert.deepEqual(await t.db.select().from(schema.instanceSettings), before);
+  } finally { await f.app.close(); }
 });
 
 async function denied(method: 'GET' | 'PUT', raw = adminSource) {

@@ -14,12 +14,12 @@
  * `streamSettings`).
  */
 import { CALL_PING_MS } from '@gusvoice/shared';
-import { Room, RoomEvent, Track, createLocalAudioTrack, type LocalAudioTrack, type LocalVideoTrack, type RemoteTrack } from 'livekit-client';
-import { useEffect, useRef, useState } from 'react';
+import { Room, RoomEvent, Track, TrackEvent, createLocalAudioTrack, type LocalAudioTrack, type LocalVideoTrack, type RemoteTrack } from 'livekit-client';
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { pushBackHandler } from '../androidBack';
 import { getAudioSettings } from '../audioSettings';
 import { cameraCaptureOptions, cameraPublishOptions } from '../cameraSettings';
-import { CALL_DEVICE, useCall } from '../callStore';
+import { CALL_DEVICE, useCall, type CallMicrophone } from '../callStore';
 import { callStatusText, callViewFor, previewCorner, serverCallVideo, type CallView, type PreviewCorner } from '../callView';
 import { isMobile } from '../hotkeys';
 import {
@@ -151,7 +151,7 @@ const ROUTE_LABEL: Record<CallRoute, string> = { speaker: 'Динамик', earp
 /** Лист выбора вывода (Telegram `toggleSpeakerphoneOrShowRouteSheet`: «Динамик / Телефон / Bluetooth»). */
 function CallRouteSheet({ audio, onClose }: { audio: CallAudioState; onClose: () => void }) {
   return (
-    <BottomSheet title="Вывод звука" onClose={onClose}>
+    <BottomSheet inline title="Вывод звука" onClose={onClose}>
       {audio.devices.map((d) => (
         <SheetRow
           key={d.kind}
@@ -182,14 +182,31 @@ function callPlaybackContext(): AudioContext | undefined {
   }
 }
 
-function useCallMedia(): void {
+const CALL_MIC: Record<CallMicrophone['status'], CallMicrophone> = {
+  connecting: { status: 'connecting', label: 'Микрофон подключается' },
+  off: { status: 'off', label: 'Микрофон выключен', action: 'Включить микрофон' },
+  live: { status: 'live', label: 'Микрофон передаёт звук', action: 'Выключить микрофон' },
+  denied: { status: 'denied', label: 'Нет разрешения на микрофон', action: 'Повторить подключение микрофона' },
+  unavailable: { status: 'unavailable', label: 'Микрофон недоступен', action: 'Повторить подключение микрофона' },
+  disconnected: { status: 'disconnected', label: 'Нет соединения для микрофона' },
+};
+
+function micFailureState(error: unknown): 'denied' | 'unavailable' {
+  const name = (error as Error | undefined)?.name;
+  return name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError'
+    ? 'denied' : 'unavailable';
+}
+
+function useCallMedia(onMicrophone?: ReturnType<typeof useCall.getState>['setMicrophone']): void {
   const join = useCall((s) => s.join);
   const muted = useCall((s) => s.muted);
+  const micRevision = useCall((s) => s.microphoneRevision);
   const camera = useCall((s) => s.camera);
   const screen = useCall((s) => s.screen);
   const facing = useCall((s) => s.facing);
-  const [room, setRoom] = useState<Room | null>(null);
+  const [media, setMedia] = useState<{ room: Room; syncMic: () => Promise<void> } | null>(null);
   const [ready, setReady] = useState(false);
+  const room = media?.room;
 
   useEffect(() => {
     if (!join) return;
@@ -227,32 +244,114 @@ function useCallMedia(): void {
     const els = new Set<HTMLMediaElement>();
     // Звонок кончился, пока комната подключалась (отклонили, отменили): обрыв подключения — наш, не ошибка.
     let gone = false;
+    // Стор меняет join синхронно. React может убрать старый эффект позже завершившегося Promise.
+    const current = () => !gone && useCall.getState().join === join;
     // Android: микрофон открываем СРАЗУ, подключаемся — только после него (и после контекста звука выше), так что ни один
     // выходной поток звонка не рождается раньше режима связи. Звонок, начатый с выключенным микрофоном, держит дорожку
     // открытой и публикует её заглушённой. ПК и веб — как раньше (подключение сразу, микрофон после него).
     let mic: LocalAudioTrack | null = null;
+    const releaseFailedCapture = () => {
+      mic?.stop();
+      mic = null;
+    };
+    let micFailure: 'denied' | 'unavailable' | undefined;
     const micOpen: Promise<void> = mobile
       ? createLocalAudioTrack(capture).then(
           (t) => {
-            if (gone) t.stop();
+            if (!current()) t.stop();
             else mic = t;
           },
           (e: unknown) => {
-            if (gone) return;
+            if (!current()) return;
+            micFailure = micFailureState(e);
             console.error('[call] microphone open failed:', e);
             toastError(e, 'Звонок: не удалось подключить звук');
           },
         )
       : Promise.resolve();
+    const lp = r.localParticipant;
+    let mediaReady = false;
+    let micBusy = false;
+    let appliedMuted: boolean;
+    let appliedRevision: number;
+    let observedTrack: LocalAudioTrack | undefined;
+    const micPublication = () => lp.getTrackPublication(Track.Source.Microphone);
+    const updateMic = () => {
+      if (!current() || !onMicrophone) return;
+      const pub = micPublication();
+      const track = pub?.audioTrack;
+      if (track !== observedTrack) {
+        observedTrack?.off(TrackEvent.Ended, updateMic).off(TrackEvent.Restarted, updateMic);
+        observedTrack = track;
+        observedTrack?.on(TrackEvent.Ended, updateMic).on(TrackEvent.Restarted, updateMic);
+      }
+      const sending = track?.mediaStreamTrack.readyState === 'live' && track.mediaStreamTrack.enabled && !pub?.isMuted;
+      const status = !mediaReady || micBusy || r.state === 'reconnecting' ? 'connecting'
+        : r.state === 'disconnected' ? 'disconnected'
+        : sending ? 'live'
+        : useCall.getState().muted ? 'off'
+        : micFailure ?? 'unavailable';
+      onMicrophone(join, CALL_MIC[status]);
+    };
+    const reportMicFailure = (e: unknown) => {
+      if (!current()) return;
+      micFailure = micFailureState(e);
+      console.error('[call] microphone failed:', e);
+      toastError(e, CALL_MIC[micFailure].label);
+    };
+    const syncMic = async () => {
+      if (!current() || !mediaReady || micBusy || r.state === 'disconnected') return;
+      micBusy = true;
+      try {
+        while (current()) {
+          const { muted, microphoneRevision } = useCall.getState();
+          if (appliedMuted === muted && appliedRevision === microphoneRevision) break;
+          appliedMuted = muted;
+          appliedRevision = microphoneRevision;
+          updateMic();
+          try {
+            // Закончившаяся дорожка может ещё занимать источник, и тогда SDK не переоткроет микрофон.
+            const previous = micPublication()?.audioTrack;
+            if (!muted && previous?.mediaStreamTrack.readyState === 'ended') await lp.unpublishTrack(previous);
+            if (!current()) break;
+            const latest = useCall.getState();
+            if (latest.muted !== muted || latest.microphoneRevision !== microphoneRevision) continue;
+            const publication = await lp.setMicrophoneEnabled(!muted);
+            if (!current()) {
+              // Захват мог закончиться уже после disconnect. Убираем дорожку именно прежней комнаты.
+              const late = publication?.audioTrack;
+              if (late) {
+                late.stop();
+                await lp.unpublishTrack(late).catch(() => {});
+              }
+              break;
+            }
+            micFailure = undefined;
+          } catch (e) {
+            // Если захват или переключение завершились ошибкой, не оставляем открытый вход.
+            micPublication()?.audioTrack?.stop();
+            reportMicFailure(e);
+          }
+        }
+      } finally {
+        micBusy = false;
+        updateMic();
+      }
+    };
+    onMicrophone?.(join, CALL_MIC.connecting);
+    if (onMicrophone) r.on(RoomEvent.ConnectionStateChanged, updateMic);
     const attachAudio = (track: RemoteTrack) => {
       const el = track.attach();
       el.dataset.gvCall = '1';
       document.body.appendChild(el);
       els.add(el);
     };
-    const here = () => useCall.getState().setConnected(r.remoteParticipants.size > 0);
+    const here = () => {
+      if (current()) useCall.getState().setConnected(r.remoteParticipants.size > 0);
+    };
     // Видео собеседника: показ экрана важнее камеры (tdesktop показывает то, что пришло, — у нас одно окно).
     const pickRemote = () => {
+      if (!current()) return;
       let cam: RemoteTrack | null = null;
       let scr: RemoteTrack | null = null;
       for (const p of r.remoteParticipants.values()) {
@@ -265,12 +364,14 @@ function useCallMedia(): void {
       useCall.getState().setVideoTracks({ remoteVideo: scr ?? cam, remoteScreen: !!scr });
     };
     // SDK шлёт «отписались» ДО того, как убрал публикацию из своих списков, — пересчитываем после него.
-    const pickRemoteSoon = () => setTimeout(pickRemote, 0);
+    const pickRemoteSoon = () => { if (current()) setTimeout(pickRemote, 0); };
     const pickLocal = () => {
+      if (!current()) return;
       const t = r.localParticipant.getTrackPublication(Track.Source.Camera)?.videoTrack as LocalVideoTrack | undefined;
       useCall.getState().setVideoTracks({ localVideo: t && !t.isMuted ? t : null });
     };
     r.on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
+      if (!current()) return;
       if (track.kind !== 'audio') return pickRemote();
       attachAudio(track);
     });
@@ -282,54 +383,77 @@ function useCallMedia(): void {
       }
     });
     r.on(RoomEvent.TrackUnpublished, pickRemoteSoon);
-    r.on(RoomEvent.TrackMuted, () => (pickRemote(), pickLocal()));
-    r.on(RoomEvent.TrackUnmuted, () => (pickRemote(), pickLocal()));
-    r.on(RoomEvent.LocalTrackPublished, pickLocal);
+    r.on(RoomEvent.TrackMuted, () => (pickRemote(), pickLocal(), updateMic()));
+    r.on(RoomEvent.TrackUnmuted, () => (pickRemote(), pickLocal(), updateMic()));
+    r.on(RoomEvent.LocalTrackPublished, () => (pickLocal(), updateMic()));
     r.on(RoomEvent.LocalTrackUnpublished, (pub) => {
+      if (!current()) return;
       pickLocal();
+      updateMic();
       // Показ остановили кнопкой браузера «Закрыть доступ» — кнопка «Экран» гаснет.
       if (pub.source === Track.Source.ScreenShare) useCall.getState().setScreen(false);
     });
     r.on(RoomEvent.ParticipantConnected, here);
     r.on(RoomEvent.ParticipantDisconnected, () => (here(), pickRemoteSoon()));
     void (async () => {
+      let connectedToRoom = false;
       try {
         // Android: микрофон (режим связи) → контекст звука собеседника → подключение. Микрофон не открылся — всё равно
         // подключаемся: слышать собеседника важнее.
         if (mobile) {
           await micOpen;
           if (gone) return;
+          if (useCall.getState().join !== join) return;
           mix.audioContext = callPlaybackContext();
         }
         await r.connect(join.url, join.token);
+        if (!current()) return;
+        connectedToRoom = true;
         here();
         pickRemote();
         if (!mobile) {
+          mediaReady = true;
           setReady(true);
-          await r.localParticipant.setMicrophoneEnabled(!useCall.getState().muted);
+          void syncMic();
           return;
         }
-        // Android: публикуем уже открытую дорожку (микрофон выключен — заглушённой). «Готово» — после публикации: иначе
-        // слежение за `muted` ниже успело бы открыть вторую дорожку. Не открылась — то же слежение попробует ещё раз.
+        // Начальная дорожка Android уже открыта. Слежение за переключателем вступает в силу после её публикации.
+        // Даже при отказе запоминаем намерение, чтобы эффект ready не повторял запрос без действия человека.
+        const intent = useCall.getState();
+        appliedMuted = intent.muted;
+        appliedRevision = intent.microphoneRevision;
         try {
           const t = mic as LocalAudioTrack | null;
-          if (t && !gone) {
-            if (useCall.getState().muted) await t.mute();
-            await r.localParticipant.publishTrack(t);
+          if (t && current()) {
+            if (intent.muted) await t.mute();
+            if (current()) await r.localParticipant.publishTrack(t);
           }
         } finally {
-          if (!gone) setReady(true);
+          if (current()) setReady(true);
         }
       } catch (e) {
-        if (gone) return;
-        console.error('[call] connect failed:', e);
-        toastError(e, 'Звонок: не удалось подключить звук');
+        if (!current()) return;
+        releaseFailedCapture();
+        if (connectedToRoom) {
+          reportMicFailure(e);
+        } else {
+          onMicrophone?.(join, CALL_MIC.disconnected);
+          console.error('[call] connect failed:', e);
+          toastError(e, 'Звонок: не удалось подключить звук');
+        }
+      } finally {
+        if (mobile && connectedToRoom && current()) {
+          mediaReady = true;
+          updateMic();
+        }
       }
     })();
-    setRoom(r);
+    setMedia({ room: r, syncMic });
     return () => {
       gone = true;
-      setRoom(null);
+      observedTrack?.off(TrackEvent.Ended, updateMic).off(TrackEvent.Restarted, updateMic);
+      onMicrophone?.(join, CALL_MIC.connecting);
+      setMedia(null);
       setReady(false);
       void r.disconnect();
       // Свой контекст звука собеседника SDK не закрывает (`webAudioMix` с контекстом снаружи).
@@ -340,11 +464,11 @@ function useCallMedia(): void {
       useCall.getState().setConnected(false);
       useCall.getState().setVideoTracks({ localVideo: null, remoteVideo: null, remoteScreen: false });
     };
-  }, [join]);
+  }, [join, onMicrophone]);
 
   useEffect(() => {
-    if (room && ready) void room.localParticipant.setMicrophoneEnabled(!muted).catch(() => {});
-  }, [room, ready, muted]);
+    if (ready && media) void media.syncMic();
+  }, [media, ready, muted, micRevision]);
 
   // Камера (`calls2`): включить / выключить; смена фронт ↔ тыл на живой камере — перезапуск дорожки без новой публикации
   // (как `VoiceChannelView.MobileCallBar.flipCamera`).
@@ -422,14 +546,24 @@ function useCallPing(view: CallView, callId: string | undefined): void {
 
 type RoundIcon = 'phone' | 'mic' | 'mic-off' | 'camera' | 'camera-off' | 'screen-share' | 'camera-flip' | 'volume' | 'headphones' | 'bluetooth';
 
-function RoundBtn(p: { kind: 'accept' | 'decline' | 'plain'; icon: RoundIcon; label: string; on?: boolean; onClick: () => void }) {
+function RoundBtn(p: {
+  kind: 'accept' | 'decline' | 'plain';
+  icon: RoundIcon;
+  label: string;
+  title?: string;
+  on?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
   return (
     <div className="call-act">
       <button
         type="button"
         className={`call-round ${p.kind}${p.on ? ' on' : ''}`}
-        aria-label={p.label}
-        aria-pressed={p.kind === 'plain' ? !!p.on : undefined}
+        aria-label={p.title ?? p.label}
+        title={p.title}
+        aria-pressed={p.on}
+        disabled={p.disabled}
         onClick={p.onClick}
       >
         <Icon name={p.icon} size={26} />
@@ -438,6 +572,7 @@ function RoundBtn(p: { kind: 'accept' | 'decline' | 'plain'; icon: RoundIcon; la
     </div>
   );
 }
+
 
 /** Видеодорожка LiveKit в `<video>`: прикрепить при появлении, открепить при смене и уходе. */
 function TrackVideo({ track, className }: { track: RemoteTrack | LocalVideoTrack; className: string }) {
@@ -496,12 +631,24 @@ function CallPreview({ track, mirror }: { track: LocalVideoTrack; mirror: boolea
   );
 }
 
+export interface CallOverlayProps {
+  phone: boolean;
+  focus: boolean;
+  incomingBanner?: ReactNode;
+  routePicker?: ReactNode;
+  children: ReactNode;
+}
+
+/** Автономный экран без глобального слоя диалогов приложения. */
+function InlineCallOverlay({ phone, children, routePicker }: CallOverlayProps) {
+  return <div className={`call-scrim${phone ? ' phone' : ''}`}>{children}{routePicker}</div>;
+}
+
 /** Экран звонка: входящий, вызов, разговор, «звонок завершён». На ПК — карточка по центру, на телефоне — весь экран. */
-export function CallLayer() {
+export function CallLayer({ overlay: Overlay = InlineCallOverlay }: { overlay?: ComponentType<CallOverlayProps> } = {}) {
   const view = useCallView();
   const call = useCall((s) => s.call);
   const peer = useCall((s) => s.peer);
-  const muted = useCall((s) => s.muted);
   const connected = useCall((s) => s.connected);
   const expanded = useCall((s) => s.expanded);
   const ended = useCall((s) => s.ended);
@@ -515,10 +662,11 @@ export function CallLayer() {
   const inVoice = useStore((s) => !!s.voice);
   const phone = usePhoneLayout();
   const elapsed = useElapsed(view === 'active' ? call?.answeredAt : undefined);
-  useCallMedia();
+  useCallMedia(useCall((s) => s.setMicrophone));
   useCallPing(view, call?.id);
   const audio = useCallAudio(!ended && (view === 'outgoing' || view === 'active'));
   const [routeSheet, setRouteSheet] = useState(false);
+  const visible = !!peer && (view !== 'none' || !!ended) && view !== 'elsewhere' && (view === 'incoming' || expanded || !!ended);
 
   // Звонит у собеседника — рингтон; звоню я — гудки вызова. Молчим, как только что-то изменилось.
   useEffect(() => {
@@ -536,9 +684,7 @@ export function CallLayer() {
     });
   }, [minimizable]);
 
-  if (!peer || (view === 'none' && !ended) || view === 'elsewhere') return null;
-  // Входящий показываем всегда; свой вызов и разговор — пока карточка развёрнута.
-  if (view !== 'incoming' && !expanded && !ended) return null;
+  if (!peer || !visible) return null;
   const status = callStatusText(view, { connected, elapsedMs: elapsed, ended });
   const s = useCall.getState();
   const live = !ended && (view === 'outgoing' || view === 'active');
@@ -552,8 +698,23 @@ export function CallLayer() {
   const press = audio ? speakerPress(audio) : null;
   const acts = 2 + (press ? 1 : 0) + (videoOn ? 1 : 0) + (videoOn && screenShareSupported(phone) ? 1 : 0) + (videoOn && camera && facingSupported(phone) ? 1 : 0);
 
+  const incomingBanner = view === 'incoming' && !ended ? (
+    <>
+      <span role="status">{peer.name} звонит</span>
+      <button type="button" className="btn"
+        onMouseDown={(e) => e.preventDefault()} onClick={() => void s.decline()}>Отклонить</button>
+      <button type="button" className="btn"
+        onMouseDown={(e) => e.preventDefault()} onClick={() => void s.answer()}>
+        {inVoice ? 'Выйти из канала и ответить' : 'Ответить'}
+      </button>
+    </>
+  ) : undefined;
+  const routePicker = routeSheet && audio && press && 'sheet' in press
+    ? <CallRouteSheet audio={audio} onClose={() => setRouteSheet(false)} />
+    : undefined;
+
   return (
-    <div className={`call-scrim${phone ? ' phone' : ''}`}>
+    <Overlay phone={phone} focus={!ended} incomingBanner={incomingBanner} routePicker={routePicker}>
       <div
         className={`call-screen${big ? ' video' : ''}${remote ? ' remote' : ''}`}
         role="dialog"
@@ -608,16 +769,30 @@ export function CallLayer() {
                     onClick={() => ('sheet' in press ? setRouteSheet(true) : selectCallRoute(press.to))}
                   />
                 )}
-                <RoundBtn kind="plain" icon={muted ? 'mic-off' : 'mic'} label={muted ? 'Включить микрофон' : 'Микрофон'} on={muted} onClick={() => s.setMuted(!muted)} />
+                <CallMicButton />
                 <RoundBtn kind="decline" icon="phone" label={view === 'outgoing' ? 'Отменить' : 'Завершить'} onClick={() => void s.hangup()} />
               </>
             )}
           </div>
         )}
       </div>
-      {routeSheet && audio && press && 'sheet' in press && <CallRouteSheet audio={audio} onClose={() => setRouteSheet(false)} />}
-    </div>
+    </Overlay>
   );
+}
+
+function CallMicButton() {
+  const mic = useCall((s) => s.microphone) ?? CALL_MIC.connecting;
+  const toggle = useCall((s) => s.toggleMicrophone);
+  const title = mic.action ? `${mic.label}. ${mic.action}` : mic.label;
+  if (mic.status === 'live' || mic.status === 'off') {
+    const muted = mic.status === 'off';
+    return <RoundBtn kind="plain" icon={muted ? 'mic-off' : 'mic'}
+      label={muted ? 'Включить микрофон' : 'Микрофон'}
+      title={title} on={muted} onClick={toggle} />;
+  }
+  return <RoundBtn kind="plain" icon="mic-off"
+    label={mic.action ? `${mic.label} · Повторить` : mic.label}
+    title={title} disabled={!mic.action} onClick={toggle} />;
 }
 
 /** Полоса видна над всем экраном телефона — класс корня `gv-callbar`: по нему CSS сдвигает вниз приложение, кнопки шапки и окна. */
@@ -634,9 +809,9 @@ export function CallBar({ top = false }: { top?: boolean }) {
   const view = useCallView();
   const call = useCall((s) => s.call);
   const peer = useCall((s) => s.peer);
-  const muted = useCall((s) => s.muted);
   const connected = useCall((s) => s.connected);
   const expanded = useCall((s) => s.expanded);
+  const mic = useCall((s) => s.microphone);
   const elapsed = useElapsed(view === 'active' ? call?.answeredAt : undefined);
   const shown = !!peer && !expanded && (view === 'outgoing' || view === 'active');
   useEffect(() => {
@@ -647,20 +822,17 @@ export function CallBar({ top = false }: { top?: boolean }) {
   }, [top, shown]);
   if (!peer || !shown) return null;
   const s = useCall.getState();
+  const micLabel = mic?.label ?? 'Микрофон подключается';
+  const micTitle = mic?.action ? `${micLabel}. ${mic.action}` : micLabel;
   return (
     <div className={`call-bar${top ? ' call-bar-top' : ''}`} role="region" aria-label="Идёт звонок">
-      <button
-        type="button"
-        className={`call-bar-btn${muted ? ' on' : ''}`}
-        title={muted ? 'Включить микрофон' : 'Выключить микрофон'}
-        aria-pressed={muted}
-        onClick={() => s.setMuted(!muted)}
-      >
-        <Icon name={muted ? 'mic-off' : 'mic'} size={18} />
+      <button type="button" className={`call-bar-btn${mic?.action && mic.status !== 'live' ? ' on' : ''}`}
+        title={micTitle} aria-label={micTitle} disabled={!mic?.action} onClick={s.toggleMicrophone}>
+        <Icon name={mic?.status === 'live' ? 'mic' : 'mic-off'} size={18} />
       </button>
       <button type="button" className="call-bar-who" title="Развернуть звонок" onClick={() => s.setExpanded(true)}>
         <b>{peer.name}</b>
-        <span>{callStatusText(view, { connected, elapsedMs: elapsed })}</span>
+        <span>{mic?.status === 'live' || mic?.status === 'off' ? callStatusText(view, { connected, elapsedMs: elapsed }) : micLabel}</span>
       </button>
       <button type="button" className="call-bar-btn hang" title="Завершить звонок" aria-label="Завершить звонок" onClick={() => void s.hangup()}>
         <Icon name="phone" size={18} />

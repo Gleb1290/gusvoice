@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { pathFor, spins } from './nightWatch/motion';
 
 type Sounds = typeof import('./sounds');
 type Edit = { from: string; to: string };
@@ -158,3 +159,47 @@ test('R329 закрытие сцены отключает общий выход,
   cancel();
   assert.ok(newMaster.connections.has(f.context.destination), 'R329 cancel: запоздалая отмена не затронула новое вращение');
 }, [{ from: '      master.disconnect();', to: '      /* мутант: выход старого вращения остался подключён */' } ]));
+
+test('при любом секторе удары не перекрываются, сохраняют ритм штырьков и последний щелчок', () => {
+  const { sounds } = runtime();
+  for (let from = 0; from < 25; ++from) {
+    for (let to = 0; to < 25; ++to) {
+      const hits = spins[pathFor(from, to)].hits.map(t => t * 1000);
+      const clicks = sounds.wheelClickTimes(hits);
+      assert.equal(clicks.at(-1), hits.at(-1));
+      assert.ok(clicks.length >= 20 && clicks.length < hits.length);
+      clicks.forEach((at, i) => {
+        assert.ok(hits.includes(at));
+        if (i) assert.ok(at - clicks[i - 1] >= 75);
+      });
+    }
+  }
+  assert.deepEqual([...sounds.wheelClickTimes([-140, -60, 0, 74, 75, 150])], [0, 75, 150]);
+});
+
+test('на разгоне щелчки приглушены и плавно усиливаются к остановке', () => {
+  const { wheelClickLevel } = runtime().sounds;
+  assert.ok(wheelClickLevel(0) > 0 && wheelClickLevel(0) <= .2);
+  assert.ok(wheelClickLevel(6000) >= .8);
+  for (let t = 0; t < 6000; t += 50) {
+    const delta = wheelClickLevel(t + 50) - wheelClickLevel(t);
+    assert.ok(delta >= 0 && delta < .03);
+  }
+});
+
+test('ползунок меняет уже запущенную трещотку и не поднимает общий предел звука', () => {
+  const { sounds, gains, configure } = runtime();
+  configure(true, true, .2);
+  const cancel = sounds.scheduleWheelTicks([0, 100, 250]);
+  sounds.setWheelVolume(37);
+  assert.equal(gains[0].gain.value, .2 * .37);
+  sounds.setWheelVolume(-1);
+  assert.equal(gains[0].gain.value, 0);
+  sounds.setWheelVolume(101);
+  assert.equal(gains[0].gain.value, .2);
+  configure(false, true);
+  assert.equal(gains[0].gain.value, 0);
+  cancel();
+  configure(true, true);
+  assert.equal(gains[0].gain.value, 0);
+});

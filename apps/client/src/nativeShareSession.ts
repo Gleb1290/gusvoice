@@ -18,7 +18,8 @@
 import { createNativeShareSession, type NativeSource, type NativeSwitchAudio, type NativeSwitchResult } from './nativeShareCore';
 import { layersOffPlan } from './layersOff';
 import { noteDiagSwitch, setDiagSharing } from './diag';
-import type { NativeStreamAudioHandle } from './nativeStreamAudio';
+import { startNativeStreamAudio } from './nativeStreamAudio';
+import type { Room } from 'livekit-client';
 import { gvScreenShareStop, gvScreenShareSwitch, onNativeShareEnded, onNativeShareHealed, onNativeShareLayersOff } from './nativeScreenShare';
 import { getStreamSettings, setStreamSettings } from './streamSettings';
 import { playSound } from './sounds';
@@ -54,15 +55,20 @@ onNativeShareLayersOff((reason) => {
   toast('warn', plan.title, plan.text);
 });
 
-/** Запомнить teardown, вернутый `startNativeStreamAudio` (или `null`, если звук не поднялся). */
-export function setNativeAudioStop(fn: (() => Promise<void>) | null): void {
-  session.setAudioStop(fn);
+/** Регистрируем остановку ещё до подтверждения публикации. Выход из голоса возможен и в это время. */
+export async function startNativeAudio(room: Room, target?: { sourceId: string }): Promise<void> {
+  if (session.hasAudio()) throw new Error('Захват звука уже запущен');
+  const handle = startNativeStreamAudio(room, target);
+  session.setAudioStop(handle.stop, handle.retarget);
+  try {
+    await handle.ready;
+  } catch (e) {
+    session.clearAudioIfCurrent(handle.stop);
+    throw e;
+  }
 }
 
-/** Запомнить ручку идущего звука показа целиком — со сменой цели (#237). `null` — звук не поднялся. */
-export function setNativeAudio(handle: NativeStreamAudioHandle | null): void {
-  session.setAudioStop(handle?.stop ?? null, handle?.retarget ?? null);
-}
+export const onBrowserShareEnded = session.onBrowserShareEnded;
 
 /** Что сейчас показывает нативный показ; `null` — не идёт или не знаем (#237). */
 export function getNativeSource(): NativeSource | null {

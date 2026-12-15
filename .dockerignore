@@ -2,6 +2,7 @@
 **/dist
 **/build
 **/.git
+home-media
 **/.gitea
 **/target
 **/*.tsbuildinfo

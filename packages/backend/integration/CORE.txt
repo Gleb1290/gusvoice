@@ -43,6 +43,7 @@ messagePrivacy
 messagePrivacyRoutes
 federationMessagePrivacy
 adminInstanceAuth
+yearReview
 guestAccountRoutes
 
 # Аккаунты и боты: удаление/обезличивание аккаунта и доступ бота к серверам и ЛС.

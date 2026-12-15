@@ -20,7 +20,7 @@ import { GamesSettingsPanel } from './GamesSettingsPanel';
 import { ServerSoundboardPanel } from './ServerSoundboardPanel';
 import { ServerSoundsPanel } from './ServerSoundsPanel';
 import { ServerWebhooksPanel } from './ChannelWebhooksPanel';
-import { ServerBotsPanel } from './ServerBotsPanel';
+import { ServerBotsPanel, type BotListeningDraft } from './ServerBotsPanel';
 import { economyVisible } from '../economyVisible';
 import { confirmAction } from '../confirm';
 import { Select } from './Select';
@@ -72,6 +72,7 @@ export function ServerSettingsModal({
   const [picked, setPicked] = useState(!!startTab);
   /** «Права бота» в «Интеграциях» (#231) открывают «Роли» сразу на управляемой роли бота. */
   const [rolePick, setRolePick] = useState<string | undefined>(undefined);
+  const [botListeningDrafts, setBotListeningDrafts] = useState<ReadonlyMap<string, BotListeningDraft>>(() => new Map());
   const current = tabs.find((t) => t.key === tab);
   const [permCat, setPermCat] = useState<Category | null>(null);
   const [name, setName] = useState(server.name);
@@ -251,19 +252,6 @@ export function ServerSettingsModal({
     }
   }
 
-  async function delCategory(id: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.deleteCategory(id);
-      await refresh();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function delServer() {
     const ok = await confirmAction({
       title: `Удалить сервер «${server.name}»?`,
@@ -344,7 +332,7 @@ export function ServerSettingsModal({
                   Эти права наследуют все каналы категории как базу. Права отдельного канала (вкладка «Доступ» у
                   канала) переопределяют их — приватность канала важнее доступа категории.
                 </div>
-                <CategoryPermissionsEditor category={permCat} />
+                <CategoryPermissionsEditor key={permCat.id} category={permCat} />
               </div>
             </div>
           )}
@@ -402,8 +390,11 @@ export function ServerSettingsModal({
           <>
             {canRenameServer && (
               <ServerBotsPanel
+                key={server.id}
                 serverId={server.id}
                 ownerId={server.ownerId}
+                listeningDrafts={botListeningDrafts}
+                setListeningDrafts={setBotListeningDrafts}
                 onOpenRole={
                   tabs.some((t) => t.key === 'roles')
                     ? (roleId) => {
@@ -527,7 +518,11 @@ export function ServerSettingsModal({
                     доступ
                   </button>
                 )}
-                <button type="button" className="danger-text" onClick={() => delCategory(c.id)} disabled={busy}>
+                <button type="button" className="danger-text" disabled={busy} onClick={() => {
+                  void import('./confirmCategoryDeletion')
+                    .then(({ confirmCategoryDeletion }) => confirmCategoryDeletion(c))
+                    .catch(toastError);
+                }}>
                   удалить
                 </button>
               </li>

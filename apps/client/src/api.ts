@@ -466,7 +466,7 @@ interface Transport {
   /** Кусок файла (`bigfile1`): `PUT` сырых байт с прогрессом и отменой (`chunkedUpload.ts`). */
   putPart(path: string, body: Blob, opts: UploadOpts): Promise<Response>;
   /** `GET` с входом, ответ как есть (картинка карты `yamap1`: `<img>` заголовок входа не шлёт). Продление токена учтено. */
-  raw(path: string, timeoutMs?: number): Promise<Response>;
+  raw(path: string, timeoutMs?: number, signal?: AbortSignal): Promise<Response>;
   /** Отражение статуса/игры в фоновые шлюзы — только у активного. */
   mirror(method: 'PATCH' | 'POST', path: string, body: unknown): void;
 }
@@ -523,9 +523,9 @@ const activeTransport: Transport = {
     absorbRefresh(res);
     return res;
   },
-  async raw(path: string, timeoutMs?: number): Promise<Response> {
+  async raw(path: string, timeoutMs?: number, signal?: AbortSignal): Promise<Response> {
     const sent = epoch;
-    const res = await fetchWithin(`${config.apiUrl}/api${path}`, { method: 'GET', headers: token ? { Authorization: `Bearer ${token}` } : {} }, timeoutMs);
+    const res = await fetchWithin(`${config.apiUrl}/api${path}`, { method: 'GET', signal, headers: token ? { Authorization: `Bearer ${token}` } : {} }, timeoutMs);
     if (sent !== epoch) throw switchedAway();
     absorbRefresh(res);
     return res;
@@ -1342,6 +1342,12 @@ function makeApi(t: Transport) {
   /** Переименовать звание (`MANAGE_ECONOMY`); `null` — вернуть название по умолчанию. Длиннее 60 — 400 `bad_name`. */
   renameGameTitle: (serverId: string, key: GameTitleKey, name: string | null) =>
     req<GameTitlesDto>('PATCH', `/servers/${serverId}/games/titles/${encodeURIComponent(key)}`, { name }),
+  yearReviewStatus: (serverId: string) =>
+    req<{ enabled: boolean; media: boolean }>('GET', `/servers/${encodeURIComponent(serverId)}/year-review/status`),
+  yearReview: (serverId: string, signal: AbortSignal) =>
+    t.req<{ report: unknown }>('GET', `/servers/${encodeURIComponent(serverId)}/year-review`, undefined, { signal }),
+  yearReviewAsset: (serverId: string, pack: string, signal: AbortSignal) =>
+    t.raw(`/servers/${encodeURIComponent(serverId)}/year-review/assets/${encodeURIComponent(pack)}`, undefined, signal),
   /**
    * «Итоги»: замороженные (`preview=false`; без `period` — последние своего вида, нет — `recap:null`) или сухой прогон на
    * текущих данных (`preview=true`, только `MANAGE_ECONOMY`, ничего не пишет).
@@ -1992,6 +1998,7 @@ function makeApi(t: Transport) {
   adminStorage: () => req<AdminStorageReport>('GET', '/admin/storage'),
   adminSetInstance: (b: {
     name?: string | null;
+    yearReviewEnabled?: boolean;
     registration?: RegistrationPolicy;
     dmPolicy?: DmPolicy;
     fedDmPolicy?: 'shared' | 'anyone';

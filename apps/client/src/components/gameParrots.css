@@ -1,0 +1,275 @@
+.dc-cabin .dc-arena > .duel-referee {
+  display: block;
+  position: absolute;
+  left: 50%;
+  bottom: 51%;
+  translate: -50% 0;
+  width: min(20%, 29cqh);
+  height: auto;
+  filter: drop-shadow(0 -1px 1px #b6f3ff88) drop-shadow(0 5px 3px #06071ccb);
+}
+
+.dc-cabin .dc-board .dc-arena > .duel-referee + .dc-judge > img {
+  display: none;
+}
+
+@container table (max-height: 155px) {
+  .dc-cabin .dc-arena > .duel-referee {
+    bottom: 45%;
+    width: min(18%, 44cqh);
+  }
+}
+
+.pr-event-host {
+  height: auto;
+}
+
+.duel-referee, .pr-event-host {
+  pointer-events: none;
+  user-select: none;
+}
+
+:is(.duel-referee, .pr-event-host) g {
+  transform-box: view-box;
+}
+
+.parrot-eyelids {
+  opacity: 0;
+}
+
+
+/* Each SVG stays in the original slot. Only the articulated groups move. */
+.duel-referee {
+  overflow: visible;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .duel-referee {
+    --head: 0deg;
+    --gaze: 0px;
+    --signal: 0deg;
+    --wing: 0deg;
+    --tail: 0deg;
+  }
+
+  /* Dice and 21 use the board's displayed phases, never raw throws or scores. */
+  .duel-referee[data-reaction="ready-left"],
+  .dc-arena:has(> .dc-player:last-child .dc-tumble.rolling) > .duel-referee {
+    --head: 6deg;
+    --gaze: 2px;
+    --signal: -14deg;
+    --tail: -5deg;
+  }
+
+  .duel-referee[data-reaction="ready-right"],
+  .dc-arena:has(> .dc-player:first-child .dc-tumble.rolling) > .duel-referee {
+    --head: -7deg;
+    --gaze: -3px;
+    --signal: -14deg;
+    --tail: -5deg;
+  }
+
+  .dc-arena:has(> .dc-player:first-child .rolling):has(> .dc-player:last-child .rolling) > .duel-referee {
+    --head: 2deg;
+    --gaze: 0px;
+    --signal: -22deg;
+  }
+
+  .twentyone-board .dc-arena:has(.twentyone-delta-delta, .twentyone-delta-adding) > .duel-referee {
+    --head: 8deg;
+    --signal: -8deg;
+    --wing: -7deg;
+  }
+
+  .twentyone-board .dc-arena:has(> .bust):not(:has(.rolling, .twentyone-delta-delta, .twentyone-delta-adding)) > .duel-referee,
+  .dice-board:has(> .dice-round-result.tied) .dc-arena:not(:has(.rolling)) > .duel-referee,
+  .twentyone-board .dc-arena:not(:has(.rolling, .twentyone-delta-delta, .twentyone-delta-adding)) > .duel-referee[data-final-draw],
+  .duel-referee[data-reaction="draw"] {
+    --head: 9deg;
+    --signal: 23deg;
+    --wing: -12deg;
+    --tail: 7deg;
+    --pennant-motion: referee-rustle 560ms ease-out;
+  }
+
+  :is(.dice-board, .twentyone-board) .dc-arena:has(> .dc-player:first-child:is(.dice-round-won, .won)) > .duel-referee,
+  .duel-referee[data-reaction="left"] {
+    --head: -10deg;
+    --gaze: -3px;
+    --signal: -43deg;
+    --wing: 7deg;
+    --tail: -9deg;
+    --pennant-motion: referee-salute 660ms 110ms ease-out;
+  }
+
+  :is(.dice-board, .twentyone-board) .dc-arena:has(> .dc-player:last-child:is(.dice-round-won, .won)) > .duel-referee,
+  .duel-referee[data-reaction="right"] {
+    --head: 9deg;
+    --gaze: 3px;
+    --signal: 13deg;
+    --wing: 9deg;
+    --tail: -8deg;
+    --pennant-motion: referee-salute 660ms 110ms ease-out;
+  }
+
+  .referee-head {
+    transform-origin: 169px 195px;
+    transform: rotate(var(--head));
+    transition: transform 390ms cubic-bezier(.22, .7, .28, 1.12);
+  }
+
+  .referee-signal {
+    transform-origin: 215px 199px;
+    transform: rotate(var(--signal));
+    transition: transform 410ms cubic-bezier(.22, .7, .28, 1.17);
+  }
+
+  .referee-near-wing {
+    transform-origin: 152px 222px;
+    transform: rotate(var(--wing));
+    transition: transform 450ms ease-out;
+  }
+
+  .referee-tail {
+    transform-origin: 110px 298px;
+    transform: rotate(var(--tail));
+    transition: transform 390ms ease-out;
+  }
+
+  .referee-glints {
+    transform: translateX(var(--gaze));
+    transition: transform 210ms ease-out;
+  }
+
+  .referee-pennant {
+    transform-origin: 294px 101px;
+    animation: var(--pennant-motion, none);
+  }
+
+  .pr-event-host {
+    --scope-lift: 0deg;
+    --scope-aim: 0deg;
+    --scope-x: 0px;
+    --scope-y: 0px;
+    --host-gaze: 0px;
+    --host-look: 0deg;
+    --host-wing: 0deg;
+    --host-tail: 0deg;
+    --host-crest: 0deg;
+  }
+
+  .pr-event-host[data-pose="scan"] {
+    --scope-lift: 57deg;
+    --scope-aim: -69deg;
+    --scope-x: -27px;
+    --scope-y: -16px;
+    --host-gaze: -2px;
+    --host-look: -6deg;
+    --host-wing: 6deg;
+    --host-tail: -10deg;
+    --host-crest: 5deg;
+  }
+
+  .pr-event-host[data-pose="watch"] {
+    --scope-lift: 78deg;
+    --scope-aim: -104deg;
+    --scope-x: -39px;
+    --scope-y: -27px;
+    --host-gaze: -2px;
+    --host-look: -9deg;
+    --host-wing: 5deg;
+    --host-tail: -7deg;
+    --host-crest: 8deg;
+  }
+
+  .host-scope-wing {
+    transform-origin: 130px 235px;
+    transform: translate(var(--scope-x), var(--scope-y)) rotate(var(--scope-lift));
+    transition: transform 640ms cubic-bezier(.25, .65, .34, 1.04);
+  }
+
+  .host-scope {
+    transform-origin: 75px 232px;
+    transform: rotate(var(--scope-aim));
+    transition: transform 640ms cubic-bezier(.25, .65, .34, 1.04);
+  }
+
+  .host-head {
+    transform-origin: 166px 215px;
+    transform: rotate(var(--host-look));
+    transition: transform 560ms ease-out;
+  }
+
+  .host-glints {
+    transform: translateX(var(--host-gaze));
+    transition: transform 230ms ease-out;
+  }
+
+  .host-crest {
+    transform-origin: 177px 80px;
+    transform: rotate(var(--host-crest));
+    transition: transform 670ms cubic-bezier(.22, .7, .28, 1.26);
+  }
+
+  .host-near-wing {
+    transform-origin: 190px 234px;
+    transform: rotate(var(--host-wing));
+    transition: transform 600ms ease-out;
+  }
+
+  .host-tail {
+    transform-origin: 255px 321px;
+    transform: rotate(var(--host-tail));
+    transition: transform 600ms ease-out;
+  }
+
+  .pr-event-host[data-pose="rest"] .host-crest {
+    animation: host-greeting 770ms 120ms ease-in-out;
+  }
+
+  .pr-event-host[data-pose="scan"] .host-scope {
+    animation: host-sweep 1100ms 720ms ease-in-out;
+  }
+
+  .pr-event-host:is([data-pose="scan"], [data-pose="watch"]) .host-lens-glint {
+    animation: host-glint 570ms 520ms ease-out;
+  }
+
+  .parrot-open-eyes { animation: parrot-blink-open 200ms 1050ms linear; }
+  .parrot-eyelids { animation: parrot-blink-closed 200ms 1050ms linear; }
+
+  @keyframes parrot-blink-open {
+    0%, 100% { opacity: 1; }
+    30%, 64% { opacity: 0; }
+  }
+
+  @keyframes parrot-blink-closed {
+    0%, 100% { opacity: 0; }
+    30%, 64% { opacity: 1; }
+  }
+
+  @keyframes referee-salute {
+    32% { transform: rotate(-12deg); }
+    65% { transform: rotate(5deg); }
+  }
+
+  @keyframes referee-rustle {
+    38% { transform: rotate(9deg); }
+    75% { transform: rotate(-4deg); }
+  }
+
+  @keyframes host-greeting {
+    38% { transform: rotate(-7deg); }
+    68% { transform: rotate(3deg); }
+  }
+
+  @keyframes host-sweep {
+    33% { transform: rotate(calc(var(--scope-aim) + 7deg)); }
+    71% { transform: rotate(calc(var(--scope-aim) - 5deg)); }
+  }
+
+  @keyframes host-glint {
+    35% { opacity: .48; }
+    65% { opacity: 1; }
+  }
+}

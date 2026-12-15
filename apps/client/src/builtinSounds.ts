@@ -49,6 +49,9 @@ const FILES: Record<string, string> = import.meta.glob<string>('./assets/sounds/
   query: '?url',
 });
 for (const [event, url] of builtinSoundsFrom(FILES)) registerBuiltinSound(event, url);
+// Добор в «21» использует тот же регулятор и пользовательскую замену, что и пара.
+const singleDie = FILES['./assets/sounds/dice-single.mp3'];
+if (singleDie) registerBuiltinSound('diceRoll', singleDie, 1);
 
 /**
  * Трещотка колеса планирует щелчки только готовым буфером (`scheduleWheelTicks`) — декодируем запись щелчка на первом

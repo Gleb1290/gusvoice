@@ -43,6 +43,26 @@ export async function setRegistrationPolicy(policy: RegistrationPolicy): Promise
   await writeSetting(REGISTRATION_KEY, { policy });
 }
 
+const YEAR_REVIEW_KEY = 'year_review';
+let yearReviewDefault = false;
+
+/** Установить при запуске инстанса. Сохранённый выбор держателя всегда имеет приоритет. */
+export function configureYearReviewDefault(enabled: boolean): void {
+  yearReviewDefault = enabled;
+}
+
+export async function yearReviewEnabled(): Promise<boolean> {
+  const value = await readSetting(YEAR_REVIEW_KEY);
+  if (value && typeof value === 'object' && 'enabled' in value && typeof value.enabled === 'boolean') {
+    return value.enabled;
+  }
+  return yearReviewDefault;
+}
+
+export async function setYearReviewEnabled(enabled: boolean): Promise<void> {
+  await writeSetting(YEAR_REVIEW_KEY, { enabled });
+}
+
 /** Кто может начать личную переписку (05.10): нет записи или мусор — `shared`, как было (`dmRules.parseDmPolicy`). */
 export async function dmPolicy(): Promise<DmPolicy> {
   return parseDmPolicy(await readSetting(DM_POLICY_KEY));

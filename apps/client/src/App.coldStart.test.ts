@@ -21,6 +21,7 @@ const guestProfile = { id: 'guest-profile', username: 'guest', displayName: 'Г�
 
 type Outcome = 'hang' | 'offline' | 'ok' | 'unauthorized';
 type Boot = {
+  desktop?: { take: () => string | null; picker?: boolean };
   active?: string;
   neighbor?: 'saved' | 'without-token';
   homeMe: Outcome;
@@ -33,6 +34,7 @@ type Boot = {
 
 type RequestLog = { host: string; path: string; method: string; authorization: string | null; active: string | null };
 type Scene = {
+  takeInvite: () => string | null;
   calls: RequestLog[];
   sockets: string[];
   selectNeighbor: () => Promise<void>;
@@ -107,6 +109,8 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
   let server: ViteDevServer | undefined;
   let root: Root | undefined;
   const broadcastChannel = Object.getOwnPropertyDescriptor(globalThis, 'BroadcastChannel');
+  const shellKeys = ['__TAURI_INTERNALS__', '__TAURI__'] as const;
+  const oldShell = shellKeys.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
   GlobalRegistrator.register({
     url: `https://${homeHost}/`,
     settings: { disableJavaScriptFileLoading: true, enableImageFileLoading: false },
@@ -127,6 +131,17 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
     localStorage.setItem('gv_instances', JSON.stringify(entries));
     localStorage.setItem('gv_active_instance', options.active ?? homeId);
     localStorage.setItem('gv_mi_debug', '1');
+    if (options.desktop) {
+      if (options.desktop.picker) localStorage.clear();
+      const { take } = options.desktop;
+      Object.assign(window, {
+        __TAURI_INTERNALS__: {},
+        __TAURI__: {
+          core: { invoke: async (cmd: string) => cmd === 'gv_take_deep_link' ? take() : null },
+          event: { listen: async () => () => {} },
+        },
+      });
+    }
 
     class ClosedSocket {
       readyState = 3;
@@ -224,6 +239,7 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
       }],
     });
     const { App } = await server.ssrLoadModule('/src/App.tsx') as typeof import('./App');
+    const { takeInviteLink } = await server.ssrLoadModule('/src/deepLinkInvite.ts') as typeof import('./deepLinkInvite');
     const { useStore: store } = await server.ssrLoadModule('/src/store.ts') as typeof import('./store');
     const { switchInstance } = await server.ssrLoadModule('/src/instanceSwitch.ts') as typeof import('./instanceSwitch');
     assert.equal(store.getState().user, null, 'до монтирования загружен только реестр');
@@ -236,6 +252,7 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
       const app = root = createRoot(host);
       await flush(() => app.render(createElement(App)));
       await verify({
+        takeInvite: takeInviteLink,
         calls, sockets, layout, homeServers, homeMe, homeSetup, store,
         selectNeighbor: () => switchInstance(neighborId),
         selectHome: () => switchInstance(homeId),
@@ -253,6 +270,12 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
     } finally {
       delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
       Reflect.deleteProperty(globalThis, '__gusvoiceColdStartLayout');
+      // В happy-dom window === globalThis. unregister не убирает добавленные оболочкой поля.
+      if (options.desktop) shellKeys.forEach((key, index) => {
+        const previous = oldShell[index];
+        if (previous) Object.defineProperty(globalThis, key, previous);
+        else Reflect.deleteProperty(globalThis, key);
+      });
       try {
         await GlobalRegistrator.unregister();
       } finally {
@@ -266,6 +289,34 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
 function activeId() {
   return localStorage.getItem('gv_active_instance');
 }
+
+it('приглашение с ПК переживает выбор инстанса и вход, открывая только проверку ссылки', { timeout: 35000 }, async () => {
+  // Перезагрузка после выбора адреса уничтожает JS, а буфер процесса Windows остаётся.
+  const link = 'https://neighbor.invalid/i/Ab12';
+  let pending: string | null = 'gusvoice://join?invite=' + encodeURIComponent(link);
+  let reads = 0;
+  const take = () => {
+    reads++;
+    const result = pending;
+    pending = null;
+    return result;
+  };
+  await coldStart({ desktop: { take, picker: true }, homeMe: 'ok' }, async () => {
+    assert.ok(document.querySelector('input[inputmode=url]'), 'первый запуск без адреса');
+    assert.equal(reads, 0, 'выбор адреса не должен опустошать буфер перед перезагрузкой');
+  });
+  await coldStart({ desktop: { take }, homeMe: 'unauthorized' }, async () => {
+    await waitFor(() => document.querySelector('input[type=password]'), 'нужен вход');
+    assert.equal(reads, 0, 'до входа приглашение остаётся в оболочке');
+  });
+  await coldStart({ desktop: { take }, homeMe: 'ok' }, async ({ calls, takeInvite }) => {
+    await waitFor(() => main() && reads > 0, 'после входа клиент забирает ссылку');
+    assert.equal(reads, 1);
+    assert.equal(takeInvite(), link);
+    assert.equal(takeInvite(), null);
+    assert.ok(!calls.some(({ host, path }) => host === neighborHost || path.includes('/invites/')));
+  });
+});
 
 function main() {
   return document.querySelector('[data-cold-start]');

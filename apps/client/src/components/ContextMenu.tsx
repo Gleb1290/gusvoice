@@ -31,6 +31,8 @@ export type MenuSpotlight = { top: number; bottom: number };
 type ContextMenuCommonProps = {
   onClose: () => void;
   children: ReactNode;
+  /** Для показа в Fullscreen API меню должно быть внутри полноэкранного элемента. */
+  portalTarget?: HTMLElement;
   width?: number;
   /**
    * Ширина — нижняя граница, а не точный размер: меню растёт под самый длинный пункт (до окна за вычетом полей). Для меню с
@@ -143,6 +145,7 @@ export function ContextMenu({
   anchor,
   onClose,
   children,
+  portalTarget,
   width = 224,
   fit = false,
   bare = false,
@@ -380,7 +383,7 @@ export function ContextMenu({
           {children}
         </div>
       </div>,
-      document.body,
+      portalTarget ?? document.body,
     );
   }
 
@@ -395,7 +398,7 @@ export function ContextMenu({
       >
         {children}
       </div>,
-      document.body,
+      portalTarget ?? document.body,
     );
   }
 
@@ -428,7 +431,7 @@ export function ContextMenu({
         </div>
       </div>
     </>,
-    document.body,
+    portalTarget ?? document.body,
   );
 }
 

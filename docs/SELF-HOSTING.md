@@ -76,6 +76,19 @@ The setup code stops working once the admin account exists — you may delete `S
 first boot and the wizard is skipped. Super-admin rights are bound to that account's **id**; changing
 `SUPERADMIN_USERNAME` in `.env` later does not move them to another account.
 
+### Year in review
+
+The instance administrator can enable **Итоги года** under **Admin panel → Инстанс**.
+It is off by default. Local members open the map above the channel list. The artwork,
+background music and sound effects load from your backend when someone opens the review.
+
+Each server has its own report. In December the first visit each day updates it through
+the previous day using Moscow time. From January through November it shows the previous
+calendar year. Reports use retained voice activity, goose catches and settled wheel rounds.
+Only open voice channels count toward server totals. Each shared category needs at least
+three participants. Private messages and message contents are never used. Turning off
+the feature disables access to reports and their media.
+
 ## 5. Connecting the desktop & Android clients
 
 The clients are **one prebuilt app for everyone** — they aren't tied to any server.

@@ -61,6 +61,17 @@ export function AvatarCropModal({
     setOff(next.off);
   }
 
+  function pan(e: React.KeyboardEvent) {
+    if (!nat || busy || e.metaKey || e.ctrlKey || e.altKey || drag.current) return;
+    const dx = Number(e.key === 'ArrowRight') - Number(e.key === 'ArrowLeft');
+    const dy = Number(e.key === 'ArrowDown') - Number(e.key === 'ArrowUp');
+    if (!dx && !dy) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const step = e.shiftKey ? 10 : 1;
+    setOff((prev) => clampOffset({ x: prev.x + dx * step, y: prev.y + dy * step }, scale, nat));
+  }
+
   function down(e: React.PointerEvent) {
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { px: e.clientX, py: e.clientY, ox: off.x, oy: off.y };
@@ -102,6 +113,11 @@ export function AvatarCropModal({
         </div>
         <div
           className="crop-view"
+          role="group"
+          aria-label="Сдвинуть изображение стрелками. С Shift шаг 10 пикселей"
+          tabIndex={nat && !busy ? 0 : -1}
+          onKeyDown={pan}
+          onLostPointerCapture={up}
           style={{ width: VIEW, height: VIEW }}
           onPointerDown={down}
           onPointerMove={move}
@@ -128,6 +144,8 @@ export function AvatarCropModal({
           <input
             type="range"
             className="crop-zoom-range"
+            aria-label="Масштаб изображения"
+            aria-valuetext={Math.round(100 * scale / minScale) + '%'}
             min={minScale}
             max={minScale * MAX_ZOOM}
             step={0.001}
@@ -139,6 +157,11 @@ export function AvatarCropModal({
           <button type="button" className="crop-zoom-btn" title="Увеличить" onClick={() => zoom(scale * 1.1)} disabled={!nat}>
             +
           </button>
+        </div>
+        <div className="crop-adjust">
+          <span>Стрелки для сдвига</span>
+          <button type="button" className="link" disabled={!nat || busy}
+            onClick={() => nat && setOff(centerOffset(nat, scale))}>По центру</button>
         </div>
         <div className="modal-actions">
           <button type="button" className="link" onClick={onCancel}>

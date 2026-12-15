@@ -157,7 +157,12 @@ const BUILTIN: Partial<Record<SoundEvent, string>> = {
  * исполняется тестами без сборки — и регистрирует здесь. Нет файла — синтез `CUES`. Порядок разрешения тот же: паки
  * канала и сервера главнее.
  */
-export function registerBuiltinSound(event: SoundEvent, url: string): void {
+let singleDieUrl: string | undefined;
+export function registerBuiltinSound(event: SoundEvent, url: string, diceCount?: 1 | 2): void {
+  if (event === 'diceRoll' && diceCount === 1) {
+    singleDieUrl = url;
+    return;
+  }
   BUILTIN[event] = url;
 }
 
@@ -221,9 +226,27 @@ const VOLUME_CAP: Partial<Record<SoundEvent, number>> = {
 };
 
 /** Громкость события: мастер, прижатый потолком события (если он есть). */
+const WHEEL_VOLUME_KEY = 'gv_wheel_volume';
+const wheelOutputs = new Set<() => void>();
+let wheelVolume = 100;
+try {
+  const saved = localStorage.getItem(WHEEL_VOLUME_KEY);
+  if (saved && /^\d{1,3}$/.test(saved) && Number(saved) <= 100) wheelVolume = Number(saved);
+} catch { /* storage disabled */ }
+
+export function getWheelVolume(): number { return wheelVolume; }
+
+export function setWheelVolume(percent: number): void {
+  if (!Number.isFinite(percent)) return;
+  wheelVolume = Math.max(0, Math.min(100, Math.round(percent)));
+  for (const refresh of wheelOutputs) refresh();
+  try { localStorage.setItem(WHEEL_VOLUME_KEY, String(wheelVolume)); } catch { /* session only */ }
+}
+
 function eventVolume(event: SoundEvent): number {
   const cap = VOLUME_CAP[event] ?? 1;
-  return Math.min(1, Math.max(0, Math.min(settings.volume, cap)));
+  const level = Math.min(1, Math.max(0, Math.min(settings.volume, cap)));
+  return event === 'wheelTick' || event === 'wheelWin' || event === 'wheelJackpot' ? level * (wheelVolume / 100) : level;
 }
 
 const STORAGE_KEY = 'gv_sounds';
@@ -257,6 +280,7 @@ export function getSoundSettings(): SoundSettings {
 
 export function setSoundSettings(next: SoundSettings): void {
   settings = next;
+  for (const refresh of wheelOutputs) refresh();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   } catch {
@@ -621,12 +645,10 @@ const CUES: Record<SoundEvent, Cue> = {
     tone(ac, m, { freq: 987.77, dur: 0.22, gain: 0.4, start: 0.11 }); // B5
     coinCascade(ac, m, 7, 0.35, 0.16);
   },
-  /** Стук двух кубиков по столу: несколько глухих ударов с затуханием, ~0,5 с. */
+  /** Запасной тихий стук при отсутствии записи. Начало совпадает с касанием сукна. */
   diceRoll: (ac, m) => {
-    const hits = [0, 0.07, 0.16, 0.24, 0.34, 0.41];
-    hits.forEach((at, i) => {
-      const f = 210 + Math.random() * 120;
-      tone(ac, m, { freq: f, dur: 0.045, gain: 0.45 * (1 - i / (hits.length + 1)), type: 'square', start: at, glideTo: f * 0.6 });
+    [0.431, 0.951, 1.195].forEach((at, i) => {
+      tone(ac, m, { freq: 330, dur: 0.061, gain: 0.09 * 0.52 ** i, type: 'triangle', start: at, glideTo: 126 });
     });
   },
   /** Победа в дуэли: три восходящих тона и горсть монет. */
@@ -706,6 +728,21 @@ const CUES: Record<SoundEvent, Cue> = {
    */
 };
 
+/** Long scene cue. Stop on close/deafen, and keep the server's own sound pack authoritative. */
+export function playWheelCue(event: 'wheelWin' | 'wheelJackpot', url?: string): () => void {
+  if (!settings.enabled || !settings.events[event] || !wheelVolume) return () => {};
+  const src = customSounds[event] || url || BUILTIN[event];
+  if (!src) { playSound(event); return () => {}; }
+  const clip = new Audio(src);
+  const refresh = () => { clip.volume = settings.enabled && settings.events[event] ? eventVolume(event) : 0; };
+  refresh();
+  wheelOutputs.add(refresh);
+  const stop = () => { wheelOutputs.delete(refresh); clip.pause(); };
+  clip.onended = stop;
+  void clip.play().catch(() => { if (wheelOutputs.delete(refresh)) playSound(event); });
+  return stop;
+}
+
 /**
  * Play a cue if sounds are enabled and that event isn't muted. Pass the channel the event happens in
  * to honour that channel's general's overrides.
@@ -714,7 +751,7 @@ const CUES: Record<SoundEvent, Cue> = {
  * синтеза, но ниже паков: то, что владелец залил руками, всегда главнее того, что мы положили в
  * коробку.
  */
-export function playSound(event: SoundEvent, channelId?: string): void {
+export function playSound(event: SoundEvent, channelId?: string, diceCount?: 1 | 2): void {
   if (!settings.enabled || !settings.events[event]) return;
   const volume = eventVolume(event);
   const custom = (channelId ? channelSounds[channelId]?.[event] : undefined) || customSounds[event];
@@ -722,7 +759,7 @@ export function playSound(event: SoundEvent, channelId?: string): void {
     playUrl(custom, volume);
     return;
   }
-  const builtin = BUILTIN[event];
+  const builtin = event === 'diceRoll' && diceCount === 1 && singleDieUrl ? singleDieUrl : BUILTIN[event];
   // Файла может не оказаться (обрезанная сборка) — тогда падаем на синтез, а не молчим.
   if (builtin) {
     playUrl(builtin, volume, () => synth(event, volume));
@@ -738,7 +775,7 @@ export function playSound(event: SoundEvent, channelId?: string): void {
  * не то, что владелец имел в виду. Возвращает отмену (сцену закрыли посреди вращения).
  *
  * Вшитая запись щелчка (29.10, `wheel-tick.mp3`, ~86 мс): каждый щелчок — СВОЙ `AudioBufferSource` на своём моменте
- * часов, так что частые щелчки накладываются, а не обрывают друг друга, и задержка не копится (никакого одного
+ * часов, задержка не копится (никакого одного
  * `<audio>` с перемоткой). Буфер ещё не декодирован (`warmBuiltinSound` не успел) — это вращение щёлкает синтезом.
  * Отмена глушит общий выход и останавливает ещё не прозвучавшие щелчки.
  * `anchorMs` (30.10) — от какого момента часов страницы отсчитаны `timesMs` (начало вращения колеса); без него — от вызова.
@@ -768,7 +805,7 @@ function outputShiftS(ac: AudioContext, nowMs: number): number {
 
 /**
  * Скорость колеса по зазору до прошлого щелчка (30.10): частые — колесо летит, щелчок легче и выше; редкие — медленный
- * финал, каждый штырёк звучит полнее и ниже. Разброс небольшой: громкость 0,75…1, высота ×1,08…×0,96.
+ * финал, каждый штырёк звучит полнее и ниже. Высота ×1,08…×0,96.
  */
 function tickVoice(timesMs: readonly number[], i: number): { gain: number; rate: number } {
   const gap = i > 0 ? timesMs[i] - timesMs[i - 1] : timesMs.length > 1 ? timesMs[1] - timesMs[0] : 400;
@@ -776,10 +813,35 @@ function tickVoice(timesMs: readonly number[], i: number): { gain: number; rate:
   return { gain: 0.75 + 0.25 * slow, rate: 1.08 - 0.12 * slow };
 }
 
-export function scheduleWheelTicks(timesMs: readonly number[], anchorMs?: number): () => void {
+// После 20 мс вступления у записи остаётся ~66 мс. Отсчёт от конца сохраняет последний удар.
+// Опоздавшие на величину буфера вывода иначе слиплись бы в один громкий удар в нулевой момент.
+export function wheelClickTimes(times: readonly number[]): number[] {
+  const result: number[] = [];
+  let next = Infinity;
+  for (let i = times.length - 1; i >= 0; --i) {
+    const t = Math.max(0, times[i]);
+    if (next - t < 75) continue;
+    result.push(t);
+    next = t;
+  }
+  return result.reverse();
+}
+
+export function wheelClickLevel(ms: number): number {
+  const ramp = Math.max(0, Math.min(1, ms / 900));
+  const tail = Math.max(0, Math.min(1, (ms - 3000) / 3000));
+  return .14 + .26 * ramp + .5 * tail * tail;
+}
+
+export function scheduleWheelRoll(timesMs: readonly number[], anchorMs: number): () => void {
+  return scheduleWheelTicks(timesMs, anchorMs, 'spin');
+}
+
+export function scheduleWheelTicks(timesMs: readonly number[], anchorMs?: number, mix: 'exact' | 'spin' = 'exact'): () => void {
   if (!settings.enabled || !settings.events.wheelTick || timesMs.length === 0) return () => {};
   const ac = audioCtx();
   if (!ac) return () => {};
+  let elapsed = 0;
   // Якорь (30.10): моменты — от `anchorMs` на часах страницы (`performance.now`), а не «от вызова». Отсчёт берём ПОСЛЕ
   // `audioCtx()`: первое его создание за сессию занимает ~50 мс, и трещотка на столько отставала от колеса. Прошедшие
   // щелчки выбрасываются (не играются пачкой «сейчас»).
@@ -788,10 +850,19 @@ export function scheduleWheelTicks(timesMs: readonly number[], anchorMs?: number
     timesMs = timesMs.map((t) => t - lag).filter((t) => t >= 0);
     // Поправка на буфер вывода: ставим раньше на его длину — щелчок ПРОЗВУЧИТ в свой момент (опоздавшие — сразу).
     const shiftMs = outputShiftS(ac, anchorMs + lag) * 1000;
+    elapsed = lag - shiftMs;
     if (shiftMs < 0) timesMs = timesMs.map((t) => t + shiftMs);
   }
+  if (mix === 'spin') timesMs = wheelClickTimes(timesMs);
+  const level = (at: number) => mix === 'spin' ? wheelClickLevel(at + elapsed) : 1;
   const master = ac.createGain();
   master.gain.value = eventVolume('wheelTick');
+  const refresh = () => {
+    const v = settings.enabled && settings.events.wheelTick ? eventVolume('wheelTick') : 0;
+    if (master.gain.setTargetAtTime) master.gain.setTargetAtTime(v, ac.currentTime, .012);
+    else master.gain.value = v;
+  };
+  wheelOutputs.add(refresh);
   master.connect(ac.destination);
   const click = BUILTIN.wheelTick ? bufferCache.get(BUILTIN.wheelTick) : undefined;
   if (BUILTIN.wheelTick && !click) warmBuffer(BUILTIN.wheelTick);
@@ -805,16 +876,17 @@ export function scheduleWheelTicks(timesMs: readonly number[], anchorMs?: number
         src.buffer = click;
         src.playbackRate.value = v.rate;
         const g = ac.createGain();
-        g.gain.value = v.gain;
+        g.gain.value = v.gain * level(at);
         src.connect(g).connect(master);
         src.start(ac.currentTime + Math.max(0, at) / 1000, lead);
         clicks.push(src);
       });
-    } else for (const t of timesMs) tone(ac, master, { freq: 1900, dur: 0.03, gain: 0.35, type: 'triangle', glideTo: 1300, start: Math.max(0, t) / 1000 });
+    } else for (const t of timesMs) tone(ac, master, { freq: 1900, dur: 0.03, gain: .23 * level(t), type: 'triangle', glideTo: 1300, start: Math.max(0, t) / 1000 });
   } catch {
     /* ignore */
   }
   return () => {
+    wheelOutputs.delete(refresh);
     for (const src of clicks.splice(0)) {
       try {
         src.stop();

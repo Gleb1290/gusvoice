@@ -8,6 +8,18 @@
 .game-emoji-viewport {
   display: grid;
   place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.game-emoji__preview {
+  font-size: 4rem;
+  line-height: 1;
 }
 
 .game-emoji {

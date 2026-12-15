@@ -10,7 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import type { ConvMute, ConvSummary, DmChannel, RemoteUserHit, UserSearchHit } from '@gusvoice/shared';
+import type { ConvMute, ConvSummary, DmChannel, RemoteUserHit, ServerSearchHit, UserSearchHit } from '@gusvoice/shared';
 import { api } from '../api';
 import { isMobile, isTauri } from '../hotkeys';
 import { useStore } from '../store';
@@ -77,9 +77,9 @@ import {
   type SearchChips,
   type SearchScope,
 } from '../dmListSearchRules';
-import { DmSearchScopes, openServerHit, ServerMessageHits } from './DmServerSearch';
+import { DmSearchScopes, openServerHit, ServerMessageHits, type ServerSearchSnapshot } from './DmServerSearch';
 // Вкладки поиска на телефоне (`DmSearchKinds.tsx`) — через `DmAllSearch`: одна граница «результаты поиска» у списка.
-import { AllMessageHits, DmKindHits, DmSearchTabs } from './DmAllSearch';
+import { AllMessageHits, DmKindHits, DmSearchTabs, type AllSearchSnapshot } from './DmAllSearch';
 import { DmMessageHits, DmSearchChips, DmSearchHome, openSearchHit, useFrequent, useFrequentHidden, useRecentSearches } from './DmListSearch';
 import { DmArchiveHead, DmArchiveRow, useArchiveCollapsed } from './DmArchive';
 import { DRAG_MSG_MIME, hasMsgDrag, parseMsgDrag, requestForwardDrop, type MsgDragPayload } from '../dragOut';
@@ -103,7 +103,7 @@ import { SettingsSearch } from './SettingsShell';
 import { SharedMediaHost } from './SharedMedia';
 import { StatusDot } from './StatusDot';
 import { VoicePanel } from './VoicePanel';
-import { useVoiceDraftKeys } from '../voiceDrafts';
+import { loadVoiceDraftKeys, useVoiceDraftKeys } from '../voiceDrafts';
 
 interface DmRowProps {
   dm: DmChannel;
@@ -1065,6 +1065,18 @@ function DmGlobalPeople({ q, dms, onOpened }: { q: string; dms: readonly DmChann
   );
 }
 
+type ServerResultSnapshot =
+  | { kind: 'all'; data: AllSearchSnapshot }
+  | { kind: 'servers'; data: ServerSearchSnapshot };
+
+let searchReturn: {
+  context: string;
+  query: string;
+  scope: SearchScope;
+  serverId: string;
+  snapshot: ServerResultSnapshot;
+} | undefined;
+
 export function DmSidebar() {
   const dms = useStore((s) => s.dms);
   const nameOf = usePeerName(); // подпись контакта в поиске по списку (`peerName.ts`)
@@ -1076,13 +1088,18 @@ export function DmSidebar() {
   const selectDm = useStore((s) => s.selectDm);
   const voice = useStore((s) => s.voice);
   const meId = useStore((s) => s.user?.id);
+  const instanceEpoch = useStore((s) => s.instanceEpoch);
+  const servers = useStore((s) => s.servers);
+  const searchContext = JSON.stringify([instanceEpoch, meId]);
   // Гость ли я сам — от этого зависит подпись пустого списка (§5.8).
   const guestHome = useStore((s) => s.user?.homeInstance ?? null);
   // Сводки (превью, ✓ / ✓✓), черновики (Р7) и своя очередь отправки — строки есть только в режиме бесед.
   const summaries = useStore((s) => s.conv.summaries);
   const drafts = useStore((s) => s.drafts);
   /** Черновики голосовых (G54, `voiceDrafts.ts`): «Черновик: Голосовое сообщение», если текстового черновика нет. */
-  const voiceDrafts = useVoiceDraftKeys();
+  const voiceOwner = useStore((s) => s.convCacheKey);
+  const voiceDrafts = useVoiceDraftKeys(voiceOwner ?? null);
+  useEffect(() => { if (voiceOwner) void loadVoiceDraftKeys(voiceOwner); }, [voiceOwner]);
   const outbox = useStore((s) => s.outbox);
   // Список ещё не пришёл (беседы без кеша) — пустым его не называем: иначе гусь мелькнул бы до ответа сервера.
   const listKnown = useStore((s) => s.convActive && s.conv.pts !== null);
@@ -1128,14 +1145,21 @@ export function DmSidebar() {
       return true;
     });
   }, [inArchive]);
-  const [query, setQuery] = useState('');
+  const [restoredSearch] = useState(() => meId && searchReturn?.context === searchContext ? searchReturn : undefined);
+  const [query, setQuery] = useState(() => restoredSearch?.query ?? '');
   const [findFocused, setFindFocused] = useState(false);
+  const [serverFilter, setServerFilter] = useState(() => restoredSearch?.serverId ?? '');
+  useEffect(() => {
+    if (searchReturn === restoredSearch) searchReturn = undefined;
+  }, [restoredSearch]);
   // Поиск из списка (G35, `gsearch1`): чипы «человек» / «дата», «Недавние» на устройстве; см. `DmListSearch.tsx`.
   const gsearch = useStore((s) => s.convActive && serverGlobalSearch(s.serverFeatures));
   const [chips, setChips] = useState<SearchChips>({});
   // Вкладки областей поиска «Все / Личные / Серверы» (G35, `srvsearch1`): состояние — здесь, правила — `scopeView`.
   const srvSearch = useStore((s) => s.convActive && serverGlobalSearch(s.serverFeatures) && serverServersSearch(s.serverFeatures));
-  const [scope, setScope] = useState<SearchScope>('all');
+  const searchAvailable = srvSearch || dms.length > 0;
+  const searchLabel = srvSearch ? 'Поиск по беседам и серверам' : 'Найти беседу';
+  const [scope, setScope] = useState<SearchScope>(() => restoredSearch?.scope ?? 'all');
   // Телефон (12.10, #218): при открытом поиске (и с пустым полем) — вкладки «Чаты / Медиа / Ссылки / Файлы / GIF / Голосовые» (Telegram Android
   // `SearchViewPager`, `DmSearchKinds.tsx`); новый поиск — снова с «Чатов».
   const [kindTab, setKindTab] = useState<PhoneSearchTab>('chats');
@@ -1198,7 +1222,7 @@ export function DmSidebar() {
     });
   }, [selecting]);
   // «Назад» Android при открытом поиске: сбросить запрос и чипы, снять фокус (эмулятор B1; у Telegram — закрывает поиск, а не приложение).
-  const searchOpen = phone && dms.length > 0 && (findFocused || !!query || hasChips(chips));
+  const searchOpen = phone && searchAvailable && (findFocused || !!query || hasChips(chips));
   /* Пока идёт поиск, капсулы вкладок нет (#218, Telegram Android `checkUi_mainTabsVisible`: `!searching`,
      `TA/ui/DialogsActivity.java:14023`): капсула — в `MainLayout`, поэтому знак — классом на корне (CSS `:root.gv-listsearch`). */
   useEffect(() => {
@@ -1237,6 +1261,7 @@ export function DmSidebar() {
       if (st.mobilePane === 'content' || st.settingsOpen || st.adminOpen || st.mobileProfileOpen) return false;
       setQuery('');
       setChips({});
+      setServerFilter('');
       blurFind();
       return true;
     }, () => {
@@ -1376,12 +1401,13 @@ export function DmSidebar() {
     [selectDm],
   );
   /* «Только аватары» (G34) — режим колонки списка бесед на ПК; у каналов сервера колонка всегда обычная. */
-  const narrowCol = useSidebarNarrow() && !phone;
+  const narrowAllowed = !srvSearch || dms.length > 0;
+  const narrowCol = useSidebarNarrow() && !phone && narrowAllowed;
   const listLines = useListLines();
   useEffect(() => {
-    setNarrowAllowed(true);
+    setNarrowAllowed(narrowAllowed);
     return () => setNarrowAllowed(false);
-  }, []);
+  }, [narrowAllowed]);
   const gestures = useDmListSwipe({
     listRef,
     enabled: phone && !selecting,
@@ -1447,8 +1473,15 @@ export function DmSidebar() {
         : undefined,
     [freqItems, freqHidden.hidden, freqHidden.hide, blockedUsers],
   );
-  // Телефон: «Все / Личные / Серверы» нет — в «Чатах» личные и серверные сообщения одним списком (как вкладка «Все»).
-  const sv = scopeView(phone ? 'all' : scope, q, chips, !!srvSearch);
+  const selectedServer = srvSearch ? servers?.find((s) => s.id === serverFilter) : undefined;
+  const baseScope = scopeView(phone ? 'all' : scope, q, chips, !!srvSearch);
+  // Сузить смешанную выдачу, не отменяя вкладку «Личные» или фильтры по вложениям.
+  const sv = baseScope.dm && baseScope.servers && (selectedServer || !dms.length)
+    ? scopeView('servers', q, chips, true)
+    : baseScope;
+  const canResume = restoredSearch?.context === searchContext && query === restoredSearch.query &&
+    scope === restoredSearch.scope && (selectedServer?.id ?? '') === restoredSearch.serverId;
+  const snapshot = canResume ? restoredSearch.snapshot : undefined;
   const listRows = searchHome || chipsOn || !sv.dm || kindHits ? [] : shown;
   /* Перетаскивание закреплённых (08.10, G02/G42, сервер `pinorder1`, `DmPinDrag.tsx`): в основном списке («Все» /
      системная папка) и в архиве, без поиска — общий порядок; в своей папке — её свой порядок (09.10, `pinorder2`, как
@@ -1482,6 +1515,12 @@ export function DmSidebar() {
     blurFind();
     open(id);
   };
+  const openServerFromSearch = (hit: ServerSearchHit, snapshot: ServerResultSnapshot) => {
+    searchReturn = { context: searchContext, query, scope, serverId: selectedServer?.id ?? '', snapshot };
+    recent.push({ kind: 'query', text: q });
+    blurFind();
+    void openServerHit(hit);
+  };
   const rowsOf = () => [...(listRef.current?.querySelectorAll<HTMLButtonElement>('.dm-row') ?? [])];
   const clearOnEscape = (e: KeyboardEvent<HTMLInputElement>) => {
     // ↓ из поиска — к первой найденной беседе (07.10, G14; как стрелка в поиске Telegram Desktop).
@@ -1498,6 +1537,7 @@ export function DmSidebar() {
     if (query) {
       e.preventDefault();
       setQuery('');
+      setServerFilter('');
       focusChat();
       return;
     }
@@ -1560,14 +1600,14 @@ export function DmSidebar() {
   /* Поле «Найти беседу» + чипы + вкладки областей поиска (G35). На ПК — над лентой, на телефоне — первой строкой ленты. */
   const findZone = (
     <>
-        {dms.length > 0 && (
+        {searchAvailable && (
           <div className={query ? 'dm-find has-q' : 'dm-find'}>
             {phone ? (
               <input
                 ref={findRef}
                 className="sheet-search"
-                placeholder="Найти беседу"
-                aria-label="Найти беседу"
+                placeholder={searchLabel}
+                aria-label={searchLabel}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onFocus={() => setFindFocused(true)}
@@ -1577,8 +1617,8 @@ export function DmSidebar() {
             ) : (
               <SettingsSearch
                 inputRef={findRef}
-                placeholder="Найти беседу"
-                aria-label="Найти беседу"
+                placeholder={searchLabel}
+                aria-label={searchLabel}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onFocus={() => setFindFocused(true)}
@@ -1598,6 +1638,7 @@ export function DmSidebar() {
                 onClick={() => {
                   setQuery('');
                   setChips({});
+                  setServerFilter('');
                   findRef.current?.focus();
                 }}
               >
@@ -1623,7 +1664,33 @@ export function DmSidebar() {
         ) : (
           !phone && sv.tabs && !searchHome && <DmSearchScopes scope={scope} onScope={setScope} />
         )}
+        {srvSearch && !kindHits && !chipsOn && (findFocused || !!q) && (
+          <div className="dm-empty muted">
+            {(sv.servers && !sv.dm) || !dms.length
+              ? 'Поиск по сообщениям доступных каналов этого инстанса.'
+              : 'Поиск по личным беседам и доступным каналам этого инстанса.'}
+          </div>
+        )}
+        {sv.servers && !kindHits && !!servers?.length && (
+          <div className="dm-find">
+            <select
+              className="sheet-search"
+              aria-label="Сервер для поиска"
+              value={selectedServer?.id ?? ''}
+              onChange={(e) => setServerFilter(e.target.value)}
+            >
+              <option value="">Все серверы</option>
+              {servers.map((server) => <option key={server.id} value={server.id}>{server.name}</option>)}
+            </select>
+          </div>
+        )}
     </>
+  );
+  // При пустой истории поиск остаётся доступен. Переносим «Написать» над выдачей, чтобы её не закрывала клавиатура.
+  const mobileCompose = phone && !dmOff && !selecting && !inArchive && (!searchOpen || dms.length === 0) && (
+    <button type="button" className={searchOpen ? 'head-icon' : 'dm-fab'} aria-label="Написать" title="Написать" onClick={() => openDmCompose()}>
+      <Icon name="edit" size={searchOpen ? 18 : 24} />
+    </button>
   );
   return (
     <div className={`channels${folderUi.strip ? ' dm-folders-on' : ''}${narrowCol ? ' dm-narrow' : ''}${listLines === 'three' ? ' dm-three' : ''}`}>
@@ -1648,18 +1715,19 @@ export function DmSidebar() {
         <strong>{headTitle}</strong>
         {/* Телефон (#218): поле поиска уехало с лентой — в шапке значок поиска, как у Telegram Android (`searchItem` при
             `animatorSearchButtonVisible`); тап — поле встаёт сверху и получает фокус. */}
-        {phone && findGone && dms.length > 0 && (
+        {phone && findGone && searchAvailable && (
           <button
             type="button"
             className="head-icon dm-find-btn"
-            title="Найти беседу"
-            aria-label="Найти беседу"
+            title={searchLabel}
+            aria-label={searchLabel}
             onClick={() => findRef.current?.focus({ preventScroll: true })}
           >
             <Icon name="search" size={22} />
           </button>
         )}
         {/* Сервер без бесед (`dmOff`, 09.10): писать некуда — кнопки «Написать» нет, в списке заглушка. */}
+        {searchOpen && mobileCompose}
         {!phone && !dmOff && (
           <button type="button" className="head-icon" title="Написать" aria-label="Написать" onClick={() => openDmCompose()}>
             <Icon name="edit" size={18} />
@@ -1684,7 +1752,7 @@ export function DmSidebar() {
         {/* Телефон (#218, Telegram Android `fragmentSearchField`, поля 7, `TA/ui/DialogsActivity.java:5338`): поле едет с лентой и
             гаснет по прокрутке (`--find-a`, `syncFindFade`); пока идёт поиск — прилипает сверху (`.on`); в режиме выбора — скрыто,
             но место держит (`.pick`), чтобы строки под пальцем не прыгали. */}
-        {phone && dms.length > 0 && (
+        {phone && searchAvailable && (
           <div ref={findZoneRef} className={`dm-find-zone${searchOpen ? ' on' : ''}${selecting ? ' pick' : ''}`}>
             {findZone}
           </div>
@@ -1697,7 +1765,7 @@ export function DmSidebar() {
             <div className="eg-sub">{DM_SERVER_UPDATE_TEXT}. Каналы и голос работают как обычно.</div>
           </div>
         )}
-        {phone && !dmOff && listKnown && dms.length === 0 && (
+        {phone && !dmOff && listKnown && dms.length === 0 && !searchOpen && (
           <div className="empty-goose">
             <Goose pose="wave" size={132} />
             <div className="eg-title">Бесед пока нет</div>
@@ -1803,7 +1871,9 @@ export function DmSidebar() {
         {/* Вкладка «Все» (08.10): личные и серверные сообщения одним списком по времени (`AllMessageHits`). */}
         {gsearch && !searchHome && !kindHits && sv.tabs && sv.dm && sv.servers && (
           <AllMessageHits
+            key={q.trim()}
             q={q}
+            resume={snapshot?.kind === 'all' ? snapshot.data : undefined}
             dms={dms}
             meId={meId}
             onOpenDm={(h) => {
@@ -1812,11 +1882,7 @@ export function DmSidebar() {
               blurFind();
               openSearchHit(h);
             }}
-            onOpenServer={(h) => {
-              recent.push({ kind: 'query', text: q });
-              blurFind();
-              void openServerHit(h);
-            }}
+            onOpenServer={(h, data) => openServerFromSearch(h, { kind: 'all', data })}
           />
         )}
         {gsearch && !searchHome && !kindHits && sv.dm && !(sv.tabs && sv.servers) && (
@@ -1835,25 +1901,18 @@ export function DmSidebar() {
         )}
         {gsearch && !searchHome && !kindHits && sv.servers && !sv.dm && (
           <ServerMessageHits
+            key={JSON.stringify([q.trim(), selectedServer?.id])}
             q={q}
             full={sv.serversFull}
+            serverId={selectedServer?.id}
+            resume={snapshot?.kind === 'servers' ? snapshot.data : undefined}
             onShowAll={() => setScope('servers')}
-            onOpen={(h) => {
-              recent.push({ kind: 'query', text: q });
-              blurFind();
-              void openServerHit(h);
-            }}
+            onOpen={(h, data) => openServerFromSearch(h, { kind: 'servers', data })}
           />
         )}
       </div>
 
-      {/* Телефон: плавающая «Написать» (design-step8 D1). Пока открыт поиск (фокус в поле или есть запрос), её нет —
-          клавиатура подняла бы её на результаты. Поля нет (бесед нет) — поиска нет, даже если фокус не успел уйти. В режиме выбора (G01) её тоже нет — как у Telegram Android в режиме действий. В архиве — тоже (`folderId != 0`, `TA/ui/DialogsActivity.java:8846`). */}
-      {phone && !dmOff && !selecting && !inArchive && !(dms.length > 0 && (findFocused || query)) && (
-        <button type="button" className="dm-fab" aria-label="Написать" title="Написать" onClick={() => openDmCompose()}>
-          <Icon name="edit" size={24} />
-        </button>
-      )}
+      {!searchOpen && mobileCompose}
       {compose.open && <NewDmSheet key={compose.seq} initialQuery={compose.query} />}
       <GroupDialogHost />
       <SharedMediaHost />

@@ -1,0 +1,43 @@
+.screen-viewer:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.voice-view > .voice-playback-unlock {
+  flex: none;
+  align-self: center;
+  margin: var(--sp-2);
+}
+
+.voice-controls > .voice-share-audio-status,
+.voice-controls > .voice-playback-unlock {
+  flex: 1 0 100%;
+}
+
+.voice-controls:has(> .voice-share-audio-status, > .voice-playback-unlock) {
+  flex-wrap: wrap;
+}
+
+/* Выше листа (1250) и галереи (1260). При подтверждении над ним остаётся только полоса звонка. */
+.call-scrim.call-scrim-top,
+.incoming-call-banner {
+  z-index: 1280;
+}
+
+.incoming-call-banner {
+  position: fixed;
+  inset: calc(var(--sa-t, 0px) + var(--sp-2)) var(--sp-2) auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  width: fit-content;
+  max-width: calc(100% - 2 * var(--sp-2));
+  margin-inline: auto;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-2);
+  box-shadow: var(--sh-3);
+}

@@ -6,7 +6,7 @@ import type {
   ReactNode,
   Ref,
 } from 'react';
-import { usePhoneLayout } from '../phoneLayout';
+import { usePhoneLayout as useSinglePaneSettings } from '../phoneLayout';
 import { Icon, type IconName } from './Icon';
 
 /**
@@ -27,6 +27,9 @@ import { Icon, type IconName } from './Icon';
  */
 
 /** Какое окно. От него размер на ПК и прежние классы семейства, на которые опираются стили содержимого. */
+/** Панели сменяют друг друга и в узком окне настольного клиента. */
+export { useSinglePaneSettings };
+
 export type SettingsWindowVariant = 'user' | 'server' | 'channel' | 'admin';
 
 // 🔴 Классы — ровно прежние: `admin` и `channel-settings` несут стили содержимого (таблицы админки, формы канала),
@@ -102,6 +105,9 @@ export interface SettingsRailProps {
    * иначе «что это за окно» читается только по выделенной строке.
    */
   search?: ReactNode;
+  /** Выдача поиска занимает место списка разделов. */
+  results?: ReactNode;
+  titleId?: string;
   /** Подпись списка разделов для читалок: «Разделы настроек сервера». */
   label: string;
   onClose: () => void;
@@ -111,13 +117,13 @@ export interface SettingsRailProps {
   children: ReactNode;
 }
 
-export function SettingsRail({ title, named, glyph, search, label, onClose, onListKeyDown, children }: SettingsRailProps) {
+export function SettingsRail({ title, named, glyph, search, results, titleId, label, onClose, onListKeyDown, children }: SettingsRailProps) {
   /* Телефон (#218): список разделов — отдельный экран, и закрывает его не «✕» справа, а стрелка «←» слева от названия, как в
      настройках Telegram (`ActionBar` с `BACK`, `TA/ui/SettingsActivity`). Та же кнопка, тот же `onClose`; на ПК — по-прежнему «✕». */
-  const phone = usePhoneLayout();
+  const phone = useSinglePaneSettings();
   return (
     <div className="set-rail">
-      <div className={`${search ? 'set-rail-head' : 'set-rail-title'}${phone ? ' back-left' : ''}`}>
+      <div id={titleId} className={`${search ? 'set-rail-head' : 'set-rail-title'}${phone ? ' back-left' : ''}`}>
         {phone && (
           <button type="button" className="icon-close icon-back" title="Закрыть" aria-label="Закрыть" onClick={onClose}>
             <Icon name="chevron-left" size={24} />
@@ -142,9 +148,13 @@ export function SettingsRail({ title, named, glyph, search, label, onClose, onLi
         )}
       </div>
       {search}
-      <div className="set-rail-list" role="tablist" aria-label={label} aria-orientation="vertical" onKeyDown={onListKeyDown}>
-        {children}
-      </div>
+      {results ? (
+        <div className="set-rail-list">{results}</div>
+      ) : (
+        <div className="set-rail-list" role="tablist" aria-label={label} aria-orientation="vertical" onKeyDown={onListKeyDown}>
+          {children}
+        </div>
+      )}
     </div>
   );
 }
@@ -220,13 +230,15 @@ export function RailAnchor({ on = false, changed, unseen, children, ...rest }: R
 export interface SettingsSearchProps extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> {
   inputRef?: Ref<HTMLInputElement>;
   /** Клавиши, которые ставят курсор в поиск. */
-  shortcut?: string;
+  shortcut?: string | false;
+  onClear?: () => void;
 }
 
-/** Поиск по настройкам — первая строка рельса. Находки показывает окно (`set-results` под шапкой раздела). */
+/** Поиск по настройкам — первая строка рельса. */
 export function SettingsSearch({
   inputRef,
   shortcut = 'Ctrl K',
+  onClear,
   value,
   placeholder = 'Поиск',
   'aria-label': ariaLabel = 'Поиск по настройкам',
@@ -236,7 +248,12 @@ export function SettingsSearch({
     <div className="set-search">
       <Icon name="search" size={15} />
       <input ref={inputRef} value={value} placeholder={placeholder} aria-label={ariaLabel} {...input} />
-      <kbd>{shortcut}</kbd>
+      {onClear && value && (
+        <button type="button" className="icon-close" title="Очистить поиск" aria-label="Очистить поиск" onClick={onClear}>
+          <Icon name="close" size={16} />
+        </button>
+      )}
+      {shortcut && <kbd>{shortcut}</kbd>}
     </div>
   );
 }
@@ -257,13 +274,14 @@ export interface SettingsHeadProps {
   actions?: ReactNode;
   /** Телефон: «назад» к списку разделов (на ПК кнопки нет). */
   onBack: () => void;
+  backLabel?: string;
   onClose: () => void;
 }
 
-export function SettingsHead({ title, titleId, sub, changed, onShowChanged, actions, onBack, onClose }: SettingsHeadProps) {
+export function SettingsHead({ title, titleId, sub, changed, onShowChanged, actions, onBack, backLabel = 'К разделам', onClose }: SettingsHeadProps) {
   return (
     <div className="set-head">
-      <button type="button" className="set-back" onClick={onBack} aria-label="К разделам">
+      <button type="button" className="set-back" onClick={onBack} aria-label={backLabel}>
         <Icon name="chevron-left" size={18} />
       </button>
       <div className="set-head-text">

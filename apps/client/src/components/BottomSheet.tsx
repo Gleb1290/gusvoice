@@ -16,6 +16,7 @@ export function BottomSheet({
   subtitle,
   onClose,
   onBack,
+  inline = false,
   page = false,
   children,
 }: {
@@ -28,6 +29,8 @@ export function BottomSheet({
    * Экран на всю высоту вместо листа снизу (#218, «Новое сообщение» как `ContactsActivity` Telegram Android: фрагмент поверх
    * списка, полоса 56 со стрелкой «назад» и заголовком). Без ручки и жеста вниз; Esc и системная «Назад» — как у листа.
    */
+  /** Родитель уже создаёт портал, который можно перенести в мини-окно. */
+  inline?: boolean;
   page?: boolean;
   children: React.ReactNode;
 }) {
@@ -99,8 +102,9 @@ export function BottomSheet({
     snapBack();
   };
 
+  const renderSheet = (content: React.ReactElement) => inline ? content : createPortal(content, document.body);
   if (page)
-    return createPortal(
+    return renderSheet(
       <div className="sheet-scrim page">
         <div className="sheet page" role="dialog" aria-modal="true" aria-label={typeof title === 'string' ? title : undefined}>
           <div className="sheet-page-bar">
@@ -112,10 +116,9 @@ export function BottomSheet({
           <div className="sheet-body">{children}</div>
         </div>
       </div>,
-      document.body,
     );
 
-  return createPortal(
+  return renderSheet(
     <div className="sheet-scrim" onClick={onClose}>
       <div
         className="sheet"
@@ -150,7 +153,6 @@ export function BottomSheet({
         <div className="sheet-body">{children}</div>
       </div>
     </div>,
-    document.body,
   );
 }
 

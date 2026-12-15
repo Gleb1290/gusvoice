@@ -43,7 +43,7 @@ import { SidebarResizer } from './SidebarResizer';
 import { PokeModal } from './PokeModal';
 import { ServerClosedModal } from './ServerClosedModal';
 import { ToastHost } from './ToastHost';
-import { CallBar, CallLayer } from './CallLayer';
+import { CallBar } from './CallLayer';
 import { UserSettingsModal } from './UserSettingsModal';
 import { VoiceChannelView } from './VoiceChannelView';
 import { VoiceConnection } from './VoiceConnection';
@@ -63,7 +63,7 @@ function orderedTextChannels(b: ServerBootstrap): Channel[] {
   return [...inCat(null), ...cats.flatMap((c) => inCat(c.id))];
 }
 
-export function MainLayout({ connectionScreen }: { connectionScreen?: ReactNode } = {}) {
+export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?: ReactNode; callLayer?: ReactNode } = {}) {
   const recovering = connectionScreen != null;
   // Выключатель общий (`cheatSheet.ts`): к шпаргалке зовут и клавишей `?`, и кнопкой из шапки.
   const cheatOpen = useCheatSheetOpen();
@@ -96,18 +96,19 @@ export function MainLayout({ connectionScreen }: { connectionScreen?: ReactNode 
   const phone = usePhoneLayout();
   const incomingPoke = useStore((s) => s.incomingPoke);
   /**
-   * Приветствие экономики (03.09). Само открывается ОДИН РАЗ: экономика на этом сервере включена, а в
-   * профиле нет отметки «видел». Отметку ставит само окно при закрытии; на случай, если запрос не
-   * дошёл, сессионный `welcomeDismissed` не даёт окну выскочить второй раз до перезапуска.
-   * Повторно — по просьбе: кнопка в кошельке и на стенде через `economyWelcomeOpen` в сторе.
+   * Новичок видит ссылку под балансом. Полная история открывается только по запросу.
+   * Пока человек осваивается, не накрываем первое посещение автоматическими итогами.
    */
   const me = useStore((s) => s.user);
   const economyEnabledHere = useStore((s) => !!(s.bootstrap && s.economy[s.bootstrap.server.id]?.enabled));
   const welcomeRequested = useStore((s) => s.economyWelcomeOpen);
   const setWelcomeRequested = useStore((s) => s.setEconomyWelcomeOpen);
-  const [welcomeDismissed, setWelcomeDismissed] = useState(false);
-  const welcomeOpen =
-    welcomeRequested || (economyEnabledHere && !!me && !me.economyWelcomeSeen && !welcomeDismissed);
+  const [welcomeDismissed, setWelcomeDismissed] = useState<string | null>(null);
+  const [introFinished, setIntroFinished] = useState<string | null>(null);
+  const introKey = JSON.stringify([instanceEpoch, me?.id]);
+  const offerIntro = economyEnabledHere && !!me && !me.economyWelcomeSeen && welcomeDismissed !== introKey;
+  const welcomeOpen = welcomeRequested || (offerIntro && introFinished !== introKey);
+
   /**
    * Карточка перерасчёта сезона (28.10, `RecountNotice.tsx`): снимок экономики текущего сервера несёт
    * `recount` — значит, есть непросмотренная доплата. Закрытие ставит отметку на сервере (сама карточка по
@@ -249,14 +250,21 @@ export function MainLayout({ connectionScreen }: { connectionScreen?: ReactNode 
   /* Телефон, вкладка «Серверы» (#218): СПИСОК серверов — пока сервер не выбран или человек вернулся «Назад» из его каналов
      (`serverListOpen`); иначе каналы открытого сервера. Раньше вместо списка была лента квадратов сверху и пустое «Выбери сервер». */
   const serverListShown = phone && !isDm && (serverListOpen || !currentServerId);
+  const [rosterDrawer, setRosterDrawer] = useState(false);
+  const showMembers = !isDm && !!bootstrap;
+  const compact = showMembers && !phone && rosterDrawer;
+
   const sidebar = isDm ? (
     <DmSidebar key={`dm${instanceEpoch}`} />
   ) : serverListShown ? (
     <PhoneServerList key={`sl${instanceEpoch}`} />
   ) : (
-    <ChannelSidebar key={`ch${instanceEpoch}`} />
+    <ChannelSidebar key={`ch${instanceEpoch}`} onCompactChange={setRosterDrawer}
+      intro={offerIntro && !welcomeRequested ? (
+        <EconomyWelcome compact onClose={() => setWelcomeDismissed(introKey)} />
+      ) : null}
+      roster={compact ? <ServerMembersPanel /> : null} />
   );
-  const showMembers = !isDm && !!bootstrap;
 
   const content = isDm ? (
     <div className="content" key={`dmc${instanceEpoch}`}>
@@ -310,7 +318,7 @@ export function MainLayout({ connectionScreen }: { connectionScreen?: ReactNode 
   useSwipeBack(!recovering && phone && mobilePane === 'content' && (isDm ? !!dm : channel?.type === 'text'), goBack);
 
   const appClass = ['app', `m-${mobilePane}`];
-  if (showMembers) appClass.push('has-members');
+  if (showMembers && !compact) appClass.push('has-members');
   if (voice) appClass.push('in-voice');
   if (showMembers && mobileMembersOpen) appClass.push('m-members-open');
   // Mobile: viewing the voice channel you're connected to = a full-screen call (design-step8 B1). The
@@ -351,7 +359,7 @@ export function MainLayout({ connectionScreen }: { connectionScreen?: ReactNode 
     !settingsOpen &&
     !adminOpen &&
     !cheatOpen &&
-    !welcomeOpen &&
+    !welcomeRequested &&
     !mobileMembersOpen &&
     !mobileProfileOpen &&
     !incomingPoke;
@@ -386,7 +394,8 @@ export function MainLayout({ connectionScreen }: { connectionScreen?: ReactNode 
           {content}
         </>
       )}
-      {showMembers && <ServerMembersPanel key={`m${instanceEpoch}`} />}
+      {showMembers && !compact && <ServerMembersPanel key={`m${instanceEpoch}`} />}
+
       {/* Mobile: a back affordance to return from an open chat/voice to the list pane. Раунд 12: в режиме выделения ленты
           ЛС — крестик «Выйти из выделения» на том же месте (макет `Phone`, `.mobile-back` с `close`); в виде «Отложенные»
           (порция 8) — та же стрелка, но «К беседе» (макет `Phone` с `screen=sched`). */}
@@ -430,10 +439,13 @@ export function MainLayout({ connectionScreen }: { connectionScreen?: ReactNode 
       <ChatSwitchHost />
       <ContactEditHost />
       <DesktopKeysHost />
-      {welcomeOpen && (
+      {offerIntro && introFinished !== introKey && (
+        <WelcomeGrace introKey={introKey} finish={setIntroFinished} />
+      )}
+      {welcomeRequested && (
         <EconomyWelcome
           onClose={() => {
-            setWelcomeDismissed(true);
+            setWelcomeDismissed(introKey);
             setWelcomeRequested(false);
           }}
         />
@@ -461,7 +473,7 @@ export function MainLayout({ connectionScreen }: { connectionScreen?: ReactNode 
       {/* Тык — поверх ВСЕГО, включая открытые настройки: его смысл в том, чтобы заметили сразу. */}
       <PokeModal />
       {/* Звонок 1:1 в ЛС (С5, `calls1`): входящий и экран звонка — поверх всего, как тык; медиа звонка живёт здесь же. */}
-      <CallLayer />
+      {callLayer}
       <GooseBonusHost presentationAllowed={goosePresentationAllowed} />
       {/* «Активности» голоса и сцена колеса гусей-пиратов (ГусКоины 2): открытое живёт в сторе, кнопки — в доке голоса. */}
       <ActivitiesHost />
@@ -478,4 +490,13 @@ export function MainLayout({ connectionScreen }: { connectionScreen?: ReactNode 
       <ToastHost />
     </div>
   );
+}
+
+/** Откладываем автоматические окна только при первом знакомстве, даже если список каналов свёрнут. */
+function WelcomeGrace({ introKey, finish }: { introKey: string; finish: (key: string) => void }) {
+  useEffect(() => {
+    const timer = window.setTimeout(() => finish(introKey), 15000);
+    return () => window.clearTimeout(timer);
+  }, [finish, introKey]);
+  return null;
 }

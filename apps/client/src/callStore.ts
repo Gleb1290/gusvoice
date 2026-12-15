@@ -30,12 +30,20 @@ export interface CallPeer {
   avatarUrl: string | null;
 }
 
+export interface CallMicrophone {
+  status: 'connecting' | 'off' | 'live' | 'denied' | 'unavailable' | 'disconnected';
+  label: string;
+  action?: string;
+}
+
 interface CallState {
   call: DmCall | null;
   /** Пропуск в комнату — только у устройства, которое ведёт звонок. */
   join: Pick<CallJoinResponse, 'url' | 'token' | 'room'> | null;
   peer: CallPeer | null;
   muted: boolean;
+  microphone: CallMicrophone | null;
+  microphoneRevision: number;
   /** Медиа подключено и собеседник в комнате — с этого момента идёт счётчик. */
   connected: boolean;
   /** Телефон: экран звонка развёрнут (свёрнут — полоса над лентой). */
@@ -61,6 +69,8 @@ interface CallState {
   apply: (call: DmCall | null) => void;
   resync: () => Promise<void>;
   setMuted: (muted: boolean) => void;
+  setMicrophone: (join: NonNullable<CallState['join']>, microphone: CallMicrophone) => void;
+  toggleMicrophone: () => void;
   setConnected: (connected: boolean) => void;
   setExpanded: (expanded: boolean) => void;
   setCamera: (camera: boolean) => void;
@@ -70,7 +80,7 @@ interface CallState {
 }
 
 /** Медиа звонка — в исходное (новый звонок, конец звонка). */
-const NO_VIDEO = { camera: false, screen: false, facing: 'user' as const, localVideo: null, remoteVideo: null, remoteScreen: false };
+const NO_VIDEO = { microphone: null, camera: false, screen: false, facing: 'user' as const, localVideo: null, remoteVideo: null, remoteScreen: false };
 
 function me(): string | undefined {
   return useStore.getState().user?.id;
@@ -104,6 +114,7 @@ export const useCall = create<CallState>((set, get) => ({
   join: null,
   peer: null,
   muted: false,
+  microphoneRevision: 0,
   connected: false,
   expanded: true,
   ended: null,
@@ -213,6 +224,14 @@ export const useCall = create<CallState>((set, get) => ({
   },
 
   setMuted: (muted) => set({ muted }),
+  setMicrophone: (join, microphone) => {
+    if (get().join === join && get().microphone !== microphone) set({ microphone });
+  },
+  toggleMicrophone: () => {
+    const { join, microphone, microphoneRevision } = get();
+    if (!join || !microphone?.action) return;
+    set({ muted: microphone.status === 'live', microphoneRevision: microphoneRevision + 1 });
+  },
   setConnected: (connected) => set({ connected }),
   setExpanded: (expanded) => set({ expanded }),
   setCamera: (camera) => set({ camera }),

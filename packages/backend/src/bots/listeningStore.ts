@@ -162,6 +162,13 @@ export async function eligibleListeningBots(channelId: string, participants: rea
 }
 
 export async function listeningBotsForUser(channelId: string, userId: string) {
+  // Most rooms have never enabled a listening bot. Their periodic consent check
+  // can finish locally, even while the media server is slow to answer.
+  const [configured] = await db.select({ id: botListeningChannels.botId }).from(botListeningChannels)
+    .innerJoin(bots, eq(bots.userId, botListeningChannels.botId))
+    .where(and(eq(botListeningChannels.channelId, channelId), eq(bots.listeningAllowed, true), isNull(bots.disabledAt)))
+    .limit(1);
+  if (!configured) return [];
   const candidates = await eligibleListeningBots(channelId, await listListeningRoom(channelId));
   if (!candidates.length) return [];
   const existing = await db.select({ id: botListeningConsents.botId, allowed: botListeningConsents.allowed })

@@ -52,13 +52,14 @@ import { usePhoneLayout } from '../phoneLayout';
 import { playSound } from '../sounds';
 import { useStore } from '../store';
 import { clockLabel } from '../wheelRules';
-import { Die, Duelist } from './DuelArt';
+import { CabinScenery, Die, Duelist } from './DuelArt';
 import { BottomSheet } from './BottomSheet';
 import { applyDuelReply, CountRing, duelFailText, useDuelPeople, useNowTick } from './Duel';
 import { Icon } from './Icon';
 import { GameRules } from './GameRules';
 import { TwentyOneBoard } from './TwentyOneBoard';
 import { DiceBoard } from './DiceBoard';
+import './gameParrots.css';
 
 /**
  * Сцена «Гусиная дуэль» (ГусКоины 2, этап 3 — кубики; этап 4 — «Камень-ножницы-бумага» `RpsBoard` и «Жадный гусь»
@@ -405,7 +406,7 @@ export default function DuelScene({
   const pot = d ? duelPot(d.amount, d.feePercent) : null;
 
   const body = (
-    <div className="dc-body">
+    <div className={d && d.game !== 'greedy' ? 'dc-body dc-cabin' : 'dc-body'}>
       <div className="dc-toolbar">
         <span className="dc-mode-label">{trainer ? 'Тренировка · без ставки' : d ? `Ставка ${d.amount} с каждого` : 'Гусиная дуэль'}</span>
         {d && duelGameKnown(d.game) && <GameRules game={d.game} onOpen={() => trainer ? training.pause() : series.active && void series.control('pause')}>
@@ -452,7 +453,7 @@ export default function DuelScene({
       </div>}
 
       {d && d.game === 'rps' && d.rps && (
-        <RpsBoard view={view!} mySide={mySide} people={people} now={now} busy={busy} phone={phone} coin={coin} onMove={(m) => void move(m)} />
+        <RpsBoard scenery={<CabinScenery />} view={view!} mySide={mySide} people={people} now={now} busy={busy} phone={phone} coin={coin} onMove={(m) => void move(m)} />
       )}
       {d && d.game === 'greedy' && d.greedy && (
         <GreedyBoard
@@ -469,9 +470,18 @@ export default function DuelScene({
         />
       )}
       {d?.game === 'twentyone' && d.twentyOne && (
-        <TwentyOneBoard duel={d} mySide={mySide} people={people} phone={phone} busy={busy} onMove={(m) => void move(m)} />
+        <TwentyOneBoard
+          scenery={<><CabinScenery /><DuelReferee finalDraw={d.state === 'settled' && !d.winnerId} /></>}
+          duel={d} mySide={mySide} people={people} phone={phone} busy={busy} onMove={(m) => void move(m)}
+        />
       )}
-      {d?.game === 'dice' && <DiceBoard duel={d} mySide={mySide} people={people} phone={phone} busy={busy} now={now} skew={skew} stateNote={status.small} onRoll={() => void act('roll')} />}
+      {d?.game === 'dice' && (
+        <DiceBoard
+          scenery={<><CabinScenery /><DuelReferee /></>}
+          duel={d} mySide={mySide} people={people} phone={phone} busy={busy} now={now} skew={skew} stateNote={status.small}
+          onRoll={() => void act('roll')}
+        />
+      )}
       </div>
       <div className="dc-summary">
       {d?.state === 'settled' && winnerName && d.payout !== null && (
@@ -551,7 +561,7 @@ export default function DuelScene({
 
   if (phone) {
     return (
-      <BottomSheet page title={`${duelGameTitle(d?.game ?? 'dice')} · ${trainer ? 'С капитаном' : 'Гусиная дуэль'}`} onClose={() => void leave(onClose)} onBack={() => void leave(onBack)}>
+      <BottomSheet page title={duelGameTitle(d?.game ?? 'dice')} onClose={() => void leave(onClose)} onBack={() => void leave(onBack)}>
         {body}
       </BottomSheet>
     );
@@ -665,12 +675,74 @@ function useFresh(key: string, count: number, ms: number, onFresh: () => void | 
 /** Сколько держится раскрытие рук КНБ ярко (потом прошлый раунд тускнеет, как старые кости). */
 const RPS_REVEAL_MS = 2_500;
 
+type RefereeReaction = 'ready-left' | 'ready-right' | 'left' | 'right' | 'draw' | 'idle';
+
+/** The pole is tucked into the far wing. The feet stay planted as the wings and head move. */
+function DuelReferee({ reaction = 'idle', finalDraw = false }: { reaction?: RefereeReaction; finalDraw?: boolean }) {
+  return (
+    <svg className="duel-referee" viewBox="0 0 366 384" role="img" aria-label="Судья — зелёный попугай"
+      focusable="false" data-reaction={reaction} data-final-draw={finalDraw || undefined}
+      stroke="#080827" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round">
+      <g fill="#ffa600">
+        <path d="M136 327q3 12-1 18-21-2-17 8 3 6 13 1 11 0 15 9 10 8 12-1 1-4-3-7 12 13 16 4 3-10-25-16l8-18z" />
+        <path d="M204 321l-1 18q-23 4-12 14 6 3 16-2 12 0 18 7 11 7 13-1 1-4-4-8 12 10 12 1-1-12-29-12l10-17z" />
+      </g>
+      <g className="referee-tail">
+        <path fill="#213568" d="M109 291C87 269 61 235 43 237c-19 1-8 21 9 34-23-18-43-13-33 5 5 9 19 17 34 22-25-7-28 3-15 13 17 14 47 12 81-4z" />
+        <path fill="#40dd86" stroke="none" d="M110 294c-31-22-48-54-52-43-7 14 9 29 20 35-33-23-41-20-33-4 5 9 18 15 34 20-30-10-31 6-20 13 13 9 38 1 57-12z" />
+      </g>
+      <g className="referee-signal">
+        <path fill="#213568" d="M206 199c24-13 57-43 83-51 26-9 31 1 19 16 20-9 24 6 9 18 17 2 7 23-10 33 12 10-5 24-19 18 20 14-1 25-16 13 10 18-9 26-22 12-15 4-35-23-44-59z" />
+        <path fill="none" strokeWidth="14" d="M283 71l34 140" />
+        <path fill="none" stroke="#efac49" strokeWidth="6" d="M283 71l34 140" />
+        <g className="referee-pennant">
+          <path fill="#ff322e" d="M288 73l61 31-48 27z" />
+          <path fill="#e61921" stroke="none" d="M299 116l43-12-40 23z" />
+        </g>
+        <path fill="#0aa975" stroke="none" d="M208 198c30-13 62-44 87-50 17-5 20 3 8 15l-14 8c34-20 45 4 12 16l-12 5c25-11 30 9 4 19l-15 4c18 11 0 32-19 22l-5-3c11 19 0 24-11 15-15-13-27-33-35-51z" />
+        <path fill="#40dd86" stroke="none" d="M210 197c34-15 62-45 87-50 23-5 10 12-7 23l-20 17c27-18 41-15 33-5-6 7-20 12-31 17 19-4 26 9 3 16l-15 1c16 10 4 22-10 17z" />
+        <path fill="#ffda38" stroke="none" d="M221 194c10-4 28-17 40-25 16 15 10 25-4 24 24 8 13 23-1 18 11 17 0 23-11 17l-15-10z" />
+      </g>
+      <path fill="#40dd86" d="M156 188c30-17 51-5 63 18 30 24 43 52 34 81-9 29-34 46-62 47-19 10-53 8-66-7-11-8-17-20-17-33-14-35 7-87 48-106z" />
+      <path fill="#079d70" stroke="none" d="M254 262c11 42-38 69-76 65l3-7-16 12-23 1 5-7-15 5c13 10 38 12 58 3 32-1 65-22 66-55z" />
+      <g className="referee-head">
+        <path fill="#40dd86" d="M172 64c-4-31-31-52-53-45-21 7 8 22 18 32-26-16-47-5-44 7 3 8 14 10 28 10-30 6-35 31-2 20-24 19-37 47-29 71l7-9c-9 21 0 39 15 46 15 9 36 7 58 7l41 2c-2-11 17-20 28-30 20-17 14-37 4-54-11-24-23-41-51-53-7-3-14-4-20-4z" />
+        <path fill="#40dd86" stroke="none" d="M165 191h42l4 14 11 15-64-4z" />
+        <path fill="#fdf8ee" stroke="none" d="M113 172c-4-6-2-13 3-18-10-12-4-40 12-55 19-16 44-8 54 17l12-5c-8-23-4-31 5-34 14-5 32 19 44 43 18 28 0 45-18 57l-14 13c-28 5-48 6-62 1-19-2-25-9-27-19z" />
+        <g fill="#ffad98" stroke="none">
+          <ellipse cx="137" cy="167" rx="12" ry="9" transform="rotate(-16 137 167)" />
+          <ellipse cx="237" cy="134" rx="8" ry="9" transform="rotate(18 237 134)" />
+        </g>
+        <path fill="none" strokeWidth="4" d="M131 122q7-11 17-10m57-10q4-13 12-10" />
+        <g className="parrot-open-eyes" stroke="none">
+          <path fill="#080827" d="M132 155c-5-14 5-26 17-26 10 0 18 7 19 16-12 1-24 5-36 10zm79-22c-6-8-3-22 6-25 7-3 15 4 16 13-8 0-17 6-22 12z" />
+          <path fill="white" d="M145 133c10-2 17 3 22 10l-9 2c-2-6-7-10-13-12zm73-22c5-1 10 3 13 9l-7 3c-1-6-3-9-6-12z" />
+          <g className="referee-glints" fill="white">
+            <circle cx="142" cy="140" r="3" /><circle cx="215" cy="118" r="2.5" />
+          </g>
+        </g>
+        <path className="parrot-eyelids" fill="none" strokeWidth="3.5" d="M133 149q16 4 29-8m47-15q9 1 19-9" />
+        <path fill="#ef651a" stroke="#391b12" strokeWidth="3" d="M174 151c5 24 29 34 38 12l-17-11z" />
+        <path fill="#ff9e00" stroke="#391b12" strokeWidth="3" d="M171 154c14-8 9-27 21-29 16-3 29 14 31 27 1 9-3 17-7 20-6-17-15-4-30-9z" />
+        <circle cx="192" cy="139" r="2.5" fill="#391b12" stroke="none" />
+      </g>
+      <g className="referee-near-wing">
+        <path fill="#213568" d="M92 271c2-29 26-62 51-66 27-4 45 21 49 43 4 27-12 42-32 52-12 7-21 9-18 1-27 20-39 9-28-6-21 9-38 3-22-13l9-10z" />
+        <path fill="#009866" stroke="none" d="M100 260c9-30 28-52 47-53 29-3 44 24 43 50-2 19-17 31-30 37-8 4-10-2-5-12-20 21-36 22-28-1-18 15-30 12-20-3-18 9-16-7-7-18z" />
+        <path fill="#ffda38" stroke="none" d="M100 238c11-18 31-33 47-32 24 0 36 17 43 37 7 22-8 26-17 9-2 21-19 27-27 1-9 20-30 15-28-4-15 15-30 9-18-11z" />
+        <path fill="#40dd86" stroke="none" d="M105 231c12-17 27-26 42-25 20 0 33 13 39 26 0 8-9 9-14-1-1 14-16 17-22-2-9 18-24 19-24 0-10 10-23 10-21 2z" />
+      </g>
+    </svg>
+  );
+}
+
 /**
  * «Камень-ножницы-бумага» (этап 4): два игрока, счёт до `RPS_WINS` между ними, руки последнего раунда. Ход скрыт:
  * у соперника до раскрытия — только «готов», своя рука — из личного ответа (`myHand`). Новый раунд в `rps.rounds` —
  * обе руки открываются разом (`.rps-hand.reveal`, без движения при `prefers-reduced-motion`) и звук `rpsReveal`.
  */
 function RpsBoard({
+  scenery,
   view,
   mySide,
   people,
@@ -680,6 +752,7 @@ function RpsBoard({
   coin,
   onMove,
 }: {
+  scenery: ReactNode;
   view: DuelView;
   mySide: DuelSide | null;
   people: People;
@@ -698,6 +771,14 @@ function RpsBoard({
     if (!useStore.getState().selfDeafened) playSound('rpsReveal');
   });
   const revealing = fresh !== null;
+  let refereeReaction: RefereeReaction = 'idle';
+  if (revealing) {
+    refereeReaction = last?.winner === 'challenger' ? 'left' : last?.winner === 'target' ? 'right' : 'draw';
+  } else if (d.state === 'settled') {
+    refereeReaction = d.winnerId === d.challengerId ? 'left' : d.winnerId === d.targetId ? 'right' : 'draw';
+  } else if (playing && rps.ready.challenger !== rps.ready.target) {
+    refereeReaction = rps.ready.challenger ? 'ready-left' : 'ready-right';
+  }
   const left = duelLeftMs(d.moveUntil ?? null, view.skewMs, now);
 
   const player = (side: DuelSide) => {
@@ -720,8 +801,8 @@ function RpsBoard({
     }
     const roundWon = revealing && last?.winner === side;
     return (
-      <div className={`dc-player rps-player${mine ? ' me' : ''}${won ? ' won' : ''}${lost ? ' lost' : ''}`}>
-        <Duelist side={side} who={who} phone={phone} mine={mine} won={won} lost={lost} />
+      <div className={`dc-player rps-player${mine ? ' me' : ''}${won ? ' won' : ''}${lost ? ' lost' : ''}${roundWon ? ' dice-round-won' : ''}`}>
+        <Duelist cabin side={side} who={who} phone={phone} mine={mine} won={won} lost={lost} />
         <span className="dc-name" title={who.name}>{mine ? `${who.name} (ты)` : who.name}</span>
         <span className="rps-wins" aria-label={`побед: ${rps.wins[side]} из ${RPS_WINS}`}>
           {Array.from({ length: RPS_WINS }, (_, i) => (
@@ -755,8 +836,9 @@ function RpsBoard({
       </div>
       <div className="dc-arena">
         {player('challenger')}
+        {scenery}
+        <DuelReferee reaction={refereeReaction} />
         <div className="dc-judge">
-          <img src={judgeUrl} alt="Судья — зелёный попугай" draggable={false} />
           <span className="rps-score" aria-label="Счёт партии">
             {rps.wins.challenger} : {rps.wins.target}
           </span>
@@ -766,7 +848,7 @@ function RpsBoard({
         </div>
         {player('target')}
       </div>
-      <div className="dc-turn-controls"><p className="dc-move-status" role="status">{revealing ? "Раунд завершён · следующий начнётся после раскрытия" : !playing ? "Партия завершена" : mySide && rps.ready[mySide] ? "Ход принят · ждём соперника" : "Выбери руку"}</p>
+      <div className="dc-turn-controls"><p className="dc-move-status" role="status">{revealing ? 'Сравниваем руки' : !playing ? 'Партия завершена' : mySide && rps.ready[mySide] ? 'Ждём соперника' : `Игра до ${RPS_WINS} побед`}</p>
         <div className="rps-picks" role="group" aria-label="Твой ход">
           <CountRing leftMs={left} totalMs={DUEL_MOVE_MS} size={28} />
           {RPS_PICK_ORDER.map((h) => (

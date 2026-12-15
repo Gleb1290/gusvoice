@@ -620,6 +620,7 @@ interface State extends ConvActions {
   mobileProfileOpen: boolean;
   /** Whether the user-settings modal is open (lifted to the store so the mobile nav can open it). */
   settingsOpen: boolean;
+  settingsEntry?: 'profile';
   /** Приветствие экономики открыто ПО ПРОСЬБЕ (кошелёк, стенд); авто-показ первого раза решает MainLayout. */
   economyWelcomeOpen: boolean;
   /** Whether the admin panel is open (lifted to the store so BOTH the desktop rail button and the
@@ -791,7 +792,7 @@ interface State extends ConvActions {
   openServersTab: (wasActive: boolean) => void;
   setMobileMembersOpen: (open: boolean) => void;
   setMobileProfileOpen: (open: boolean) => void;
-  setSettingsOpen: (open: boolean) => void;
+  setSettingsOpen: (open: boolean, entry?: 'profile') => void;
   setEconomyWelcomeOpen: (open: boolean) => void;
   setAdminOpen: (open: boolean, instanceId?: string | null) => void;
   setSearchOpen: (open: boolean) => void;
@@ -1984,7 +1985,7 @@ export const useStore = create<State>((set, get) => ({
   },
   setMobileMembersOpen: (open) => set({ mobileMembersOpen: open }),
   setMobileProfileOpen: (open) => set({ mobileProfileOpen: open }),
-  setSettingsOpen: (open) => set({ settingsOpen: open }),
+  setSettingsOpen: (open, entry) => set({ settingsOpen: open, settingsEntry: open ? entry : undefined }),
   setEconomyWelcomeOpen: (open) => set({ economyWelcomeOpen: open }),
   // Закрытие НЕ сбрасывает `adminInstanceId`: ответ, долетевший после закрытия (сохранили и сразу закрыли), перечитывает
   // своё у дома, а не уходит к соседу гостевым токеном. Сбрасывает следующее открытие и переход.
@@ -2423,6 +2424,7 @@ export const useStore = create<State>((set, get) => ({
       // Окна прежнего инстанса закрываем: настройки сервера, админка и поиск говорили о том, чего
       // здесь уже нет.
       settingsOpen: false,
+      settingsEntry: undefined,
       adminOpen: false,
       adminInstanceId: null,
       searchOpen: false,

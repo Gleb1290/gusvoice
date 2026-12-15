@@ -11,7 +11,7 @@
  * Право раздела — `MANAGE_SERVER` (блок показывает `ServerSettingsModal`); старый сервер маршрутов не знает (404) — блок
  * говорит, что сервер не поддерживает ботов на серверах.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { createPortal } from 'react-dom';
 import {
   BOT_DEFAULT_PERMISSIONS,
@@ -47,13 +47,22 @@ function fmtDate(iso: string): string {
   return new Date(iso).toLocaleString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+export interface BotListeningDraft {
+  channelIds: string[];
+  saving?: boolean;
+}
+
 export function ServerBotsPanel({
   serverId,
   ownerId,
   onOpenRole,
+  listeningDrafts: savedDrafts,
+  setListeningDrafts: setSavedDrafts,
 }: {
   serverId: string;
   ownerId: string;
+  listeningDrafts?: ReadonlyMap<string, BotListeningDraft>;
+  setListeningDrafts?: Dispatch<SetStateAction<ReadonlyMap<string, BotListeningDraft>>>;
   /** Открыть «Роли» на этой роли; нет — у человека нет `MANAGE_ROLES`, ссылки «Права бота» нет. */
   onOpenRole?: (roleId: string) => void;
 }) {
@@ -64,6 +73,20 @@ export function ServerBotsPanel({
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const activity = useBotActivitySnapshot(openId ? serverId : undefined);
+  const [localDrafts, setLocalDrafts] = useState<ReadonlyMap<string, BotListeningDraft>>(() => new Map());
+  const listeningDrafts = savedDrafts && setSavedDrafts ? savedDrafts : localDrafts;
+  const setListeningDrafts = savedDrafts && setSavedDrafts ? setSavedDrafts : setLocalDrafts;
+  const listeningKey = (botId: string) => JSON.stringify([serverId, botId]);
+
+  function updateListeningDraft(botId: string, draft: BotListeningDraft | null) {
+    setListeningDrafts((current) => {
+      const next = new Map(current);
+      const key = listeningKey(botId);
+      if (draft) next.set(key, draft);
+      else next.delete(key);
+      return next;
+    });
+  }
 
   const load = () =>
     api
@@ -107,6 +130,7 @@ export function ServerBotsPanel({
     if (!ok) return;
     await run(async () => {
       await api.removeServerBot(serverId, b.id);
+      updateListeningDraft(b.id, null);
       setBots((bs) => (bs ?? []).filter((x) => x.id !== b.id));
       setOpenId(null);
     });
@@ -150,6 +174,7 @@ export function ServerBotsPanel({
             <ul className="bans-list webhook-list">
               {bots.map((b) => {
                 const name = b.displayName || b.username;
+                const listeningDraft = listeningDrafts.get(listeningKey(b.id));
                 return (
                   <li key={b.id} className="webhook-item">
                     <button
@@ -209,10 +234,18 @@ export function ServerBotsPanel({
                           Выбрать голосовые каналы для бота
                         </button>
                         {listeningBotId === b.id && (
-                          <ServerBotListening key={`${serverId}:${b.id}`} serverId={serverId} botId={b.id} />
+                          <ServerBotListening
+                            key={listeningKey(b.id)}
+                            serverId={serverId}
+                            botId={b.id}
+                            draft={listeningDraft}
+                            onDraftChange={(draft) => updateListeningDraft(b.id, draft)}
+                          />
                         )}
                         <div className="modal-actions">
-                          <button type="button" className="danger-text" disabled={busy} onClick={() => void remove(b)}>
+                          <button type="button" className="danger-text"
+                            disabled={busy || listeningDraft?.saving}
+                            onClick={() => void remove(b)}>
                             Убрать с сервера
                           </button>
                           <div style={{ flex: 1 }} />
@@ -249,83 +282,118 @@ export function ServerBotsPanel({
 
 type Lookup = { kind: 'idle' } | { kind: 'loading' } | { kind: 'none' } | { kind: 'error'; text: string } | { kind: 'found'; bot: ServerBotLookup };
 
-function ServerBotListening({ serverId, botId }: { serverId: string; botId: string }) {
+function readListeningChannels(response: unknown): string[] {
+  const channelIds = (response as { channelIds?: unknown } | null)?.channelIds;
+  if (!Array.isArray(channelIds) || !channelIds.every((id) => typeof id === 'string')) {
+    throw new Error('Неизвестный ответ сервера');
+  }
+  return channelIds;
+}
+
+function ServerBotListening({ serverId, botId, draft, onDraftChange }: {
+  serverId: string;
+  botId: string;
+  draft: BotListeningDraft | undefined;
+  onDraftChange: (draft: BotListeningDraft | null) => void;
+}) {
   const bootstrap = useStore((s) => s.bootstrap?.server.id === serverId ? s.bootstrap : null);
   const [saved, setSaved] = useState<string[] | null>(null);
-  const [selected, setSelected] = useState<string[]>([]);
   const [status, setStatus] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const [saving, setSaving] = useState(false);
   const pending = useRef(false);
+  const saving = !!draft?.saving;
+  const selected = draft?.channelIds ?? saved ?? [];
 
   useEffect(() => {
+    if (saving) return;
     let active = true;
     setStatus('');
     void api.serverBotListening(serverId, botId).then((value) => {
-      if (!Array.isArray(value?.channelIds) || !value.channelIds.every((id) => typeof id === 'string')) {
-        throw new Error('Неизвестный ответ сервера');
-      }
-      if (active) {
-        setSaved(value.channelIds);
-        setSelected(value.channelIds);
-      }
+      const channelIds = readListeningChannels(value);
+      if (active) setSaved(channelIds);
     }).catch((error: unknown) => {
-      const code = (error as { status?: number }).status;
+      const code = (error as { status?: number } | null)?.status;
       if (active) setStatus(code === 404 || code === 501 ? 'Инстанс пока не поддерживает эту настройку.' : 'Не удалось загрузить список разрешённых каналов.');
     });
     return () => { active = false; };
-  }, [serverId, botId, attempt]);
+  }, [serverId, botId, attempt, saving]);
 
   async function save() {
-    if (pending.current) return;
+    if (saving || pending.current) return;
     pending.current = true;
-    setSaving(true);
+    onDraftChange({ channelIds: selected, saving: true });
     try {
-      await api.setServerBotListening(serverId, botId, selected);
-      setSaved(selected);
+      const result = await api.setServerBotListening(serverId, botId, selected);
+      setSaved(readListeningChannels(result));
+      onDraftChange(null);
     } catch (error) {
+      onDraftChange({ channelIds: selected });
       toastError(error, 'Не удалось сохранить доступ к голосовым каналам');
     } finally {
       pending.current = false;
-      setSaving(false);
     }
   }
 
-  const channels = bootstrap?.channels.filter((channel) => channel.type === 'voice') ?? [];
+  const channels = bootstrap?.channels.filter((channel) => channel.type === 'voice').map((channel) => {
+    const category = bootstrap.categories.find((entry) => entry.id === channel.categoryId);
+    return { id: channel.id, name: category ? `${category.name} / ${channel.name}` : channel.name };
+  }) ?? [];
   const atChannelLimit = selected.length >= 100;
-  const dirty = saved?.length !== selected.length || selected.some((id) => !saved?.includes(id));
-  const hiddenCount = selected.filter((id) => !channels.some((channel) => channel.id === id)).length;
+  const dirty = saved !== null && (saved.length !== selected.length || selected.some((id) => !saved.includes(id)));
+  const visibleIds = new Set(channels.map((channel) => channel.id));
+  const hiddenSavedCount = saved?.filter((id) => !visibleIds.has(id)).length ?? 0;
+  const hiddenDraftCount = selected.filter((id) => !visibleIds.has(id)).length;
   return (
     <section className="bot-listening-choice" aria-label="Доступ бота к голосовым каналам">
       <strong>Доступ к микрофонам в голосовых каналах</strong>
       <p className="muted">Выберите каналы, в которых бот сможет получать звук микрофонов участников, давших согласие. Инстанс должен разрешить боту этот доступ.</p>
       {saved === null ? (
-        <p role="status">{status || 'Загрузка…'} {status && <button type="button" onClick={() => setAttempt((n) => n + 1)}>Повторить</button>}</p>
+        <p role="status">
+          {saving ? 'Сохранение…' : status || 'Загрузка…'}
+          {status && !saving && <> <button type="button" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></>}
+        </p>
       ) : (
         <>
+          {status && (
+            <p className="error" role="status">
+              {status} Показана последняя подтверждённая настройка.{' '}
+              <button type="button" disabled={saving} onClick={() => setAttempt((n) => n + 1)}>Повторить</button>
+            </p>
+          )}
+          <strong>Действующий доступ по настройке</strong>
+          {saved.length === 0 ? <p className="muted">Каналы не разрешены.</p> : (
+            <ul>
+              {channels.filter((channel) => saved.includes(channel.id)).map((channel) => (
+                <li key={channel.id}>{channel.name}</li>
+              ))}
+              {hiddenSavedCount > 0 && <li>Каналов вне списка: {hiddenSavedCount}</li>}
+            </ul>
+          )}
+          <strong>Черновик доступа</strong>
+          {dirty && <p className="muted" role="status">Изменения вступят в силу после сохранения.</p>}
           {channels.length === 0 && <p className="muted">Нет доступных голосовых каналов.</p>}
           <div className="bot-listening-channels">
             {channels.map((channel) => {
-              const category = bootstrap?.categories.find((item) => item.id === channel.categoryId);
               return (
                 <label key={channel.id}>
                   <input type="checkbox" checked={selected.includes(channel.id)}
                     disabled={saving || (atChannelLimit && !selected.includes(channel.id))}
                     onChange={(event) => {
                       const checked = event.currentTarget.checked;
-                      setSelected((ids) => checked ? [...ids, channel.id] : ids.filter((id) => id !== channel.id));
+                      onDraftChange({ channelIds: checked ? [...selected, channel.id] : selected.filter((id) => id !== channel.id) });
                     }} />
-                  {category ? `${category.name} / ${channel.name}` : channel.name}
+                  {channel.name}
                 </label>
               );
             })}
           </div>
           {atChannelLimit && <p className="muted" role="status">Выбрано максимально допустимое число каналов (100).</p>}
-          {hiddenCount > 0 && (
-            <p className="muted">Также сохранён доступ к каналам, которых нет в списке ({hiddenCount}).</p>
+          {hiddenDraftCount > 0 && (
+            <p className="muted">В черновике есть каналы вне списка ({hiddenDraftCount}).</p>
           )}
           <div className="bot-listening-actions">
-            {selected.length > 0 && <button type="button" disabled={saving} onClick={() => setSelected([])}>Очистить выбор</button>}
+            {selected.length > 0 && <button type="button" disabled={saving} onClick={() => onDraftChange({ channelIds: [] })}>Очистить выбор</button>}
+            {draft && <button type="button" disabled={saving} onClick={() => onDraftChange(null)}>Сбросить черновик</button>}
             <button type="button" disabled={!dirty || saving} onClick={() => void save()}>{saving ? 'Сохранение…' : 'Сохранить каналы'}</button>
           </div>
         </>

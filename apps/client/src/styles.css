@@ -1,3 +1,5 @@
+@import './components/duelDeck.css';
+
 :root {
   /* honey-goose warm-dark (default theme) */
   /* Слои (z-index). Ручка ширины колонки (`.sidebar-resizer`) — самая нижняя из «поверхностных»: всё, что
@@ -1197,7 +1199,11 @@ html.gv-frameless
 /* App layout */
 .app {
   display: grid;
-  grid-template-columns: 72px calc(var(--sidebar-w, 240px) + var(--dm-strip-w, 0px)) 1fr;
+  /* Сохраняем выбранную ширину в настройках. В тесном окне временно отдаём место чату.
+     Список, ручка перетаскивания и док голоса должны сходиться по одной границе. */
+  --list-space: min(calc(var(--sidebar-w, 240px) + var(--dm-strip-w, 0px)),
+    max(156px, calc(var(--vw-px, 100vw) - var(--sa-l) - var(--sa-r) - 72px - 420px)));
+  grid-template-columns: 72px var(--list-space) minmax(0, 1fr);
   /* Одна строка РОВНО по высоте окна. Без этого строка — неявная `auto`: `height: 100%` у `.content` внутри неё
      не из чего считать, строка растёт по содержимому (лента с длинными сообщениями) и вытаскивает за собой весь экран —
      поле ввода и низ беседы уезжали ниже окна (1280×800, до 0.8.21). `minmax(0, 1fr)` держит строку на высоте
@@ -1219,14 +1225,14 @@ html.gv-frameless
 /* When the right-hand server member list is shown, reserve a 4th column for it.
    Without this the panel overflows into an implicit grid row (drops to bottom-left). */
 .app.has-members {
-  grid-template-columns: 72px calc(var(--sidebar-w, 240px) + var(--dm-strip-w, 0px)) 1fr 220px;
+  grid-template-columns: 72px var(--list-space) minmax(0, 1fr) 220px;
 }
 /* Drag handle (#6) on the sidebar's right edge; the 72px offset = server rail width. */
 .sidebar-resizer {
   position: fixed;
   top: 0;
   bottom: 0;
-  left: calc(var(--sa-l) + 72px + var(--sidebar-w, 240px) + var(--dm-strip-w, 0px));
+  left: calc(var(--sa-l) + 72px + var(--list-space));
   width: 7px;
   transform: translateX(-4px);
   cursor: col-resize;
@@ -2677,9 +2683,17 @@ button.reply-quote:focus-visible {
   box-shadow: var(--sh-2);
   z-index: 2;
 }
-.message:hover .msg-actions {
+.messages:focus-visible,
+.messages .message[data-mid]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+.messages .message[data-mid][tabindex="-1"] { scroll-margin-block: 20px; }
+.message:hover .msg-actions,
+.messages[data-keys]:not(.sel-mode) .message:focus-within .msg-actions {
   display: flex;
 }
+.message .msg-actions:not(:has(button)) { display: none; }
 .msg-actions > button,
 .msg-actions > .msg-react > button {
   display: inline-flex;
@@ -2768,12 +2782,9 @@ button.reply-quote:focus-visible {
   color: var(--text);
 }
 .msg-react.corner > .msg-react-pop {
-  display: block;
-  visibility: hidden;
-  opacity: 0;
-  transition:
-    opacity var(--t-fast) ease 0.3s,
-    visibility 0s linear 0.3s;
+  /* Даже невидимая полоса расширяла переписку у коротких пузырей. */
+  display: none;
+  margin-inline: var(--react-inset, 0px);
 }
 @media (hover: hover) {
   .message.bub:hover .msg-react.corner,
@@ -2784,12 +2795,15 @@ button.reply-quote:focus-visible {
   }
   .msg-react.corner:hover > .msg-react-pop,
   .msg-react.corner:focus-within > .msg-react-pop {
-    visibility: visible;
-    opacity: 1;
-    transition-delay: 0s;
+    display: block;
   }
 }
 /* Свои справа в средней ширине (не `bub-left`): сторона ленты — слева от пузыря, туда же кнопка и полоса. */
+.messages:not(.sel-mode) .message.bub:is(:focus-visible, :has(:focus-visible)) .msg-react.corner {
+  visibility: visible;
+  opacity: 1;
+  transition-delay: 0s;
+}
 .messages:not(.bub-left) .message.bub.mine .msg-react.corner {
   right: auto;
   left: calc(-30px - var(--sp-3));
@@ -3445,6 +3459,11 @@ body:has(.sticker-pop) > .ctx-sheet-backdrop {
 .composer:focus-within {
   border-color: var(--accent-glow);
 }
+.composer.compact-composer {
+  gap: var(--sp-1);
+  margin-inline: var(--sp-3);
+  padding-inline: var(--sp-1);
+}
 /* Многострочный текст (#212): кнопки встают к нижнему краю, как у Telegram, а не висят посередине поля. */
 .composer.multiline {
   align-items: flex-end;
@@ -3710,6 +3729,13 @@ span.att-pending {
   height: 12px;
   cursor: pointer;
   touch-action: none;
+}
+.att-audio-seek:focus-visible,
+.voice-wave[role="slider"]:focus-visible,
+.voice-trim-h:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+  border-radius: 4px;
 }
 .att-audio-seek::before {
   content: '';
@@ -5094,7 +5120,7 @@ html.gv-stream-pip-doc body {
 .voice-dock {
   position: fixed;
   bottom: 0;
-  left: calc(var(--sa-l) + 72px + var(--sidebar-w, 240px) + var(--dm-strip-w, 0px));
+  left: calc(var(--sa-l) + 72px + var(--list-space));
   right: var(--sa-r);
   background: var(--rail);
   border-top: 1px solid #00000055;
@@ -8750,6 +8776,59 @@ button.danger-text:hover {
   min-height: 0;
   padding: var(--sp-3);
 }
+.roster-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  justify-content: flex-end;
+  background: #07060b77;
+}
+.roster-drawer {
+  display: flex;
+  flex-direction: column;
+  width: min(320px, 85%);
+  padding: var(--sp-4) var(--sp-3);
+  background: var(--bg-2);
+  box-shadow: var(--sh-3);
+}
+.roster-drawer .members-panel { border: 0; }
+.roster-drawer .mp-mobile-head { display: none; }
+.server-actions-title,
+.server-shortcuts {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.server-actions-title {
+  font-weight: 800;
+  padding-bottom: var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.modal.server-actions {
+  width: min(380px, 90%);
+  max-height: 85%;
+  overflow: auto;
+  padding: var(--sp-4);
+}
+.server-actions .sheet-row { min-height: 44px; flex-shrink: 0; }
+.server-actions-title { justify-content: space-between; overflow-wrap: anywhere; }
+.server-actions-title .head-icon, .server-shortcuts .head-icon { flex-shrink: 0; }
+.server-shortcuts { justify-content: flex-end; gap: var(--sp-1); }
+.server-shortcuts .mobile-create:empty { display: none; }
+@media (max-width: 420px) {
+  .server-shortcuts .mobile-create { display: none; }
+}
+.server-shortcuts .eco-chip { margin-right: auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.server-shortcuts .eco-chip img { flex: none; }
+@media (min-width: 761px) {
+  .channels > .server-head:has(.server-shortcuts) { container-type: inline-size; }
+  @container (max-width: 196px) {
+    .server-shortcuts .eco-chip { font-size: 0; gap: 0; padding: 6px; }
+    .server-shortcuts .head-icon { width: 26px; }
+    .server-shortcuts { gap: 0; }
+  }
+}
 .mp-head {
   font-size: 11px;
   text-transform: uppercase;
@@ -9977,6 +10056,22 @@ button.dms-scope.on::after {
     min-width: 0;
     font-size: 20px;
   }
+  .app.m-list .server-head:has(.server-shortcuts) {
+    gap: var(--sp-1);
+    padding-inline: var(--sp-2);
+  }
+  .app.m-list .server-head:has(.server-shortcuts) > strong { font-size: clamp(16px, 5vw, 20px); }
+  .app.m-list .server-shortcuts .eco-chip { min-height: 44px; }
+  @media (max-width: 420px) {
+    .app.m-list .server-shortcuts .eco-chip {
+      width: 44px;
+      height: 44px;
+      justify-content: center;
+      gap: 0;
+      font-size: 0;
+    }
+    .app.m-list .server-shortcuts .eco-chip img { width: 24px; height: 24px; }
+  }
 
   /* Full-width channel rows, 56dp tall, comfortable typography. */
   .app.m-list .channel-list {
@@ -10198,7 +10293,9 @@ button.dms-scope.on::after {
   .screen-controls {
     padding: var(--sp-3) var(--sp-3);
   }
-  /* 60dp control bar: Микрофон / Звук / Камера / [Перевернуть] / Активности / Отключиться (red).
+}
+  /* Нативный телефон сохраняет панель и при ширине больше 760px в альбомной ориентации.
+     60dp control bar: Микрофон / Звук / Камера / [Перевернуть] / Саундборд / Активности / Отключиться.
      Узкий телефон (этап 7 ГусКоинов 2): кнопки не убираются и не листаются вбок — ужимаются. Поля тянутся от ширины
      окна (`clamp`, на 360 — 14 px), зазор — 8 px, с 400 px — 12 px; кнопка — флекс от 60 px вниз, но не уже 44 px
      (тач-цель), высота = ширина (`aspect-ratio`). Шесть кнопок на 360 — по ~48 px, семь — правило `:nth-child(7)`.
@@ -10254,6 +10351,7 @@ button.dms-scope.on::after {
     background: var(--danger);
   }
 
+@media (max-width: 760px) {
   /* Minimized call chip (design-step8 B3) — the single mobile voice surface. Replaces the desktop
      VoicePanel + SelfVoiceBar (hidden below), so there are never three stacked bottom bars. */
   .self-bar,
@@ -10343,6 +10441,32 @@ button.dms-scope.on::after {
     background: rgba(229, 84, 78, 0.16);
     color: var(--danger);
   }
+  .chat-call-strip,
+  .chat-call-return {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+  .chat-call-strip { padding-inline: var(--sp-3) var(--sp-1); }
+  .chat-call-return {
+    flex: 1;
+    height: 44px;
+    padding: 0 var(--sp-2);
+    background: transparent;
+    border: 0;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .chat-call-return > span:nth-child(2) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chat-call-return svg { color: var(--muted); flex: none; }
+  .chat-call-strip .cc-btn { width: 44px; height: 44px; background: transparent; }
 
   /* Interim touch-comfort (pending the mobile redesign): desktop chrome has small hit targets. Bump
      the channel-header action icons toward the ~44dp finger minimum. Scoped to mobile — desktop keeps
@@ -11092,6 +11216,11 @@ button.dms-scope.on::after {
   }
   .app.m-list .dm-row.srv-row.rail-closed .dm-ava {
     opacity: 0.5;
+  }
+  .app.m-list .srv-list-screen .srv-empty button,
+  .crop-modal .crop-adjust button,
+  .crop-modal .modal-actions button {
+    min-height: 44px;
   }
   .app.m-list .srv-list-screen .srv-empty {
     padding: var(--sp-6) var(--sp-5);
@@ -14516,6 +14645,22 @@ body:has(.lightbox) .confirm-overlay {
   touch-action: none;
   user-select: none;
 }
+.crop-view:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.crop-adjust {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+@media (hover: none) {
+  .crop-adjust span { display: none; }
+  .crop-adjust { justify-content: center; }
+}
 .crop-view:active {
   cursor: grabbing;
 }
@@ -17450,6 +17595,15 @@ input[type='radio']:disabled {
   display: flex;
   gap: var(--sp-2);
 }
+.sb-mobile .sb-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  padding: var(--sp-3) var(--sp-4) var(--sp-5);
+  gap: var(--sp-3);
+  overflow: visible;
+}
+.sb-mobile .sb-btn { min-height: 52px; text-align: left; font-size: 14px; gap: var(--sp-3); }
+.sb-mobile .sb-btn-name { white-space: normal; overflow-wrap: anywhere; flex: 1; }
+.sb-mobile .sb-btn svg, .sb-mobile .sb-btn-price { flex: none; }
 .sb-pop {
   /* 🔴 `fixed`, а не `absolute`: кнопка живёт в доке голоса внутри сайдбара, у которого
      `overflow: hidden` — абсолютная панель шире сайдбара обрезалась бы по его кромке.
@@ -18074,7 +18228,7 @@ input[type='radio']:disabled {
 .ew-btn-main {
   background: var(--accent);
   border-color: var(--accent);
-  color: var(--bg-2);
+  color: var(--accent-ink);
 }
 /* Карточка перерасчёта сезона (28.10, `RecountNotice.tsx`): та же рамка, что у приветствия (`.ew-*`), но одна
    страница — уже, гусь слева от крупного «+N» с монетой, одна кнопка справа. */
@@ -19297,6 +19451,10 @@ input[type='radio']:disabled {
     padding-left: max(8px, var(--sa-l));
     padding-right: max(8px, var(--sa-r));
   }
+  @media (max-width: 347px) {
+    .voice-call-bar:has(> :nth-child(6)) { gap: 1px; padding-inline: 3px; }
+    .voice-call-bar:has(> :nth-child(7)) .call-btn { min-width: 0; min-height: 44px; padding-inline: 0; }
+  }
   .call-btn.act-btn .act-dot {
     top: 9px;
     right: 9px;
@@ -19386,7 +19544,7 @@ input[type='radio']:disabled {
   font-weight: 600;
 }
 .duel-game.sel .duel-game-title {
-  color: var(--accent);
+  color: inherit;
 }
 .duel-game-rule {
   color: var(--muted);
@@ -21587,6 +21745,29 @@ input[type='radio']:disabled {
 }
 
 /* Чип баланса в шапке сервера. Монеты ПОСЕРВЕРНЫЕ, поэтому и живут там, где меняется сервер. */
+.eco-intro {
+  display: flex;
+  align-items: center;
+  margin: 4px 6px 10px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-radius: var(--r-3);
+}
+.eco-intro .eco-intro-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  white-space: normal;
+  padding: 8px 0 8px 10px;
+  min-height: 44px;
+  font-size: 0.8125rem;
+  color: var(--text);
+}
+.eco-intro .eco-intro-open:hover { text-decoration: underline; }
+.eco-intro .icon-close { flex: 0 0 40px; min-height: 44px; }
 .eco-chip {
   display: inline-flex;
   align-items: center;
@@ -25575,6 +25756,20 @@ input[type='radio']:disabled {
   position: static;
   align-self: center;
   box-shadow: none;
+}
+/* На средней ширине панель не должна сжимать текст или расширять ленту при наведении. */
+@media (min-width: 761px) {
+  .feed-frame.bub-feed { container: conversation / inline-size; }
+  @container conversation (width < 760px) {
+    .messages.bubbles .message.bub > .msg-actions {
+      position: absolute;
+      margin: 0;
+      top: -10px;
+      right: 0;
+      box-shadow: var(--sh-2);
+    }
+    .messages.bubbles .message.bub.mine > .msg-actions { left: 0; right: auto; }
+  }
 }
 /* Широкая лента на компьютере — ВСЕ пузыри слева, как «широкая раскладка» Telegram Desktop: свои справа и чужие слева
    разносятся на полэкрана, и глаз бегает через всю ленту. Свои отличаются цветом пузыря; сторона автора у всех

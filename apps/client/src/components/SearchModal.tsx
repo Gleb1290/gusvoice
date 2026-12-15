@@ -5,6 +5,7 @@ import { useNameResolver } from '../memberName';
 import { useStore } from '../store';
 import { Avatar } from './Avatar';
 import { Icon } from './Icon';
+import { openServerHit } from './DmServerSearch';
 
 function highlight(text: string, q: string) {
   if (!q) return text;
@@ -19,59 +20,86 @@ function highlight(text: string, q: string) {
   );
 }
 
+type SearchResults = { context: string; query: string; hits: Message[] };
+let lastResults: SearchResults | undefined;
+
 export function SearchModal({ serverId, onClose }: { serverId: string; onClose: () => void }) {
   const bootstrap = useStore((s) => s.bootstrap);
-  const openChannel = useStore((s) => s.openChannel);
+  const instanceEpoch = useStore((s) => s.instanceEpoch);
+  const userId = useStore((s) => s.user?.id);
+  const context = JSON.stringify([instanceEpoch, userId, serverId]);
   const nameOf = useNameResolver();
-  const [q, setQ] = useState('');
-  const [results, setResults] = useState<Message[] | null>(null);
+  const restored = useRef(userId && lastResults?.context === context ? lastResults : null);
+  const [q, setQ] = useState(() => restored.current?.query ?? '');
+  const [results, setResults] = useState(() => restored.current);
   const [loading, setLoading] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const [error, setError] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const query = q.trim();
 
   const channelName = (id: string) => bootstrap?.channels.find((c) => c.id === id)?.name ?? 'канал';
 
   useEffect(() => {
-    if (timer.current) clearTimeout(timer.current);
-    const query = q.trim();
-    if (query.length < 2) {
-      setResults(null);
-      return;
-    }
-    timer.current = setTimeout(async () => {
-      setLoading(true);
-      setError(null);
+    if (restored.current?.query === query && restored.current.context === context) return;
+    restored.current = null;
+    setError(null);
+    setResults(null);
+    setLoading(query.length >= 2);
+    if (query.length < 2) return;
+
+    let current = true;
+    const timer = setTimeout(async () => {
       try {
-        setResults(await api.searchMessages(serverId, query));
+        const hits = await api.searchMessages(serverId, query);
+        if (current) setResults({ context, query, hits });
       } catch (e) {
-        setError((e as Error).message);
+        if (current) setError((e as Error).message);
       } finally {
-        setLoading(false);
+        if (current) setLoading(false);
       }
     }, 300);
     return () => {
-      if (timer.current) clearTimeout(timer.current);
+      current = false;
+      clearTimeout(timer);
     };
-  }, [q, serverId]);
+  }, [query, serverId, context]);
 
-  function go(m: Message) {
-    void openChannel(m.channelId);
+  const hits = results?.context === context && results.query === query ? results.hits : null;
+
+  function close() {
+    active.current = false;
     onClose();
   }
 
+  async function go(m: Message) {
+    if (!results || opening) return;
+    setOpening(true);
+    lastResults = results;
+    const opened = await openServerHit({ id: m.id, channelId: m.channelId, serverId, createdAt: m.createdAt }, () => active.current);
+    if (!active.current) return;
+    if (opened) close();
+    else setOpening(false);
+  }
+
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onClick={close}>
       <div className="modal admin search-modal" onClick={(e) => e.stopPropagation()}>
         <div className="search-bar">
           <Icon name="search" size={18} />
           <input
             autoFocus
             value={q}
+            readOnly={opening}
             placeholder="Поиск по сообщениям сервера…"
             onChange={(e) => setQ(e.target.value)}
-            onKeyDown={(e) => e.key === 'Escape' && onClose()}
+            onKeyDown={(e) => e.key === 'Escape' && close()}
           />
-          <button type="button" className="icon-close" title="Закрыть" onClick={onClose}>
+          <button type="button" className="icon-close" title="Закрыть" onClick={close}>
             <Icon name="close" size={18} />
           </button>
         </div>
@@ -79,12 +107,13 @@ export function SearchModal({ serverId, onClose }: { serverId: string; onClose: 
         <div className="search-results">
           {error && <div className="error">{error}</div>}
           {loading && <div className="muted center">Ищу…</div>}
-          {!loading && results && results.length === 0 && <div className="muted center">Ничего не найдено</div>}
-          {!loading && results === null && q.trim().length < 2 && (
+          {!loading && hits && hits.length === 0 && <div className="muted center">Ничего не найдено</div>}
+          {!loading && !hits && query.length < 2 && (
             <div className="muted center">Введите минимум 2 символа</div>
           )}
-          {results?.map((m) => (
-            <button type="button" className="search-row" key={m.id} onClick={() => go(m)}>
+          {opening && <div className="muted center" role="status">Открываю сообщение…</div>}
+          {hits?.map((m) => (
+            <button type="button" className="search-row" key={m.id} disabled={opening} onClick={() => void go(m)}>
               <Avatar url={m.author.avatarUrl} name={nameOf(m.author.id, m.author.displayName)} size={32} />
               <div className="search-body">
                 <div className="search-meta">

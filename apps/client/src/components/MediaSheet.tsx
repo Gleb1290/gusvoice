@@ -48,7 +48,7 @@ import { confirmAction } from '../confirm';
 import { BottomSheet } from './BottomSheet';
 import { CameraCell, CameraScreen, type CameraShot } from './CameraScreen';
 import { MenuItem } from './ContextMenu';
-import { MediaPickViewer, type PickEntry } from './MediaPickViewer';
+import { MediaPickViewer, type PickEntry, type PickSendTarget } from './MediaPickViewer';
 import { Icon, type IconName } from './Icon';
 import { SchedPick } from './SchedPick';
 
@@ -635,7 +635,7 @@ export function MediaSheet({
     return true;
   }
 
-  async function sendSelected(how: MediaSendHow, list: GalleryItem[] = chosen) {
+  async function sendSelected(how: MediaSendHow, list: readonly GalleryItem[] = chosen, requireAll = false) {
     if (!list.length || busy) return;
     if (captionTooLong()) return;
     setBusy({ done: 0, total: list.length });
@@ -651,6 +651,10 @@ export function MediaSheet({
           })
         : { files: [], skipped: [], cancelled: false, dropped: 0, indexes: [] };
       if (!alive.current) return;
+      if (requireAll && got.cancelled) {
+        showNote('Подготовка файлов отменена');
+        return;
+      }
       const byRest = new Map<number, File>();
       got.files.forEach((f, k) => byRest.set(got.indexes?.[k] ?? k, f));
       let r = 0;
@@ -663,6 +667,10 @@ export function MediaSheet({
       const text = skippedText(res.skipped, maxBytes);
       if (!res.files.length) {
         showNote(text ?? 'Не удалось прочитать файлы');
+        return;
+      }
+      if (requireAll && res.files.length !== list.length) {
+        showNote(text ?? 'Не удалось подготовить все выбранные файлы');
         return;
       }
       if (text) toast('warn', text);
@@ -1133,17 +1141,27 @@ export function MediaSheet({
           caption={caption}
           counter={capCounter}
           busy={!!busy}
+          note={note}
+          chosen={chosen}
+          renderThumb={(item) => <PickTargetThumb item={item} thumbs={thumbs} />}
           onCaption={setCaption}
           onToggle={toggle}
-          onSend={(entry) => {
-            if (entry.kind === 'file') {
+          onSend={(entry, target: PickSendTarget) => {
+            if (target.kind === 'file') {
               if (captionTooLong()) return;
-              onSend([entry.file], caption.trim(), 'now');
+              onSend([target.entry.file], caption.trim(), 'now');
               onClose();
               return;
             }
-            // Ничего не выбрано — уходит открытое (как «Отправить» в просмотре Telegram).
-            void sendSelected('now', chosen.length ? chosen : [entry.item]);
+            if (entry.kind !== 'gallery') return;
+            // Не подменять неполный выбор открытым кадром, если альбом обновился или часть файлов исчезла.
+            const expected = chosen.length ? chosen : [entry.item];
+            if (chosen.length !== order.length || target.items.length !== expected.length ||
+                target.items.some((item, index) => item.id !== expected[index]?.id)) {
+              showNote('Выбор изменился. Проверьте фото и видео перед отправкой.');
+              return;
+            }
+            void sendSelected('now', target.items, true);
           }}
           onClose={() => (camShot ? setCamShot(null) : setView(null))}
           maxBytes={maxBytes}
@@ -1359,6 +1377,19 @@ function GalleryCell({
       </span>
     </button>
   );
+}
+
+function PickTargetThumb({ item, thumbs }: { item: GalleryItem; thumbs: ThumbLoader }) {
+  const [url, setUrl] = useState(() => thumbs.get(item.id));
+  useEffect(() => {
+    let alive = true;
+    const cancel = thumbs.want(item, 96, (next) => {
+      if (alive && next) setUrl(next);
+    });
+    return () => { alive = false; cancel(); };
+  }, [item, thumbs]);
+
+  return url ? <img src={url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 'inherit' }} /> : <Icon name={item.kind === 'video' ? 'play' : 'photo'} size={18} />;
 }
 
 /** Миниатюра выбранного в меню удержания — та же, что в сетке (из кеша листа). */
