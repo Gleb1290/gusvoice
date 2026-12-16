@@ -846,6 +846,7 @@ interface State extends ConvActions {
   setOccupancy: (channelId: string, ms: number | null) => void;
   mergePresence: (channelId: string, participants: VoiceParticipant[]) => void;
   setOnlineSnapshot: (users: string[], dmOnly?: string[], dmAway?: string[]) => void;
+  restoreOnlineStatuses: (statuses: [string, 'online' | 'away' | 'dnd'][]) => void;
   setDmOnline: (userId: string, online: boolean) => void;
   setDmAway: (userId: string, away: boolean) => void;
   setOnlineUpdate: (userId: string, online: boolean) => void;
@@ -952,6 +953,7 @@ function browserConvDeps(): ConvDeps {
 let channelPolicyRevision = 0;
 let serversRequest = 0;
 let openServerRequest = 0;
+let membersRequest = 0;
 
 /** Ответ, запрошенный до изменения политики, может содержать старые каналы и числа. */
 async function fetchBootstrap(serverId: string, isCurrent: () => boolean): Promise<ServerBootstrap | null> {
@@ -1500,12 +1502,22 @@ export const useStore = create<State>((set, get) => ({
   // Member roster (with roles + join dates) for the user menu / profile card. Best-effort,
   // non-blocking; ignored if you've since switched servers.
   loadMembers: async (serverId) => {
+    const before = get();
+    if (serverId !== before.currentServerId) return;
+    const request = ++membersRequest;
     try {
       const members = await api.listMembers(serverId);
-      if (get().currentServerId === serverId) {
+      const current = get();
+      if (request === membersRequest && current.currentServerId === serverId &&
+          current.instanceEpoch === before.instanceEpoch && current.user?.id === before.user?.id) {
         // Seed the status map from the roster so dots/custom-status render before any live broadcast.
-        const statuses = { ...get().userStatuses };
-        for (const m of members) statuses[m.user.id] = { status: m.user.status, customStatus: m.user.customStatus };
+        const statuses = { ...current.userStatuses };
+        for (const { user } of members) {
+          // A live status received during this request is newer than its HTTP snapshot.
+          if (statuses[user.id] === before.userStatuses[user.id]) {
+            statuses[user.id] = { status: user.status, customStatus: user.customStatus };
+          }
+        }
         set({ members, userStatuses: statuses });
       }
     } catch {
@@ -1983,7 +1995,11 @@ export const useStore = create<State>((set, get) => ({
       if (id && s0.servers.some((x) => x.id === id)) void get().openServer(id).catch(() => {});
     }
   },
-  setMobileMembersOpen: (open) => set({ mobileMembersOpen: open }),
+  setMobileMembersOpen: (open) => {
+    const { currentServerId, mobileMembersOpen } = get();
+    set({ mobileMembersOpen: open });
+    if (open && !mobileMembersOpen && currentServerId) void get().loadMembers(currentServerId);
+  },
   setMobileProfileOpen: (open) => set({ mobileProfileOpen: open }),
   setSettingsOpen: (open, entry) => set({ settingsOpen: open, settingsEntry: open ? entry : undefined }),
   setEconomyWelcomeOpen: (open) => set({ economyWelcomeOpen: open }),
@@ -2245,6 +2261,21 @@ export const useStore = create<State>((set, get) => ({
     }),
 
   setOnlineSnapshot: (users, dmOnly, dmAway) => set({ onlineUsers: users, dmOnlineUsers: dmOnly ?? [], dmAwayUsers: dmAway ?? [] }),
+
+  restoreOnlineStatuses: (statuses) => set((s) => {
+    const userStatuses = { ...s.userStatuses };
+    const current = new Map(statuses);
+    for (const [id, status] of current) {
+      userStatuses[id] = { status, customStatus: userStatuses[id]?.customStatus ?? null };
+    }
+    return {
+      userStatuses,
+      members: s.members.map((m) => {
+        const status = current.get(m.user.id);
+        return status && status !== m.user.status ? { ...m, user: { ...m.user, status } } : m;
+      }),
+    };
+  }),
 
   setDmAway: (userId, away) =>
     set((s) => ({

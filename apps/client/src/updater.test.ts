@@ -423,6 +423,60 @@ describe('R244 обновление, которое ставится заста�
     };
   }
 
+  it('три нажатия «Обновить» до ответа оболочки дают один перезапуск, даже если его запрос уже принят', async () => {
+    const calls: string[] = [];
+    const h = loadWholeUpdater(updaterSource, { update: updateFixture(calls), calls, splash: true });
+    await apiCall(h, 'manualUpdateCheck');
+    await Promise.all([1, 2, 3].map(() => apiCall(h, 'applyPendingUpdate')));
+    await apiCall(h, 'applyPendingUpdate');
+    await apiCall(h, 'relaunchApp');
+    assert.deepEqual(calls, ['stop', 'restart']);
+  });
+
+  it('повторное нажатие без заставки не начинает вторую загрузку и установку', async () => {
+    const calls: string[] = [];
+    const h = loadWholeUpdater(updaterSource, { update: updateFixture(calls), calls });
+    await apiCall(h, 'manualUpdateCheck');
+    await Promise.all([apiCall(h, 'applyPendingUpdate'), apiCall(h, 'applyPendingUpdate')]);
+    assert.deepEqual(calls, ['download', 'stop', 'install']);
+  });
+
+  it('отказ перезапуска снимает намерение установки и разрешает ещё одну попытку', async () => {
+    let attempts = 0;
+    const h = loadWholeUpdater(updaterSource, {
+      update: updateFixture([]), splash: true,
+      observe: (event) => {
+        if (event === 'restart' && ++attempts === 1) throw new Error('restart refused');
+      },
+    });
+    await apiCall(h, 'manualUpdateCheck');
+    await apiCall(h, 'applyPendingUpdate');
+    assert.equal(h.stored.has('gv:update-on-relaunch'), false);
+    await apiCall(h, 'applyPendingUpdate');
+    assert.equal(attempts, 2);
+    assert.ok(h.stored.has('gv:update-on-relaunch'));
+  });
+
+  it('«Позже» отменяет старую кнопку, ручная проверка снова разрешает обновление', async () => {
+    const calls: string[] = [];
+    const h = loadWholeUpdater(updaterSource, { update: updateFixture(calls), calls });
+    await apiCall(h, 'manualUpdateCheck');
+    await apiCall(h, 'snoozeUpdate');
+    await apiCall(h, 'applyPendingUpdate');
+    assert.deepEqual(calls, []);
+    await apiCall(h, 'manualUpdateCheck');
+    await apiCall(h, 'applyPendingUpdate');
+    assert.deepEqual(calls, ['download', 'stop', 'install']);
+  });
+
+  it('фоновый опрос и повтор проверки во время ручной проверки оставляют один запрос и одно предложение', async () => {
+    const h = loadWholeUpdater(updaterSource, { update: updateFixture([]), splash: true });
+    await apiCall(h, 'startUpdatePolling');
+    await Promise.all([apiCall(h, 'manualUpdateCheck'), h.firePoll(), apiCall(h, 'runDesktopUpdateCheck')]);
+    assert.equal(h.updateChecks(), 1);
+    assertOffer(h, true, 'ручная проверка');
+  });
+
   it('предложение в режиме заставки ведёт только к перезапуску, без предложения — ничего не делает', async () => {
     const calls: string[] = [];
     const withSplash = loadWholeUpdater(updaterSource, { update: updateFixture(calls), splash: true });

@@ -1,4 +1,5 @@
 import { FEATURE_LASTSEEN1, type ConvReadAt, type UserLastSeen } from '@gusvoice/shared';
+import type { DotStatus } from './status';
 
 /**
  * «В сети» / «был(а) …» и «Прочитано в …» (С1, #211) — ЧИСТЫЕ формулировки, как у Telegram Desktop.
@@ -66,11 +67,14 @@ const APPROX: Record<NonNullable<UserLastSeen['approx']>, string> = {
   long: 'был(а) давно',
 };
 
+export const AWAY_TEXT = 'нет на месте';
+
 /**
  * Строка статуса. `full` — профиль (дата с временем), иначе шапка беседы (только дата). Битая дата — как «давно».
+ * Статус уточняет подпись только при видимом присутствии. После выхода в кэше ещё может оставаться «отошёл».
  */
-export function lastSeenLabel(v: Pick<UserLastSeen, 'online' | 'at' | 'approx'>, now: Date, full = false): string {
-  if (v.online) return 'в сети';
+export function lastSeenLabel(v: Pick<UserLastSeen, 'online' | 'at' | 'approx'>, now: Date, full = false, status?: DotStatus): string {
+  if (v.online) return status === 'away' ? AWAY_TEXT : 'в сети';
   if (!v.at) return APPROX[v.approx ?? 'long'];
   const at = new Date(v.at);
   if (Number.isNaN(at.getTime())) return APPROX.long;
@@ -93,7 +97,8 @@ export function lastSeenLabel(v: Pick<UserLastSeen, 'online' | 'at' | 'approx'>,
  * `LocaleController.formatUserStatus`). `online` — присутствие (точка), `seen` — ответ пачки `POST /users/last-seen`; ответа нет — `null`
  * (вызывающий оставляет прежнюю подпись). Снимок «ещё в сети, а присутствия уже нет» — как в шапке беседы: «только что» / «недавно».
  */
-export function contactStatusText(online: boolean, seen: UserLastSeen | undefined, now: Date): string | null {
+export function contactStatusText(online: boolean, seen: UserLastSeen | undefined, now: Date, status?: DotStatus): string | null {
+  if (online && status === 'away') return AWAY_TEXT;
   if (online) return 'в сети';
   if (!seen) return null;
   if (seen.online) return seen.exact ? 'был(а) только что' : 'был(а) недавно';

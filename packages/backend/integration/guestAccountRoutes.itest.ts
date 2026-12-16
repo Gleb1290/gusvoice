@@ -45,6 +45,53 @@ after(async () => {
 
 const authHeader = (id: string) => ({ authorization: `Bearer ${tokenFor(id)}` });
 
+async function changePresence(status: string, auto = false) {
+  const res = await app.inject({
+    method: 'PATCH', url: '/users/me/status', headers: authHeader('local'),
+    payload: auto ? { status, auto } : { status },
+  });
+  assert.equal(res.statusCode, 200);
+  const user = res.json();
+  return [user.status, user.statusAuto];
+}
+
+test('после каждого возврата в онлайн признак автоухода снят в базе, ответе и событии другим своим устройствам', async () => {
+  const updates: unknown[] = [];
+  const original = redisPub.publish;
+  redisPub.publish = (async (_channel: string, payload: string) => {
+    const { m } = JSON.parse(payload);
+    if (m?.t === 'self.status') updates.push([m.status, m.statusAuto]);
+    return 0;
+  }) as typeof redisPub.publish;
+  try {
+    const expected = [['away', true], ['online', false], ['away', true], ['online', false]] as const;
+    for (const [status, flag] of expected) {
+      assert.deepEqual(await changePresence(status, true), [status, flag]);
+      const { rows } = await t.raw.query("SELECT presence_status, presence_auto FROM users WHERE id='local'");
+      assert.deepEqual(rows[0], { presence_status: status, presence_auto: flag });
+    }
+    assert.deepEqual(updates, expected);
+  } finally {
+    redisPub.publish = original;
+  }
+});
+
+test('старый признак автоматики у онлайн-профиля не блокирует таймер после загрузки профиля', async () => {
+  await t.raw.exec("UPDATE users SET presence_status='online', presence_auto=true WHERE id='local'");
+  const me = await app.inject({ method: 'GET', url: '/auth/me', headers: authHeader('local') });
+  assert.equal(me.statusCode, 200);
+  assert.deepEqual([me.json().status, me.json().statusAuto], ['online', false]);
+});
+
+test('запоздавшая автоматика другого устройства не отменяет ручное отсутствие, невидимость и «не беспокоить»', async () => {
+  for (const status of ['away', 'invisible', 'dnd']) {
+    assert.deepEqual(await changePresence(status), [status, false]);
+    assert.deepEqual(await changePresence('online', true), [status, false]);
+    assert.deepEqual(await changePresence('away', true), [status, false]);
+  }
+  assert.deepEqual(await changePresence('online'), ['online', false]);
+});
+
 test('гость не меняет имя, но может выключить показ своей игры', async () => {
   // Ловит как захват домашнего имени на хосте, так и чрезмерный запрет гостю управлять приватностью.
   const rename = await app.inject({

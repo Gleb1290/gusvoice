@@ -16,6 +16,9 @@ import map from './map.js?raw';
 import mixer from './mixer.js?raw';
 import navigation from './navigation.js?raw';
 import worker from './worker.js?raw';
+import { isAndroid } from '../hotkeys';
+import { canOpenFileNative, canSaveImageNative, openFileNative, saveImageNative } from '../nativeMedia';
+import { postcardExporter } from './postcard';
 
 // Only code compiled into this client runs in the viewer or workers. A selected
 // instance supplies JSON, image files and audio/video, never a document or script.
@@ -39,6 +42,7 @@ export function mountReview(frame: HTMLIFrameElement, options: {
   report: unknown;
   media: boolean;
   webview2: boolean;
+  cardStatus: (message: string) => void;
   signal: AbortSignal;
   load: (pack: string, signal: AbortSignal) => Promise<Response>;
   close: () => void;
@@ -68,6 +72,28 @@ export function mountReview(frame: HTMLIFrameElement, options: {
 
   const reviewHost = {
     assets, ending, files, asset, media: options.media, webview2: options.webview2, close: options.close,
+    // Android accepts binary messages only from the main frame, never from the two scene frames.
+    saveCard: postcardExporter(signal, options.cardStatus, async (png, name) => {
+      if (canSaveImageNative()) {
+        await saveImageNative(png, name);
+        return 'Открытка сохранена в галерее';
+      }
+      if (canOpenFileNative()) {
+        await openFileNative(png, name, 'image/png');
+        return 'Открытка передана в просмотрщик';
+      }
+      if (isAndroid()) throw new Error('Android media bridge unavailable');
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(png);
+      link.href = url;
+      link.download = name;
+      document.body.append(link);
+      try { link.click(); } finally {
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      }
+      return 'Скачивание открытки запрошено';
+    }),
     worker: (tag: keyof typeof engines) => worker.replace('/*ENGINE*/', () => engines[tag]),
     playEnding(box: HTMLIFrameElement, initialStep: number, allowPlay: boolean, backgrounds: string[]) {
       run(box, finale, { initialStep, allowPlay, backgrounds }, failed);

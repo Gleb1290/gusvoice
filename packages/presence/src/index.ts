@@ -194,8 +194,7 @@ async function clearChannel(channelId: string): Promise<void> {
 }
 
 /** Сколько канал занят прямо сейчас, миллисекунды. `null` — пуст или отметка истекла. */
-async function occupiedMsOf(channelId: string): Promise<number | null> {
-  const raw = await redis.get(sinceKey(channelId));
+function occupiedMsOf(raw: string | null): number | null {
   if (!raw) return null;
   const since = Number(raw);
   if (!Number.isFinite(since)) return null;
@@ -242,11 +241,13 @@ function send(socket: WsLike, msg: PresenceServerMessage): void {
 sub.subscribe(UPDATE_CHANNEL);
 sub.on('message', async (_channel, message) => {
   const { channelId } = JSON.parse(message) as { channelId: string };
-  const val = await redis.get(channelKey(channelId));
+  // Get the two values together. A second await for occupiedMs used to let
+  // a later empty-channel notification overtake this one.
+  const [val, since] = await redis.mget(channelKey(channelId), sinceKey(channelId));
   const participants = cachedPresenceParticipants(val);
-  const occupiedMs = participants.length ? await occupiedMsOf(channelId) : null;
-  const data = JSON.stringify({ t: 'presence.channel', channelId, participants, occupiedMs });
-  for (const c of clients) if (c.session.visible.has(channelId)) c.socket.send(data);
+  const occupiedMs = participants.length ? occupiedMsOf(since) : null;
+  const update = { t: 'presence.channel', channelId, participants, occupiedMs } as const;
+  for (const c of clients) c.session.channel(update);
 });
 
 // Permissions / channels can change mid-session; refresh each client's visible set and push

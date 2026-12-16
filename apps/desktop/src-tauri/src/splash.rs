@@ -30,6 +30,10 @@ const TICK_MS: u64 = 250;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Этот запуск шёл через заставку — проверку обновлений при старте делает она, а не главное окно.
 static LAUNCHED: AtomicBool = AtomicBool::new(false);
+// Заставка создаётся из конфига раньше main. Быстрый «Запускаю…» может закончиться
+// даже до setup. Не теряем команду и не закрываем последнее окно до готовности main.
+static MAIN_READY: AtomicBool = AtomicBool::new(false);
+static DONE_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// Последний признак жизни заставки, мс от эпохи.
 static LAST_PING: AtomicU64 = AtomicU64::new(0);
 /// Событие главному окну: заставка закрылась, приложение на экране (28.10).
@@ -45,14 +49,31 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Зовётся из `setup`: окно заставки уже создано из конфига (или его нет — тогда ничего не делаем).
-pub fn start(app: &AppHandle) {
+/// До создания main назначаем единственное окно, которое обновляет клиент (#240).
+pub fn prepare(app: &AppHandle) {
     if app.get_webview_window(LABEL).is_none() {
         return;
     }
-    LAST_PING.store(now_ms(), Ordering::SeqCst);
     ACTIVE.store(true, Ordering::SeqCst);
     LAUNCHED.store(true, Ordering::SeqCst);
+}
+
+pub fn is_active() -> bool {
+    ACTIVE.load(Ordering::SeqCst)
+}
+
+/// Только теперь можно показывать main. В паре с gv_splash_done хотя бы одна
+/// сторона увидит оба флага, а ACTIVE.swap пропустит ровно одно завершение.
+pub fn start(app: &AppHandle) {
+    MAIN_READY.store(true, Ordering::SeqCst);
+    if !is_active() {
+        return;
+    }
+    if DONE_REQUESTED.load(Ordering::SeqCst) {
+        finish(app);
+        return;
+    }
+    LAST_PING.store(now_ms(), Ordering::SeqCst);
     let app = app.clone();
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(TICK_MS));
@@ -98,7 +119,10 @@ pub async fn gv_splash_ping() {
 /// Заставка закончила: показать главное окно, закрыть заставку.
 #[tauri::command]
 pub async fn gv_splash_done(app: AppHandle) {
-    finish(&app);
+    DONE_REQUESTED.store(true, Ordering::SeqCst);
+    if MAIN_READY.load(Ordering::SeqCst) {
+        finish(&app);
+    }
 }
 
 /// Шёл ли этот запуск через заставку. Главное окно по нему НЕ запускает свою проверку обновлений при

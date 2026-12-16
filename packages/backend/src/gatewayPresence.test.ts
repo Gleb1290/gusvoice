@@ -31,7 +31,7 @@ class Socket {
   close() { this.listeners.get('close')?.(); }
   async frame(value: unknown) { await this.listeners.get('message')?.(Buffer.from(JSON.stringify(value))); }
 }
-function setup(change?: Change) {
+function setup(change?: Change, subjectStatus?: { s: string; auto: boolean }) {
   let now = 100_000; let next = 0;
   const timers = new Map<object, { at: number; fn: () => void }>();
   class ClockDate extends Date {
@@ -43,9 +43,10 @@ function setup(change?: Change) {
   const users = { id: 'id', presenceStatus: 'presence', lastSeenAt: 'at', lastSeenPrivacy: 'privacy', hideReadTime: 'hide', deletedAt: 'deleted' };
   const exceptions = {};
   const db = {
-    select: () => ({ from: (table: unknown) => ({ where: () => {
+    select: () => ({ from: (table: unknown) => ({ where: (condition?: { value?: string }) => {
       const rows = table === users ? ['subject', 'peer'].map(id => ({ id, s: 'online', presence: 'online', privacy: 'everyone', hideReadTime: false, deletedAt: null, lastSeenAt: lastSeen.get(id) ?? new Date(0) })) : [];
-      return Object.assign(Promise.resolve(rows), { limit: async () => rows });
+      return Object.assign(Promise.resolve(rows), { limit: async () =>
+        table === users && condition?.value === 'subject' && subjectStatus ? [subjectStatus] : rows });
     } }) }),
     update: () => ({ set: (fields: { lastSeenAt: Date }) => ({ where: (condition: { value: string }) => { lastSeen.set(condition.value, fields.lastSeenAt); return Promise.resolve(); } }) }),
   };
@@ -65,14 +66,15 @@ function setup(change?: Change) {
     setTimeout: (fn: () => void, ms: number) => { const id = { unref() {} }; timers.set(id, { fn, at: now + ms }); return id; },
     clearTimeout: (id: object) => { timers.delete(id); },
   };
-  const gateway = execute<Pick<typeof import('./gateway.js'), 'isUserOnline' | 'isUserDmPresent' | 'isUserActive' | 'configureGatewayFed' | 'setRemoteDmPresence'> & { registerGateway(app: unknown): void }>(source('gateway.ts', change), deps, globals);
+  const gateway = execute<Pick<typeof import('./gateway.js'), 'isUserOnline' | 'isUserDmPresent' | 'isUserActive' | 'configureGatewayFed' | 'setRemoteDmPresence' | 'hasRecentInput'> & { registerGateway(app: unknown, idle: (id: string) => Promise<void>): void }>(source('gateway.ts', change), deps, globals);
   let connect!: (socket: Socket, request: unknown) => void;
-  gateway.registerGateway({ get: (_path: string, _options: unknown, handler: typeof connect) => { connect = handler; } });
+  const fired: string[] = [];
+  gateway.registerGateway({ get: (_path: string, _options: unknown, handler: typeof connect) => { connect = handler; } }, async id => { fired.push(id); });
   const open = async (id: string, hidden = false) => { const socket = new Socket(); connect(socket, {}); await socket.frame({ t: 'identify', token: id, caps: ['presence5'], hidden }); await settle(); return socket; };
   const seen = execute<{ lastSeenFor: (viewer: string, subject: string) => Promise<{ online: boolean; at: string }> }>(source('lastSeen.ts', change), {
     ...deps, './gateway.js': gateway, './lastSeenRules.js': lastSeenRules, './conversations.js': { peerReadKeys: async () => [] },
   }, globals);
-  return { ...gateway, open, tick, seen, now: () => now };
+  return { ...gateway, open, tick, seen, connect, fired, now: () => now };
 }
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve(); }
 async function checkHidden(change?: Change) {
@@ -90,6 +92,120 @@ async function checkHidden(change?: Change) {
   assert.deepEqual(peer.messages, [{ t: 'online.update', userId: 'subject', online: false }, { t: 'online.away', userId: 'subject', away: false }], 'выход рассылается строго раньше снятия away');
   assert.equal(gate.isUserOnline('subject'), false); peer.close();
 }
+it('при переподключении свой статус исправляет старый признак автоматики без утечки собеседнику', async () => {
+  for (const [s, auto, expected] of [['online', true, false], ['away', true, true], ['away', false, false]] as const) {
+    const gate = setup(undefined, { s, auto });
+    const peer = await gate.open('peer');
+    peer.messages.length = 0;
+    const self = await gate.open('subject');
+    assert.deepEqual(self.messages.filter(m => m.t === 'self.status'), [{ t: 'self.status', status: s, statusAuto: expected }]);
+    assert.equal(peer.messages.some(m => m.t === 'self.status' || 'statusAuto' in m), false);
+    self.close();
+    peer.close();
+  }
+});
+
+it('закрытие до завершения входа не оставляет фантом и не отключает второе устройство', async () => {
+  for (const beforeLookup of [true, false]) {
+    const gate = setup();
+    const other = await gate.open('subject');
+    const s = new Socket();
+    gate.connect(s, {});
+    const login = s.frame({ t: 'identify', token: 'subject' });
+    const active = s.frame({ t: 'active', on: true });
+    if (!beforeLookup) await Promise.resolve();
+    s.close();
+    await Promise.all([login, active]);
+    assert.deepEqual(s.messages, []);
+    assert.equal(gate.isUserActive('subject'), false);
+    assert.equal(gate.isUserOnline('subject'), true);
+    other.close();
+    assert.equal(gate.isUserOnline('subject'), false);
+    assert.equal(gate.isUserDmPresent('subject'), false);
+  }
+});
+
+it('активность за компьютером защищает от ухода с телефона, после заморозки обоих работает один таймер', async () => {
+  const gate = setup();
+  const { fired } = gate;
+  const phone = await gate.open('subject', true);
+  const pc = await gate.open('subject');
+  await phone.frame({ t: 'idle', ms: 600_000 });
+  await pc.frame({ t: 'idle', ms: 10_000 });
+  await gate.tick(589_999);
+  assert.equal(gate.hasRecentInput('subject'), true);
+  assert.equal(gate.isUserActive('subject'), false);
+  await gate.tick(1);
+  assert.equal(gate.hasRecentInput('subject'), false);
+  await pc.frame({ t: 'idle', ms: 600_000 });
+  await gate.tick(34_999);
+  assert.deepEqual(fired, []);
+  await gate.tick(1);
+  assert.deepEqual(fired, ['subject']);
+  pc.close();
+  phone.close();
+});
+
+it('повторный ввод продлевает отсчёт, последнее закрытие отменяет уход, старый клиент не уводится сервером', async () => {
+  const gate = setup();
+  const { fired } = gate;
+  const a = await gate.open('subject');
+  for (const ms of [null, '1', -1, 0.1, 600_001]) await a.frame({ t: 'idle', ms });
+  await gate.tick(700_000);
+  assert.deepEqual(fired, []);
+  await a.frame({ t: 'idle', ms: 600_000 });
+  await gate.tick(30_000);
+  await a.frame({ t: 'idle', ms: 0 });
+  await gate.tick(5_000);
+  assert.deepEqual(fired, []);
+  const legacy = await gate.open('subject');
+  await gate.tick(700_000);
+  assert.deepEqual(fired, []);
+  a.close();
+  legacy.close();
+  const last = await gate.open('subject');
+  await last.frame({ t: 'idle', ms: 600_000 });
+  last.close();
+  await gate.tick(700_000);
+  assert.deepEqual(fired, []);
+});
+
+it('ввод старого клиента остаётся активным десять минут после потери фокуса независимо от пушей', async () => {
+  const gate = setup();
+  const old = await gate.open('subject');
+  await old.frame({ t: 'active', on: true });
+  await gate.tick(40_000);
+  assert.equal(gate.hasRecentInput('subject'), false);
+  await old.frame({ t: 'active', on: true });
+  await old.frame({ t: 'active', on: false });
+  assert.equal(gate.isUserActive('subject'), false);
+  await gate.tick(599_999);
+  assert.equal(gate.hasRecentInput('subject'), true);
+  await gate.tick(1);
+  assert.equal(gate.hasRecentInput('subject'), false);
+  old.close();
+});
+
+it('при входе виден чужой «отошёл», но скрытый участник и признак автоматики в снимок не попадают', async () => {
+  for (const s of ['away', 'invisible']) {
+    const gate = setup(undefined, { s, auto: true });
+    const subject = await gate.open('subject');
+    const peer = await gate.open('peer');
+    const snap = peer.messages.find(m => m.t === 'online.snapshot')!;
+    assert.deepEqual(snap.statuses, s === 'away' ? [['subject', 'away']] : undefined);
+    assert.equal('statusAuto' in snap, false);
+    peer.messages.length = 0;
+    subject.close();
+    const again = await gate.open('subject');
+    await settle();
+    const announcements = peer.messages.filter(m => m.t === 'online.update' && m.online);
+    assert.deepEqual(announcements, s === 'away'
+      ? [{ t: 'online.update', userId: 'subject', online: true, status: 'away' }] : []);
+    again.close();
+    peer.close();
+  }
+});
+
 it('шлюз: скрытие через 2с, D10, last-seen и порядок offline перед away:false', async () => { await checkHidden(); });
 it('шлюз: скрытый identify сообщает away:true раньше online:true, возвращение отменяет уход', async () => {
   const gate = setup(); const peer = await gate.open('peer'); peer.messages.length = 0;

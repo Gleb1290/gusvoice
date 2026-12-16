@@ -1,7 +1,7 @@
 import { api } from './api';
 import { IDLE_MS, effectiveLastActive, shouldGoAway, shouldReturnOnline } from './afkRules';
 import { windowFocused } from './notifications';
-import { noteGatewayActive } from './sockets';
+import { noteGatewayActive, provideIdleProbe, reportIdle } from './sockets';
 import { useStore } from './store';
 
 /**
@@ -42,6 +42,8 @@ const MOVE_THROTTLE_MS = 5000;
 let started = false;
 let lastActive = Date.now();
 let lastMoveNote = 0;
+let lastReport = -Infinity;
+let pending: { id: string; epoch: number } | undefined;
 
 function myStatus(): string | undefined {
   return useStore.getState().user?.status;
@@ -58,7 +60,10 @@ function myStatus(): string | undefined {
  * сколько бы человек ни двигал мышью, ни говорил и ни играл.
  */
 function isAutoAway(): boolean {
-  return useStore.getState().user?.statusAuto === true;
+  const user = useStore.getState().user;
+  // До #284 сервер возвращал true и после автоматического возврата в online.
+  // Такой ответ не должен запрещать следующий уход по таймеру.
+  return user?.status === 'away' && user.statusAuto === true;
 }
 
 /**
@@ -70,11 +75,19 @@ function isAutoAway(): boolean {
  * авто-«отошёл» в этом клиенте не работал уже никогда (второй дефект #118).
  */
 async function setStatus(status: 'online' | 'away') {
+  const { user, instanceEpoch: epoch } = useStore.getState();
+  if (!user || (pending?.id === user.id && pending.epoch === epoch)) return;
+  const request = pending = { id: user.id, epoch };
   try {
     const u = await api.setStatus({ status, auto: true });
-    useStore.setState((s) => (s.user ? { user: { ...s.user, status: u.status, statusAuto: u.statusAuto } } : {}));
+    // В другом инстансе даже id может совпасть. Более новое self.status также имеет приоритет.
+    useStore.setState((s) => s.instanceEpoch === epoch && s.user?.id === user.id &&
+      s.user.status === user.status && s.user.statusAuto === user.statusAuto
+      ? { user: { ...s.user, status: u.status, statusAuto: u.statusAuto } } : s);
   } catch {
     /* transient — the next tick retries */
+  } finally {
+    if (pending === request) pending = undefined;
   }
 }
 
@@ -94,6 +107,10 @@ export function lastActivityAt(): number {
 /** Любой признак жизни: ввод, движение мыши, возврат в окно (НЕ речь и не микрофон — решение 20.10). */
 export function noteActivity(): void {
   lastActive = Date.now();
+  if (lastActive - lastReport >= 10_000 || isAutoAway()) {
+    lastReport = lastActive;
+    reportIdle(0);
+  }
   for (const fn of activityListeners) fn();
   // «За устройством сидят» (G38, `push2`): только когда окно в фокусе — хоткеи из игры телефон не глушат.
   if (windowFocused()) noteGatewayActive(true);
@@ -120,9 +137,16 @@ export async function osIdleMs(): Promise<number | null> {
   }
 }
 
-async function tick() {
+async function tick(reportOnly = false) {
+  const { instanceEpoch, user } = useStore.getState();
+  if (!user) return;
+  const osIdle = await osIdleMs();
+  const current = useStore.getState();
+  if (current.instanceEpoch !== instanceEpoch || current.user?.id !== user.id) return;
   const now = Date.now();
-  const la = effectiveLastActive({ webLastActive: lastActive, osIdleMs: await osIdleMs(), now });
+  const la = effectiveLastActive({ webLastActive: lastActive, osIdleMs: osIdle, now });
+  reportIdle(Math.max(0, Math.min(IDLE_MS, now - la)));
+  if (reportOnly) return;
   // Возврат тоже должен уметь опираться на ОС: человек, который вернулся к компьютеру и играет, для
   // DOM по-прежнему невидим — без этой ветки он остался бы «отошёл» до первого клика по GusVoice.
   if (shouldReturnOnline({ status: myStatus(), autoAway: isAutoAway() }) && now - la < IDLE_MS) {
@@ -137,17 +161,31 @@ async function tick() {
 export function initAfk(): void {
   if (started) return;
   started = true;
+  provideIdleProbe(() => void tick(true));
   const opts = { passive: true } as const;
   for (const ev of ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const) {
     window.addEventListener(ev, noteActivity, opts);
   }
   // Отдельно и с тормозом: движение мыши — самый частый признак «человек вернулся за компьютер».
   window.addEventListener('pointermove', onMove, opts);
+  // На S20+ при погашенном экране наблюдались пары visible → hidden за 2 мс.
+  // Проверяем устойчивый фокус. Настоящее касание по-прежнему действует сразу.
+  let resumed: number | undefined;
+  function onResume() {
+    if (!/Android|iPhone|iPad|iPod/i.test(window.navigator?.userAgent ?? '')) return noteActivity();
+    window.clearTimeout(resumed);
+    resumed = window.setTimeout(() => {
+      if (document.visibilityState === 'visible' && document.hasFocus()) noteActivity();
+    }, 750);
+  }
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') noteActivity();
-    else noteGatewayActive(false);
+    if (document.visibilityState === 'visible') onResume();
+    else {
+      noteGatewayActive(false);
+      void tick(true);
+    }
   });
-  window.addEventListener('focus', noteActivity);
+  window.addEventListener('focus', onResume);
   // Окно ушло из фокуса — телефон снова получает пуш сразу (G38): у Telegram Desktop «не в сети» через 5 с после blur.
   window.addEventListener('blur', () => noteGatewayActive(false));
 
@@ -163,4 +201,5 @@ export function initAfk(): void {
  */
 export function noteManualStatusChange(): void {
   lastActive = Date.now();
+  reportIdle(0);
 }

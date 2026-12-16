@@ -29,6 +29,7 @@ export interface UserVisibilityDeps<C extends HubConn> {
   superAdminId(): string | null;
   /** Отправить готовую строку в сокет: событие сериализуется ОДИН раз на всех получателей. */
   send(conn: C, data: string): void;
+  statusOf?(userId: string): 'online' | 'away' | 'dnd' | undefined;
   /** Сколько ответ о «соседях» считается свежим. */
   peersTtlMs?: number;
   /** Потолок ожидания ответа базы: зависший запрос не держит событие вечно. */
@@ -219,6 +220,13 @@ export function createUserVisibilityHub<C extends HubConn>(deps: UserVisibilityD
     // Пока ждали базу, соединение могло закрыться или представиться другим — снимок уже не его.
     if (conn.userId !== uid) return;
     const users = visibleOnline(online.keys(), uid, peers, superAdminId(), invisible);
+    // У наблюдателя может не быть открытого сервера. Только уже видимые люди,
+    // без dmOnly, собственного статуса и признака автоматического ухода.
+    const statuses: [string, 'online' | 'away' | 'dnd'][] = [];
+    if (deps.statusOf) for (const id of users) {
+      const state = id !== uid && deps.statusOf(id);
+      if (state) statuses.push([id, state]);
+    }
     // `presence4`: невидимые соседи в сети — отдельным списком, только для ЛС (`deliverDm`).
     const dmOnly = conn.caps?.has(FEATURE_PRESENCE4)
       ? visibleOnline(online.keys(), uid, peers, superAdminId()).filter((id) => id !== uid && invisible.has(id))
@@ -229,7 +237,8 @@ export function createUserVisibilityHub<C extends HubConn>(deps: UserVisibilityD
       : null;
     send(
       conn,
-      JSON.stringify({ t: 'online.snapshot', users, ...(dmOnly ? { dmOnly } : {}), ...(dmAwayIds ? { dmAway: dmAwayIds } : {}) }),
+      JSON.stringify({ t: 'online.snapshot', users, ...(dmOnly ? { dmOnly } : {}), ...(dmAwayIds ? { dmAway: dmAwayIds } : {}),
+        ...(statuses.length ? { statuses } : {}) }),
     );
   }
 

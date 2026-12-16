@@ -34,6 +34,20 @@ const POLL_MS = 30 * 60 * 1000; // 30 minutes
 type UpdateHandle = NonNullable<Awaited<ReturnType<(typeof import('@tauri-apps/plugin-updater'))['check']>>>;
 
 let pendingUpdate: UpdateHandle | null = null;
+// Ставим защиту до первого await: кнопки карточки и «Что нового» делят одну заявку.
+// Принятый запрос перезапуска может вернуться раньше, чем закроется WebView.
+let applying = false;
+let restarting = false;
+
+function updateInFlight(): boolean {
+  const { phase } = useUpdate.getState();
+  return applying || phase === 'checking' || phase === 'downloading' || phase === 'installing';
+}
+
+function offerBlocked(): boolean {
+  return updateInFlight() || restarting || useUpdate.getState().phase === 'ready';
+}
+
 let snoozedVersion: string | null = null; // version we won't re-offer (user pressed "Позже", or it's already installed)
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 // Ручная проверка (30.10, «херова туча тостов»): тост ответа всегда один — новый заменяет прежний; пока проверка идёт,
@@ -212,7 +226,7 @@ export async function downloadAndInstall(
  * Fail-safe: a failed CHECK (offline) stays quiet (idle); a failed download/install shows the error card.
  */
 export async function runDesktopUpdateCheck(): Promise<void> {
-  if (!isDesktop()) return;
+  if (!isDesktop() || updateInFlight() || useUpdate.getState().phase === 'available') return;
   const { set } = useUpdate.getState();
   let update: UpdateHandle | null = null;
   try {
@@ -224,7 +238,7 @@ export async function runDesktopUpdateCheck(): Promise<void> {
     set({ phase: 'idle' }); // quiet — don't nag on a failed check
     return;
   }
-  if (!update?.available) {
+  if (!update?.available || restarting) {
     updateLog('main', 'launch check: none');
     set({ phase: 'idle' });
     return;
@@ -267,9 +281,16 @@ async function hadSplashSafe(): Promise<boolean> {
 }
 
 async function launchHadSplash(): Promise<boolean> {
-  const core = (window as unknown as { __TAURI__?: { core?: { invoke: (c: string) => Promise<unknown> } } }).__TAURI__?.core;
-  if (!core) return false;
-  return (await core.invoke('gv_launch_splash')) === true;
+  const tauri = (window as unknown as { __TAURI__?: {
+    core?: { invoke: (c: string) => Promise<unknown> };
+    webviewWindow?: { getByLabel: (label: string) => Promise<unknown> };
+  } }).__TAURI__;
+  try {
+    return (await tauri?.core?.invoke('gv_launch_splash')) === true;
+  } catch {
+    // При сбое IPC не начинаем конкурирующую установку, если окно заставки ещё есть.
+    return !!(await tauri?.webviewWindow?.getByLabel('splash'));
+  }
 }
 
 /**
@@ -280,9 +301,9 @@ async function launchHadSplash(): Promise<boolean> {
  * offer is on screen. Background failures stay quiet (idle), never popping an error card.
  */
 async function checkForUpdateOffer(): Promise<void> {
-  if (!isDesktop()) return;
+  if (!isDesktop() || offerBlocked()) return;
   const { phase, set } = useUpdate.getState();
-  if (phase === 'available' || phase === 'downloading' || phase === 'installing' || phase === 'ready') return;
+  if (phase === 'available') return;
   try {
     set({ phase: 'checking' });
     const { check } = await import('@tauri-apps/plugin-updater');
@@ -310,10 +331,11 @@ async function checkForUpdateOffer(): Promise<void> {
  * (ignoring a prior "Позже"), or shows a success toast when you're already on the latest. Desktop-only.
  */
 export async function manualUpdateCheck(): Promise<void> {
-  if (!isDesktop()) return;
+  if (!isDesktop() || applying || restarting) return;
   const { phase, set } = useUpdate.getState();
-  if (phase === 'downloading' || phase === 'installing' || phase === 'ready') return; // don't interrupt
+  if (phase === 'downloading' || phase === 'installing' || phase === 'ready') return;
   if (phase === 'checking') return; // проверка уже идёт — второй запрос не нужен
+  pendingUpdate = null;
   try {
     set({ phase: 'checking' });
     const { check } = await import('@tauri-apps/plugin-updater');
@@ -341,7 +363,19 @@ export async function applyPendingUpdate(
   hadSplash: () => Promise<boolean> = hadSplashSafe,
   restart: () => Promise<void> = relaunchForSplashUpdate,
 ): Promise<void> {
-  if (!isDesktop() || !pendingUpdate) return;
+  if (!isDesktop() || !pendingUpdate || offerBlocked() || useUpdate.getState().phase !== 'available') return;
+  applying = true;
+  try {
+    await applyOffer(pendingUpdate, hadSplash, restart);
+  } catch (e) {
+    console.warn('[updater] update failed (continuing on current version):', e);
+    useUpdate.getState().set({ phase: 'error', error: e instanceof Error ? e.message : String(e) });
+  } finally {
+    applying = false;
+  }
+}
+
+async function applyOffer(update: UpdateHandle, hadSplash: () => Promise<boolean>, restart: () => Promise<void>): Promise<void> {
   // 16.10 (владелец: «всё в заставке», как Discord): в сборке с заставкой открытое приложение обновление
   // только ПРЕДЛАГАЕТ, а качает и ставит его заставка после перезапуска — один показ на всё, с гусём-админом.
   // Раньше карточка качала и ставила сама, а заставка новой версии потом «проверяла» впустую — два показа подряд.
@@ -351,19 +385,15 @@ export async function applyPendingUpdate(
     await restart();
     return;
   }
-  const update = pendingUpdate;
-  try {
-    await downloadAndInstall(update);
-  } catch (e) {
-    console.warn('[updater] update failed (continuing on current version):', e);
-    useUpdate.getState().set({ phase: 'error', error: e instanceof Error ? e.message : String(e) });
-  }
+  await downloadAndInstall(update);
 }
 
 /** Dismiss the current offer ("Позже"): hide the card and don't re-offer this exact version until a
  *  newer one ships (or the app restarts). Keeps the 30-min checks quiet but not blind. */
 export function snoozeUpdate(): void {
+  if (applying || restarting) return;
   const { version, set } = useUpdate.getState();
+  pendingUpdate = null;
   snoozedVersion = version;
   set({ phase: 'idle' });
 }
@@ -406,10 +436,15 @@ export async function relaunchApp(
   stopShare: () => Promise<void> = stopNativeShareLazily,
   relaunch: () => Promise<void> = relaunchLazily,
 ): Promise<void> {
+  if (restarting) return;
+  restarting = true;
   try {
     await endShareBeforeExit(stopShare);
     await relaunch();
   } catch (e) {
+    restarting = false;
+    try { localStorage.removeItem(RELAUNCH_KEY); } catch { /* нет доступа к хранилищу */ }
     console.warn('[updater] relaunch failed:', e);
+    manualToast('error', 'Не удалось перезапустить GusVoice', 'Попробуйте ещё раз');
   }
 }

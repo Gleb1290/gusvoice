@@ -629,6 +629,8 @@ export type GatewayClientMessage =
    * ЛС на телефон откладывается (`pushDefer.ts`). Старый сервер кадр не знает и молча пропускает.
    */
   | { t: 'active'; on: boolean }
+  /** Только длительность простоя в мс (до 10 минут). Не рассылается другим пользователям. */
+  | { t: 'idle'; ms: number }
   /**
    * «Человек здесь для ЛС» (08.10, #211, D4/D10, решения 42–44): `on: false` — вкладка спрятана, приложение свёрнуто или ушло в
    * фон, или на ПК 30 с нет ввода (Telegram Desktop `offlineIdleTimeout`), и человек не в голосе и не в звонке; `on: true` —
@@ -663,8 +665,9 @@ export type GatewayServerMessage =
   | { t: 'server.invalidate'; serverId: string }
   // General online presence (a user is online while they hold >=1 gateway connection).
   // `dmAway` (`presence5`, D4 08.10) — кто из `users`/`dmOnly` в сети на серверах, но для ЛС «не в сети» (см. `online.away`).
-  | { t: 'online.snapshot'; users: string[]; dmOnly?: string[]; dmAway?: string[] }
-  | { t: 'online.update'; userId: string; online: boolean }
+  | { t: 'online.snapshot'; users: string[]; dmOnly?: string[]; dmAway?: string[];
+      statuses?: [string, 'online' | 'away' | 'dnd'][] }
+  | { t: 'online.update'; userId: string; online: boolean; status?: 'away' | 'dnd' }
   // `presence4` (только соединениям с этим caps): человек в сети для ЛС, хотя на серверах он «Невидимый» (`online` = true),
   // или перестал так быть (false — вышел из сети или снял «Невидимый»: тогда придёт обычный `online.update`). В `online.snapshot`
   // таких перечисляет `dmOnly`. На серверах их точка не горит.

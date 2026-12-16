@@ -385,6 +385,8 @@ mod diag;
 /// загрузка кодировщика. Без этого процент загрузки GPU нечитаем — см. шапку модуля.
 #[cfg(target_os = "windows")]
 mod gpu_mode;
+#[cfg(windows)]
+mod startup_lock;
 #[cfg(target_os = "windows")]
 mod gpu_nvml;
 /// In-game voice overlay window (borderless/transparent/always-on-top). Desktop-only.
@@ -1358,11 +1360,13 @@ pub fn run() {
             use tauri::{Emitter, Manager};
             let has_invite = PENDING_DEEP_LINK.offer(argv);
             if let Some(w) = app.get_webview_window("main") {
-                #[cfg(target_os = "windows")]
-                set_main_webview_shown(&w, true);
-                let _ = w.unminimize();
-                let _ = w.show();
-                let _ = w.set_focus();
+                if !splash::is_active() {
+                    #[cfg(target_os = "windows")]
+                    set_main_webview_shown(&w, true);
+                    let _ = w.unminimize();
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
                 if has_invite {
                     let _ = w.emit("gv://deep-link", ());
                 }
@@ -1385,7 +1389,13 @@ pub fn run() {
             .plugin(tauri_plugin_notification::init())
             .plugin(tauri_plugin_dialog::init());
     }
-    builder
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let Some(startup) = startup_lock::StartupLock::acquire(&context.config().identifier) else {
+        eprintln!("GusVoice: could not acquire the startup lock");
+        return;
+    };
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             gv_autostart_enabled,
             gv_autostart_set,
@@ -1481,8 +1491,10 @@ pub fn run() {
             gv_gpu_accel_set
         ])
         .setup(|_app| {
-            // Главное окно — первым и своим кодом, на всех платформах (`build_main_window`).
+            // Первым создаём main. На десктопе pip::build_main подготовит заставку до первого IPC.
             build_main_window(_app.handle())?;
+            #[cfg(desktop)]
+            splash::start(_app.handle());
             // System tray + close-to-tray: intercept the window's X, prevent the default close, and
             // let the web client decide (свернуть в трей / выйти / спросить) by handling `gv-close-requested`.
             #[cfg(desktop)]
@@ -1503,9 +1515,6 @@ pub fn run() {
                 let _ = overlay::ensure(_app.handle(), overlay::TOAST);
                 // Третье — свои всплывающие уведомления (G38, `notify_popup.rs`), по той же причине здесь.
                 let _ = overlay::ensure(_app.handle(), overlay::NOTIFY);
-                // Заставка при запуске (окно `splash` есть только в Windows-сборке, `tauri.windows.conf.json`):
-                // сторож покажет главное окно, если заставка замолчит (`splash.rs`).
-                splash::start(_app.handle());
                 if let Some(window) = _app.get_webview_window("main") {
                     let emitter = window.clone();
                     let handle = _app.handle().clone();
@@ -1565,14 +1574,16 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
-        .expect("error while running tauri application")
-        .run(|_app, _event| {
-            // Уходим штатно — снимаем отметку «показ идёт», иначе закрытое с работающим показом
-            // приложение неотличимо от упавшего и следующий показ теряет второй слой (#109).
-            #[cfg(target_os = "windows")]
-            if matches!(_event, tauri::RunEvent::Exit) {
-                screenshare::clear_active_marker(_app);
-            }
-        });
+        .build(context)
+        .expect("error while running tauri application");
+    #[cfg(windows)]
+    drop(startup);
+    app.run(|_app, _event| {
+        // Уходим штатно — снимаем отметку «показ идёт», иначе закрытое с работающим показом
+        // приложение неотличимо от упавшего и следующий показ теряет второй слой (#109).
+        #[cfg(target_os = "windows")]
+        if matches!(_event, tauri::RunEvent::Exit) {
+            screenshare::clear_active_marker(_app);
+        }
+    });
 }

@@ -76,6 +76,33 @@ function basicDeps(clock: FakeClock, check: SplashDeps['check'], overrides: Part
   return { deps, views, calls, get doneCount() { return doneCount; } };
 }
 
+it('после получения байтов заставка ждёт подтверждения подписи и не ставит отклонённое обновление', async () => {
+  for (const valid of [false, true]) {
+    const clock = new FakeClock();
+    const verified = deferred<void>();
+    let installs = 0;
+    const h = basicDeps(clock, async () => ({
+      version: '1.2.3',
+      download(emit) {
+        emit({ event: 'Finished' });
+        return verified.promise;
+      },
+      async install() { installs++; },
+    }), { timing: { ...fastTiming, stallMs: 200 } });
+    let done = false;
+    const flow = runSplashFlow(h.deps).then(result => { done = true; return result; });
+    await driveUntil(clock, () => done || clock.time >= 60);
+    assert.equal(h.calls.some(c => c.name === 'beforeInstall'), false);
+    assert.equal(installs, 0);
+    if (valid) verified.resolve();
+    else verified.reject(new Error('signature mismatch'));
+    await driveUntil(clock, () => done);
+    assert.equal(await flow, valid ? 'installing' : 'started');
+    assert.equal(installs, valid ? 1 : 0);
+    assert.equal(h.calls.filter(c => c.name === 'beforeInstall').length, valid ? 1 : 0);
+  }
+});
+
 function loadWholeModule(source: string) {
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} as Record<string, unknown> };

@@ -51,6 +51,20 @@ it('R169 ушедший контакт различает точный и скр
   const offline = { ...seen, online: false, at: new Date(now.getTime() - 120000).toISOString() };
   assert.equal(contactStatusText(false, offline, now), 'был(а) 2 минуты назад');
 });
+it('профиль и контакт показывают «нет на месте» только до возвращения собеседника', () => {
+  const seen = { userId: 'u', online: true, at: null, approx: null, exact: false, byMe: false };
+  assert.equal(lastSeenLabel(seen, now, true, 'away'), 'нет на месте');
+  assert.equal(contactStatusText(true, undefined, now, 'away'), 'нет на месте');
+  assert.equal(lastSeenLabel(seen, now, true, 'online'), 'в сети');
+  assert.equal(contactStatusText(true, seen, now, 'online'), 'в сети');
+});
+it('после выхода сохранённое «отошёл» не раскрывает присутствие или точное время', () => {
+  const seen = { userId: 'u', online: false, at: null, approx: 'week' as const, exact: false, byMe: false };
+  assert.equal(lastSeenLabel(seen, now, true, 'away'), 'был(а) на этой неделе');
+  assert.equal(contactStatusText(false, seen, now, 'away'), 'был(а) на этой неделе');
+  assert.equal(contactStatusText(false, { ...seen, online: true, approx: null }, now, 'away'), 'был(а) недавно');
+  assert.equal(contactStatusText(false, undefined, now, 'away'), null);
+});
 it('минуты склоняются, двенадцать часов переключают на сегодня, профиль всегда показывает полную дату', () => {
   // Ловит неправильные русские формы и смешение краткой шапки с полным профилем.
   for (const [n, label] of [[1, 'минуту'], [3, 'минуты'], [5, 'минут'], [21, 'минуту'], [59, 'минут']] as const) {

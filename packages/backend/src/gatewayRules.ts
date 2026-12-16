@@ -1,5 +1,6 @@
 import { isServerMessageType, type CustomStatus, type GatewayServerMessage, type PresenceStatus } from '@gusvoice/shared';
 import { statusSeenBy } from './statusRules.js';
+export { statusFieldsOf } from './statusRules.js';
 
 /**
  * Чистые правила доставки по сокету — БЕЗ Redis, базы и Fastify.

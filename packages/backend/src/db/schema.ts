@@ -58,9 +58,9 @@ export const users = pgTable('users', {
   totpBackupCodes: jsonb('totp_backup_codes').$type<string[]>(),
   // Presence state ('online' | 'dnd' | 'away' | 'invisible') + optional custom status.
   presenceStatus: text('presence_status').notNull().default('online'),
-  // Кто поставил текущий статус: автоматика (`true`) или человек (`false`). Живёт рядом со статусом
-  // НАМЕРЕННО — раньше это был `localStorage` каждого клиента, и снять авто-«отошёл» мог только тот
-  // клиент, который его поставил (#118, миграция 0033).
+  // Можно ли снять текущий away автоматически. Для других статусов флаг не действует (#284).
+  // Храним рядом со статусом, чтобы другое устройство могло снять авто-«отошёл».
+  // Раньше это мог только клиент, записавший признак в localStorage (#118, миграция 0033).
   presenceAuto: boolean('presence_auto').notNull().default(false),
   customStatusEmoji: text('custom_status_emoji'),
   customStatusText: text('custom_status_text'),

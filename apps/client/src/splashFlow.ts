@@ -219,7 +219,8 @@ export async function runSplashFlow(deps: SplashDeps): Promise<'started' | 'inst
         lastProgressAt = deps.now();
         if (e.event === 'Started') total = e.data.contentLength ?? 0;
         else if (e.event === 'Progress') got += e.data.chunkLength;
-        else if (e.event === 'Finished') finished = true;
+        // Finished приходит до проверки подписи. Устанавливать можно только
+        // после успешного завершения download(), когда плагин отдал ресурс.
       })
       .then(
         () => {

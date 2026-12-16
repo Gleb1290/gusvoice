@@ -96,7 +96,7 @@ if(n===0&&!window.reviewHost.media){
   $('skip').hidden=true
 }
 refresh();layout();if(n===2){if(mobile)center(data[port===6?0:port][1],470);$('forward').focus({preventScroll:true})}else $('enter').focus({preventScroll:true});redraw()}
-$('home').onclick=()=>scene(0);$('enter').onclick=()=>{if(view===0&&window.reviewHost.media)playIntro();else if(view===3)postcard();else openChart()};$('skip').onclick=openChart;
+$('home').onclick=()=>scene(0);$('enter').onclick=()=>{if(view===0&&window.reviewHost.media)playIntro();else if(view===3)window.saveYearCard();else openChart()};$('skip').onclick=openChart;
 
 // The timeline follows presented frames. A stalled driver or a background
 // tab cannot spend the whole passage before the next frame is painted.
@@ -128,7 +128,7 @@ function linkSceneProgram(gl,program,finish,fail,current){
 const homeFilm=document.createElement("dialog");homeFilm.id='returnWindow';homeFilm.setAttribute('aria-label','Бухта чудаков');document.body.appendChild(homeFilm);
  window.editionForFilm={marker:edition.marker,range:edition.range,summary:edition.summary,pier:edition.pier};
  window.markFinal=i=>{if(i===2){visited.add(5);journal.save(true)}};
- window.saveYearCard=async()=>{await sails.cardImage();postcard();tideFx('card')};
+ window.saveYearCard=async()=>{if(await window.reviewHost.saveCard(postcard,edition.year))tideFx('card')};
 homeFilm.style.cssText="inset:0;position:fixed;max-height:none;max-width:none;width:100vw;height:100dvh;background:#081324;color:white;border:0;border-radius:0;padding:0;margin:0;overflow:hidden";
 window.returnChart=(playAgain)=>{
  if(!homeFilm.open)return;closeSong();window.tourFx('silence');nowPlaying=false;room('sea');volumes();
@@ -325,11 +325,12 @@ if(voyage||view===4){
 }
 if(!quiet)redraw()}
 function redraw(){if(!frame&&!sceneCovered())frame=requestAnimationFrame(draw)}
-function postcard(){
+async function postcard(){
+await sails.cardImage();
 const c=document.createElement('canvas');c.width=1672;c.height=1250;const b=c.getContext('2d');b.fillStyle='#091928';b.fillRect(0,0,c.width,c.height);b.drawImage($('inside'),0,0,1672,940);b.textAlign='center';b.fillStyle='#ffcf77';b.font='bold 64px Georgia';b.fillText(edition.marker,836,1032,1560);
 b.fillStyle='#fff2dd';b.font='800 36px Manrope,Arial';b.fillText(edition.postcard,836,1113,1560);
 b.fillStyle='#c8d1d2';b.font='500 29px Manrope,Arial';b.fillText('GusVoice · '+edition.range,836,1190,1560);
-c.toBlob(blob=>{if(!blob)return;const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='Итоги · '+edition.year+'.png';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000)})}
+return c}
 const curios=[['Компас',120,449,196,[330,494,660,988],220],['Кит',1528,435,146,[147,220,294],103],['Косяк рыб',588,409,193,[440,554,659],72],['Кракен',179,801,294,[98,123,147,196],170],['Чайки',1449,122,218,[784,659,988],140],['Серебряные рыбы',943,796,147,[659,880,988],76]];
 const pulses=new Map();
 const clamp=x=>Math.min(1,Math.max(0,x)), smooth=x=>clamp(x)**2*(3-2*clamp(x));

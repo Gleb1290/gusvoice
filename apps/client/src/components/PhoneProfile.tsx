@@ -24,7 +24,6 @@ import { useAnimatedAvatarUrl } from '../avatarAnimation';
 import { dmBlockText, dmPeerHome, serverFedDm } from '../dmRules';
 import { MAX_VOLUME, useUserAudio } from '../localUserAudio';
 import { showUserAudio } from '../userAudioRules';
-import { lastSeenLabel } from '../lastSeenText';
 import { isPhoneUiNow } from '../phoneLayout';
 import { useStore } from '../store';
 import { Avatar } from './Avatar';
@@ -45,7 +44,7 @@ const EXPAND_AT = 0.33;
 type Action = { key: string; icon: IconName; label: string; run: () => void };
 
 function PhoneProfile(p: PhoneProfileProps) {
-  const { target, isSelf } = p;
+  const { target, isSelf, seen, online } = p;
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const nameRef = useRef<HTMLDivElement>(null);
@@ -82,8 +81,6 @@ function PhoneProfile(p: PhoneProfileProps) {
   );
   // «Сообщение» — только если профиль открыт не из этой же беседы (Telegram прячет кнопку, когда пришли из чата с человеком).
   const fromThisChat = useStore((s) => !!target.convId && s.view === 'dm' && s.currentDmId === target.convId);
-  const seen = isSelf ? 'в сети' : p.lastSeen ? lastSeenLabel(p.lastSeen, new Date(), true) : null;
-  const online = isSelf || !!p.lastSeen?.online;
 
   const closeRef = useRef(p.onClose);
   closeRef.current = p.onClose;

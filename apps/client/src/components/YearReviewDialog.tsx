@@ -17,6 +17,7 @@ export function YearReviewDialog({ serverId, media, onClose }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [cardStatus, setCardStatus] = useState('');
 
   useEffect(() => {
     const el = dialog.current!;
@@ -29,11 +30,12 @@ export function YearReviewDialog({ serverId, media, onClose }: Props) {
     const { signal } = controller;
     const failed = () => { if (!signal.aborted) setFailed(true); };
     const screen = frame.current!;
+    setCardStatus('');
     void Promise.all([api.yearReview(serverId, signal), import('../yearReview/runtime')])
       .then(([{ report }, viewer]) => {
         if (signal.aborted) return;
         viewer.mountReview(screen, {
-          report, media, signal, failed, close: onClose,
+          report, media, signal, failed, close: onClose, cardStatus: setCardStatus,
           webview2: isDesktop() && navigator.userAgent.includes('Windows'),
           load: (pack, request) => api.yearReviewAsset(serverId, pack, request),
         });
@@ -49,7 +51,7 @@ export function YearReviewDialog({ serverId, media, onClose }: Props) {
       onCancel={(event) => { event.preventDefault(); onClose(); }}>
       <div className="year-review-bar">
         <span>Итоги года</span>
-        <span>По сохранённым данным · Время по Москве</span>
+        <span role="status">{cardStatus || 'По сохранённым данным · Время по Москве'}</span>
         <button type="button" onClick={onClose} aria-label="Закрыть итоги года" title="Закрыть итоги года">
           <Icon name="close" size={20} />
         </button>

@@ -13,6 +13,7 @@ const BATCH = 200;
 
 export function useContactSeen(ids: readonly string[], online: ReadonlySet<string>, enabled: boolean): Map<string, string> {
   const on = useStore((s) => serverLastSeen(s.serverFeatures)) && enabled;
+  const statuses = useStore((s) => on ? s.userStatuses : undefined);
   const key = useMemo(() => [...new Set(ids)].sort().join(','), [ids]);
   const [seen, setSeen] = useState<Map<string, UserLastSeen>>(new Map());
 
@@ -45,9 +46,9 @@ export function useContactSeen(ids: readonly string[], online: ReadonlySet<strin
     if (!on) return out;
     const now = new Date();
     for (const id of key ? key.split(',') : []) {
-      const t = contactStatusText(online.has(id), seen.get(id), now);
+      const t = contactStatusText(online.has(id), seen.get(id), now, statuses?.[id]?.status);
       if (t) out.set(id, t);
     }
     return out;
-  }, [on, key, online, seen]);
+  }, [on, key, online, seen, statuses]);
 }

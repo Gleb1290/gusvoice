@@ -189,6 +189,9 @@ export function provideBotActivityGateway(handler: BotActivityGateway): void {
   botActivityGateway = handler;
 }
 let watchersInstalled = false;
+let gatewayRetry: ReturnType<typeof setTimeout> | undefined;
+let presenceRetry: ReturnType<typeof setTimeout> | undefined;
+let resumeProbe: ReturnType<typeof setTimeout> | undefined;
 
 function heartbeat(socket: WebSocket, lastRecv: () => number): ReturnType<typeof setInterval> {
   return setInterval(() => {
@@ -210,6 +213,35 @@ function pokeSocket(socket: WebSocket | null, lastRecv: () => number): void {
   }
 }
 
+// A suspended Android WebView may still report OPEN after changing networks.
+// Refresh the voice snapshot independently of LiveKit. Keep the existing rows
+// until the replacement socket supplies a complete permission-filtered snapshot.
+function resumeMobileLists(): void {
+  if (!getToken()) return;
+  if (presence && presence.readyState !== WebSocket.CONNECTING) {
+    const previous = presence;
+    presence = null;
+    if (presencePing) clearInterval(presencePing);
+    presencePing = null;
+    previous.close();
+    connectPresence();
+  }
+  const state = useStore.getState();
+  if (state.currentServerId) void state.loadMembers(state.currentServerId);
+  const socket = gateway;
+  if (!socket || socket.readyState === WebSocket.CONNECTING) return;
+  // Avoid dropping a working gateway (DMs, calls, status) for every unlock.
+  clearTimeout(resumeProbe);
+  resumeProbe = setTimeout(() => {
+    if (gateway !== socket || !getToken()) return;
+    // A stranded CLOSING socket may not deliver onclose for minutes.
+    gatewayLost();
+    socket.close();
+    connectGateway();
+  }, 5000);
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: 'ping' }));
+}
+
 function installResumeWatchers(): void {
   if (watchersInstalled || typeof window === 'undefined') return;
   watchersInstalled = true;
@@ -217,15 +249,15 @@ function installResumeWatchers(): void {
     pokeSocket(gateway, () => gatewayLastRecv);
     pokeSocket(presence, () => presenceLastRecv);
   };
-  window.addEventListener('online', poke);
+  const resume = () => {
+    if (isMobile() && document.visibilityState === 'visible') resumeMobileLists();
+    else poke();
+  };
+  window.addEventListener('online', resume);
   window.addEventListener('focus', poke);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') poke();
+    if (document.visibilityState === 'visible') resume();
   });
-}
-
-function reconnect(fn: () => void): void {
-  setTimeout(fn, 2000);
 }
 
 /**
@@ -300,6 +332,7 @@ const predictionToastSeen = new Set<string>();
 export function connectGateway(): void {
   const token = getToken();
   if (!token) return;
+  clearTimeout(gatewayRetry);
   installResumeWatchers();
   watchNotifyPrefs();
   watchPresence(sendGatewayVisible);
@@ -327,6 +360,7 @@ export function connectGateway(): void {
   const channelPolicies = new Map<string, boolean>();
   const mutedNoticeRevisions = new Map<string, number>();
   gateway = socket;
+  idleOwner = null;
   const gatewayHandshake = guardHandshake(socket);
   // ⚠️ Сердцебиение СВОЁ у каждого сокета: модульная переменная одна, и сокет, которого уже сменили,
   // не должен ни гасить чужой таймер, ни оставлять свой тикать вечно.
@@ -375,7 +409,9 @@ export function connectGateway(): void {
     // ничего. Список тянем на каждый (ре)коннект — за время обрыва нас могли куда-то позвать.
     void api
       .listServers()
-      .then((servers) => subscribeToServers(servers.map((s) => s.id)))
+      .then((servers) => {
+        if (gateway === socket) subscribeToServers(servers.map((s) => s.id));
+      })
       .catch(() => {
         /* список догонит при следующем коннекте — не роняем сокет из-за него */
       });
@@ -395,6 +431,10 @@ export function connectGateway(): void {
 
   socket.onmessage = (ev) => {
     if (gateway !== socket) return;
+    if (resumeProbe !== undefined) {
+      clearTimeout(resumeProbe);
+      resumeProbe = undefined;
+    }
     gatewayLastRecv = Date.now();
     const msg = JSON.parse(ev.data) as GatewayServerMessage | { t: 'bot.activity'; botId?: unknown };
     const store = useStore.getState();
@@ -412,6 +452,8 @@ export function connectGateway(): void {
        */
       case 'ready': {
         identifiedUserId = msg.userId;
+        idleOwner = msg.userId;
+        idleProbe?.();
         if (!receivedCreationUpdate && typeof msg.canCreateServers === 'boolean') {
           applyServerCreation(msg.userId, msg.canCreateServers);
         }
@@ -420,6 +462,9 @@ export function connectGateway(): void {
         // Новое соединение — «за устройством сидят» заново (G38): прежняя отметка осталась у закрытого сокета.
         activeOn = false;
         if (windowFocused()) noteGatewayActive(true);
+        // App loaded this list before opening the socket. The extra HTTP refresh
+        // may fail, especially on startup after Android restores a session.
+        for (const server of store.servers ?? []) wantSub(subs, server.id);
         for (const id of subsReady(subs)) sendSubscribe(id);
         botActivityGateway?.onGatewayReady();
         // Беседы: догнать всё, что было без нас, по номеру журнала (и на первом подключении — загрузить список).
@@ -670,6 +715,7 @@ export function connectGateway(): void {
         return;
       }
       case 'online.snapshot':
+        if (msg.statuses?.length) store.restoreOnlineStatuses(msg.statuses);
         return store.setOnlineSnapshot(msg.users, msg.dmOnly, msg.dmAway);
       case 'online.dm':
         // `presence4`: «Невидимый» в сети для ЛС (на серверах его точки нет). Вышел — локальное «в сети» тоже снимается.
@@ -681,6 +727,7 @@ export function connectGateway(): void {
         return store.setDmAway(msg.userId, msg.away);
       case 'online.update':
         if (!msg.online) clearDmActivity(msg.userId);
+        if (msg.online && msg.status) store.restoreOnlineStatuses([[msg.userId, msg.status]]);
         return store.setOnlineUpdate(msg.userId, msg.online);
       case 'user.status':
         return store.applyUserStatus(msg.userId, msg.status, msg.customStatus);
@@ -1169,16 +1216,20 @@ export function connectGateway(): void {
     // Закрылся не наш сокет (сменили инстанс, переподключились) — ни обнулять ссылку, ни заводить
     // переподключение нельзя: и то и другое ударило бы по ЖИВОМУ соединению.
     if (gateway !== socket) return;
-    // Отправленное на умершем соединении отправленным больше не считается (#126).
-    subsDisconnect(subs);
-    gateway = null;
-    // Связь потеряна — в шапке беседы «Подключение…» до следующего `ready` (`connState.ts`).
-    setGatewayLive(false);
-    botActivityGateway?.onGatewayLost();
-    // Беседы: событий больше нет — список и ленты догоняют сами, пока шлюз не вернётся (`convStore.convOnGatewayLost`).
-    if (useStore.getState().convActive) useStore.getState().convOnGatewayLost();
-    if (getToken()) reconnect(connectGateway);
+    gatewayLost();
+    if (getToken()) gatewayRetry = setTimeout(connectGateway, 2000);
   };
+}
+
+function gatewayLost(): void {
+  clearTimeout(resumeProbe);
+  if (gatewayPing) clearInterval(gatewayPing);
+  gatewayPing = null;
+  subsDisconnect(subs);
+  gateway = null;
+  setGatewayLive(false);
+  botActivityGateway?.onGatewayLost();
+  if (useStore.getState().convActive) useStore.getState().convOnGatewayLost();
 }
 
 /**
@@ -1188,6 +1239,19 @@ export function connectGateway(): void {
  * окно потеряло фокус. Сервер без `push2` кадр не получает.
  */
 const ACTIVE_SEND_MS = 10_000;
+let idleOwner: string | null = null;
+let idleProbe: (() => void) | undefined;
+export function provideIdleProbe(probe: () => void): void {
+  idleProbe = probe;
+  if (idleOwner && gateway?.readyState === WebSocket.OPEN) probe();
+}
+
+export function reportIdle(ms: number): void {
+  if (!idleOwner || useStore.getState().user?.id !== idleOwner || gateway?.readyState !== WebSocket.OPEN) return;
+  const msg: GatewayClientMessage = { t: 'idle', ms };
+  gateway.send(JSON.stringify(msg));
+}
+
 let activeOn = false;
 let activeSentAt = 0;
 export function noteGatewayActive(on: boolean): void {
@@ -1270,6 +1334,7 @@ export function subscribeToServers(serverIds: string[]): void {
 export function connectPresence(): void {
   const token = getToken();
   if (!token) return;
+  clearTimeout(presenceRetry);
   // Та же сверка «это мой сокет», что и у гейтвея выше — причина там же.
   const socket = new WebSocket(config.presenceWs);
   presence = socket;
@@ -1307,11 +1372,14 @@ export function connectPresence(): void {
     ping = null;
     if (presence !== socket) return;
     presence = null;
-    if (getToken()) reconnect(connectPresence);
+    if (getToken()) presenceRetry = setTimeout(connectPresence, 2000);
   };
 }
 
 export function disconnectSockets(): void {
+  clearTimeout(gatewayRetry);
+  clearTimeout(presenceRetry);
+  clearTimeout(resumeProbe);
   resetSubs(subs); // выход из аккаунта: следующий вход подпишется на серверы СВОЕГО пользователя
   gatewayHadConnected = false; // next connect is a fresh login → initial load handles history, no backfill
   resetGatewayLive(); // соединения нового входа ещё не было — «Подключение…» в шапке не к чему

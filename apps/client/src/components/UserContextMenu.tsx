@@ -13,7 +13,7 @@ import { dmBlockText, dmPeerHome, peerPresenceShown, serverFedDm } from '../dmRu
 import { clearEvidence, useEvidence } from '../reportEvidence';
 import { toast } from '../toast';
 import { AvatarZoom } from './AvatarZoom';
-import { customStatusVisible, type DotStatus, effectiveDot } from '../status';
+import { customStatusVisible, type DotStatus, effectiveDot, STATUS_LABEL } from '../status';
 import { ContextMenu, MenuDivider, MenuHeader, MenuItem, MenuSection, type MenuPos } from './ContextMenu';
 import { Icon } from './Icon';
 import { PokeComposer } from './PokeModal';
@@ -25,7 +25,7 @@ import { confirmAction } from '../confirm';
 import { StatusDot } from './StatusDot';
 import { useLastSeen } from '../useLastSeen';
 import { dotShown, serverHidesOnline, serverPresence4, useLocalOnline } from '../dmOnline';
-import { lastSeenLabel } from '../lastSeenText';
+import { AWAY_TEXT, lastSeenLabel } from '../lastSeenText';
 import { contactLabel, serverContacts } from '../contactRules';
 import { useContactList, useContacts } from '../contacts';
 import { removeContactAsk } from './ContactEditModal';
@@ -80,7 +80,8 @@ export type PhoneProfileProps = {
   target: UserMenuTarget;
   username?: string;
   isSelf: boolean;
-  lastSeen: UserLastSeen | null;
+  seen: string | null;
+  online: boolean;
   customStatus: CustomStatus | null;
   roles: Role[];
   joinedAt?: string;
@@ -381,7 +382,7 @@ function ProfileCard({
   const guestHome = useGuestHome()(target.userId);
   const dmHome = useStore((s) => dmPeerHome(s.dms, target.userId));
   const lineHome = guestHome ?? dmHome; // Э4: у человека из ЛС инстанс — из записи беседы
-  const seen = lastSeen ? lastSeenLabel(lastSeen, new Date(), true) : null;
+  const seen = lastSeen ? lastSeenLabel(lastSeen, new Date(), true, status) : null;
   // Запрет личек двусторонний (§5.8): гостю закрыта переписка и с местными, поэтому спрашиваем
   // правило, а не одно лишь «гость ли собеседник».
   const dmBlocked = dmBlockText(useStore((s) => s.user?.homeInstance), guestHome, useStore((s) => serverFedDm(s.serverFeatures)));
@@ -816,7 +817,9 @@ export function UserContextMenu({
       target,
       username,
       isSelf,
-      lastSeen: profileLastSeen,
+      seen: isSelf && dot !== 'offline' ? STATUS_LABEL[dot].toLowerCase()
+        : profileLastSeen ? lastSeenLabel(profileLastSeen, new Date(), true, dot) : null,
+      online: isSelf ? dot === 'online' : !!profileLastSeen?.online && dot !== 'away',
       customStatus,
       roles,
       joinedAt: member?.joinedAt,
@@ -1092,7 +1095,7 @@ export function UserContextMenu({
         }
         status={dot}
         name={target.name}
-        sub={username ? `@${username}` : isSelf ? 'это вы' : online ? 'в сети' : 'не в сети'}
+        sub={username ? `@${username}` : isSelf ? 'это вы' : dot === 'away' ? AWAY_TEXT : online ? 'в сети' : 'не в сети'}
       />
 
       {customStatus && (

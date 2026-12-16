@@ -108,6 +108,9 @@ pub fn build_main(app: &AppHandle) -> tauri::Result<()> {
     let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == "main").cloned() else {
         return Ok(());
     };
+    // WebView2 может выполнить IPC ещё до возврата build(). К этому моменту
+    // gv_launch_splash уже должен знать, кто проверяет обновление (#240).
+    crate::splash::prepare(app);
     let h = app.clone();
     let _main = WebviewWindowBuilder::from_config(app, &cfg)?
         .on_new_window(move |url, features| on_new_window(&h, url, features))

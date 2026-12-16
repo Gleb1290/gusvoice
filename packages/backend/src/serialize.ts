@@ -142,7 +142,8 @@ export function serializeUser(u: UserRow, viewerId?: string): User {
     status: viewerId === undefined ? st.status : statusSeenBy(st.status, u.id, viewerId),
     // Только себе: `serializeUser` вызывается для собственного профиля и админ-панели, участников
     // сервера сериализует `servers.ts` через `statusFieldsOf` без этого поля (#118).
-    statusAuto: u.presenceAuto ?? false,
+    // В старых профилях после возврата мог остаться online + true (#284).
+    statusAuto: st.status === 'away' && u.presenceAuto === true,
     // Steam link (#40 Phase 1B): expose only whether it's linked + persona; never the SteamID itself.
     steamLinked: !!u.steamId,
     steamPersona: u.steamPersona ?? null,

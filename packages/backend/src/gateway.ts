@@ -9,7 +9,7 @@ import { loadPeers } from './db/peerQueries.js';
 import { conversationMembers, conversations, serverMembers, users } from './db/schema.js';
 import { and, eq, sql } from 'drizzle-orm';
 import { env } from './env.js';
-import { capAllows, parseCaps, parseEnvelope, shouldDeliver, statusBroadcastPlan } from './gatewayRules.js';
+import { capAllows, parseCaps, parseEnvelope, shouldDeliver, statusBroadcastPlan, statusFieldsOf } from './gatewayRules.js';
 import { relayTyping, type TypingDeps } from './gatewayTyping.js';
 import { getChannelAudience, getMemberContext } from './permissions.js';
 import { connActive } from './pushRules.js';
@@ -29,6 +29,10 @@ interface Conn {
   servers: Set<string>;
   /** Token generation this socket identified with — re-validated on pings (session revocation). */
   tokenGen?: number;
+  /** Только метка в памяти, восстановленная из длительности простоя. */
+  inputAt?: number;
+  readyAt?: number;
+  legacyInputAt?: number;
   /** Возможности клиента из `identify.caps` (ЛС шаг 0.5): по ним шлюз выбирает форму события для ЭТОГО соединения. */
   caps: ReadonlySet<string>;
 }
@@ -53,7 +57,9 @@ const connsByIp = new Map<string, number>();
  * серверов мы видели — живёт в хабе (`userVisibilityHub.ts`, #143). Там она проверяется тестом без
  * Redis, базы и сокетов; здесь остаются только запросы в базу и сам транспорт.
  */
+const liveStatuses = new Map<string, 'online' | 'away' | 'dnd'>();
 const hub = createUserVisibilityHub<Conn>({
+  statusOf: (id) => liveStatuses.get(id),
   loadPeers,
   now: () => Date.now(),
   superAdminId,
@@ -213,6 +219,63 @@ export function isUserActive(userId: string): boolean {
   return false;
 }
 
+// Присутствие в голосе, видимость в ЛС и keepalive не являются вводом.
+const IDLE_MS = 600_000;
+const idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const idleWrites = new Set<string>();
+async function markAutoAway(id: string): Promise<void> {
+  const [row] = await db.update(users).set({ presenceStatus: 'away', presenceAuto: true })
+    .where(and(eq(users.id, id), eq(users.presenceStatus, 'online'))).returning();
+  if (row) announceUserStatus({ id, ...statusFieldsOf(row, Date.now()), statusAuto: true });
+}
+let onIdle = markAutoAway;
+
+/** У старого клиента нет измерения ОС. Учитываем его свежий сигнал ввода,
+ * но никогда не запускаем за него серверный таймер. */
+export function hasRecentInput(id: string): boolean {
+  const now = Date.now();
+  for (const c of hub.connsOf(id)) {
+    if (c.inputAt !== undefined) {
+      if (now - c.inputAt < IDLE_MS) return true;
+    } else {
+      if (c.legacyInputAt !== undefined && now - c.legacyInputAt < IDLE_MS) return true;
+      const active = activeAt.get(id)?.get(c);
+      if (active !== undefined && connActive(active, now)) return true;
+    }
+  }
+  return false;
+}
+
+/** Один резервный таймер на аккаунт. Если JS заморожен, через один
+ * дополнительный период опроса ОС повторно проверяем все живые сеансы. */
+function armIdle(id: string): void {
+  if (idleTimers.has(id) || idleWrites.has(id) || liveStatuses.get(id) !== 'online' || fedHooks?.isRemote?.(id)) return;
+  let latest: number | undefined;
+  for (const c of hub.connsOf(id)) {
+    if (c.inputAt === undefined) return;
+    latest = Math.max(latest ?? c.inputAt, c.inputAt);
+  }
+  if (latest === undefined) return;
+  const delay = latest + IDLE_MS + 35_000 - Date.now();
+  if (delay <= 0) {
+    idleWrites.add(id);
+    void onIdle(id).catch(() => { /* следующий отчёт или PATCH повторит попытку */ })
+      .finally(() => idleWrites.delete(id));
+    return;
+  }
+  const timer = setTimeout(() => {
+    idleTimers.delete(id);
+    armIdle(id);
+  }, delay);
+  timer.unref?.();
+  idleTimers.set(id, timer);
+}
+
+function forgetIdleTimer(id: string): void {
+  clearTimeout(idleTimers.get(id));
+  idleTimers.delete(id);
+}
+
 /**
  * Кто-то мог вступить в сервер или уйти из него — отдать хабу новый состав (#136). Сам
  * `server.invalidate` летит и на правку канала, и на роль, поэтому решение «менялся ли состав»
@@ -231,10 +294,24 @@ async function onServerInvalidate(serverId: string): Promise<void> {
  * чужой «невидимый» маскируют в «не в сети» сами. Получатели — см. `deliverAboutUser` (#136).
  */
 export function broadcastUserStatus(userId: string, status: PresenceStatus, customStatus: CustomStatus | null): void {
+  if (hub.isOnline(userId)) {
+    if (status === 'invisible') liveStatuses.delete(userId);
+    else liveStatuses.set(userId, status);
+    if (status !== 'online') forgetIdleTimer(userId);
+    else armIdle(userId);
+  }
   // Сперва флаг «Невидимый» (соседям уйдёт online.update «вышел/зашёл»), потом само событие статуса.
   const plan = statusBroadcastPlan(userId, status, customStatus);
   hub.setInvisible(userId, plan.invisible);
   hub.deliverAboutUser(userId, plan.event);
+}
+
+/** Уточнение о происхождении статуса получают только собственные устройства. */
+export function announceUserStatus(user: {
+  id: string; status: PresenceStatus; customStatus: CustomStatus | null; statusAuto?: boolean;
+}): void {
+  broadcastUserStatus(user.id, user.status, user.customStatus);
+  void publishToUser(user.id, { t: 'self.status', status: user.status, statusAuto: user.statusAuto ?? false });
 }
 
 /**
@@ -394,7 +471,8 @@ async function dropRevokedSubscribers(serverId: string): Promise<void> {
   );
 }
 
-export function registerGateway(app: FastifyInstance): void {
+export function registerGateway(app: FastifyInstance, idleHandler = markAutoAway): void {
+  onIdle = idleHandler;
   // Single shared subscriber fans redis events out to local connections — both
   // server-scoped events (gw:server:<id>) and per-user DM events (gw:user:<id>).
   const sub = new Redis(env.redisUrl);
@@ -450,6 +528,8 @@ export function registerGateway(app: FastifyInstance): void {
      * ниже по месту ожидания (#126).
      */
     let identifying: Promise<void> | null = null;
+    let cleaned = false;
+    let counted = false;
 
     /** Разбор `identify` одним куском: его дожидаются остальные сообщения этого соединения (#126). */
     const handleIdentify = async (token: string, caps: unknown, hidden: boolean): Promise<void> => {
@@ -462,7 +542,9 @@ export function registerGateway(app: FastifyInstance): void {
             socket.close();
             return;
           }
+          if (cleaned) return;
           let canCreateServers: boolean | undefined;
+          let selfStatus: Extract<GatewayServerMessage, { t: 'self.status' }> | undefined;
           if (!conn.userId) {
             if (authTimer) {
               clearTimeout(authTimer);
@@ -477,26 +559,45 @@ export function registerGateway(app: FastifyInstance): void {
             // Невидимый ли человек — узнать ДО `goOnline`: его «зашёл в сеть» соседям не рассылается. Не ответила база —
             // остаётся последняя известная шлюзу запись.
             try {
-              const [row] = await db.select({ s: users.presenceStatus, canCreateServers: users.canCreateServers }).from(users).where(eq(users.id, claims.sub)).limit(1);
+              const [row] = await db.select({
+                s: users.presenceStatus, auto: users.presenceAuto, canCreateServers: users.canCreateServers,
+              }).from(users).where(eq(users.id, claims.sub)).limit(1);
+              if (cleaned) return;
               if (row) {
                 hub.setInvisible(claims.sub, row.s === 'invisible');
                 canCreateServers = row.canCreateServers;
+                // После переподключения уже запущенный клиент не перечитывает /auth/me.
+                // Восстановить пару вместе, включая старое online + true (#284).
+                const status = row.s;
+                if (status === 'online' || status === 'away' || status === 'dnd' || status === 'invisible') {
+                  selfStatus = { t: 'self.status', status, statusAuto: status === 'away' && row.auto === true };
+                  if (status === 'invisible') liveStatuses.delete(claims.sub);
+                  else liveStatuses.set(claims.sub, status);
+                }
               }
             } catch {
               /* последняя известная запись */
             }
             // Первый сокет человека — только тогда «зашёл в сеть» (вкладок и устройств бывает много).
+            if (cleaned) return;
             const first = hub.goOnline(claims.sub);
+            counted = true;
+            conn.readyAt = Date.now();
             // ЛС (D4): сокет, открытый уже в фоне (`identify.hidden`), «здесь» не считается, пока клиент не скажет `visible`.
             // `online.away` — ДО `online.update`: иначе соседский клиент на миг покажет в ЛС «в сети».
             visibility.open(conn, hidden);
             syncDmAway(claims.sub);
             if (first) {
-              hub.deliverAboutUser(claims.sub, { t: 'online.update', userId: claims.sub, online: true });
+              const status = liveStatuses.get(claims.sub);
+              hub.deliverAboutUser(claims.sub, {
+                t: 'online.update', userId: claims.sub, online: true,
+                ...(status === 'away' || status === 'dnd' ? { status } : {}),
+              });
               touchLastSeen(claims.sub);
             }
           }
           send(socket, { t: 'ready', userId: conn.userId, canCreateServers });
+          if (selfStatus) send(socket, selfStatus);
           // Только те, с кем есть общий сервер или ЛС, — а не весь инстанс (#136).
           await hub.sendOnlineSnapshot(conn);
         } catch {
@@ -518,7 +619,9 @@ export function registerGateway(app: FastifyInstance): void {
         return send(socket, { t: 'error', message: 'bad json' });
       }
 
+      if (cleaned) return;
       if (msg.t === 'identify') {
+        if (identifying) return;
         identifying = handleIdentify(msg.token, msg.caps, msg.hidden === true);
         await identifying;
         identifying = null;
@@ -540,6 +643,7 @@ export function registerGateway(app: FastifyInstance): void {
        * выражено ожиданием. Клиент со своей стороны ждёт `ready` — держим обе стороны.
        */
       if (identifying) await identifying;
+      if (cleaned) return;
       if (!conn.userId) {
         return send(socket, {
           t: 'error',
@@ -563,6 +667,7 @@ export function registerGateway(app: FastifyInstance): void {
           let ctx: Awaited<ReturnType<typeof getMemberContext>>;
           try {
             ctx = await getMemberContext(msg.serverId, conn.userId);
+            if (cleaned) return;
           } catch {
             // Сбой базы — отказ ВРЕМЕННЫЙ (#132): без ответа клиент считал бы подписку принятой и глох до
             // переподключения; с ответом он повторит сам с отсрочкой. Форма кадра прежняя — старые клиенты
@@ -577,8 +682,20 @@ export function registerGateway(app: FastifyInstance): void {
         }
         case 'unsubscribe':
           return unsubscribe(conn, msg.serverId);
+        case 'idle':
+          if (!Number.isSafeInteger(msg.ms) || msg.ms < 0 || msg.ms > IDLE_MS) return;
+          // Насыщенное значение означает «не менее 10 мин». Периодическое повторение
+          // не должно отодвигать резервный таймер ещё на 35 секунд.
+          conn.inputAt = msg.ms === IDLE_MS
+            ? Math.min(conn.inputAt ?? Infinity, Date.now() - IDLE_MS)
+            : Date.now() - msg.ms;
+          return armIdle(conn.userId);
         case 'active':
-          // G38 (`push2`): признак жизни устройства — только для отложенного пуша, никому не рассылается.
+          // До появления idle старый клиент сообщает только ввод в окне. Сразу
+          // после ready он шлёт active даже при переподключении без ввода.
+          if (msg.on === true && conn.inputAt === undefined && conn.readyAt !== undefined && Date.now() - conn.readyAt > 2_000) {
+            conn.legacyInputAt = Date.now();
+          }
           return noteConnActive(conn, msg.on === true);
         case 'visible':
           // D4 (08.10): «здесь / нет» для ЛС — в сети в ЛС только такие соединения; ушедшее — через `HIDDEN_OFFLINE_MS`.
@@ -590,7 +707,6 @@ export function registerGateway(app: FastifyInstance): void {
       }
     });
 
-    let cleaned = false;
     const cleanup = () => {
       // ws fires 'error' THEN 'close' on a failed socket → cleanup must be idempotent, else the
       // per-IP counter (and the online count) double-decrement.
@@ -609,10 +725,13 @@ export function registerGateway(app: FastifyInstance): void {
       for (const serverId of conn.servers) byServer.get(serverId)?.delete(conn);
       conn.servers.clear();
       // Ушёл последний сокет — только тогда «вышел из сети».
-      if (conn.userId && hub.goOffline(conn.userId)) {
+      if (!counted || !conn.userId) return;
+      forgetIdleTimer(conn.userId);
+      if (hub.goOffline(conn.userId)) {
+        liveStatuses.delete(conn.userId);
         hub.deliverAboutUser(conn.userId, { t: 'online.update', userId: conn.userId, online: false });
         touchLastSeen(conn.userId);
-      }
+      } else armIdle(conn.userId);
       // ЛС (D4): после `online.update` — тогда соседям уходит и `online.away: false`, если человек был «не здесь».
       visibility.close(conn);
       if (conn.userId) syncDmAway(conn.userId);

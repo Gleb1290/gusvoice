@@ -1,6 +1,6 @@
 import { FED_ERRORS, NOTIFY_REPEAT_MINUTES, checkAnimatedAvatar, isAnimatedImage } from '@gusvoice/shared';
 import { parseRemoteHandle, type UserSearchResponse } from '@gusvoice/shared';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { allActivities, clearActivity, setActivity } from '../activity.js';
@@ -12,11 +12,10 @@ import { env } from '../env.js';
 import { users } from '../db/schema.js';
 import { searchLocalUsers } from '../db/userSearch.js';
 import { normalizeUserQuery, USER_SEARCH_RATE } from '../userSearchRules.js';
-import { broadcastUserProfile, broadcastUserStatus } from '../gateway.js';
+import { announceUserStatus, broadcastUserProfile, hasRecentInput } from '../gateway.js';
 import { announceUser } from '../federation/directoryEvents.js';
 import { searchRemoteUsers } from '../federation/remoteUserSearch.js';
 import { getVisibleVoiceChannelIds } from '../permissions.js';
-import { publishToUser } from '../realtime.js';
 import { serializeUser } from '../serialize.js';
 import { LAST_SEEN_BATCH_MAX, lastSeenFor, lastSeenForMany, myLastSeenExceptions, setLastSeenExceptions } from '../lastSeen.js';
 import { LAST_SEEN_EXCEPTIONS_MAX } from '../lastSeenRules.js';
@@ -156,7 +155,7 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       // Одним UPDATE со статусом: разъехаться им негде. Прежняя схема ставила клиентский признак ДО
       // сетевого вызова и глотала его ошибку — упавший запрос оставлял «мы увели» при статусе
       // `online`, и авто-«отошёл» в том клиенте умирал насовсем (#118).
-      patch.presenceAuto = body.auto === true;
+      patch.presenceAuto = body.status === 'away' && body.auto === true;
     }
     if (body.customStatus !== undefined) {
       if (body.customStatus === null) {
@@ -175,20 +174,25 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
-    const [row] =
-      Object.keys(patch).length > 0
-        ? await db.update(users).set(patch).where(eq(users.id, req.user!.sub)).returning()
-        : await db.select().from(users).where(eq(users.id, req.user!.sub));
+    const self = eq(users.id, req.user!.sub);
+    // Таймер одного устройства может запоздать относительно ручного выбора на другом.
+    // Проверяем исходное состояние в самом UPDATE, чтобы не перетереть новый статус.
+    let previous;
+    if (body.auto && body.status === 'away') previous = eq(users.presenceStatus, 'online');
+    if (body.auto && body.status === 'online') {
+      previous = and(eq(users.presenceStatus, 'away'), eq(users.presenceAuto, true));
+    }
+    const activeElsewhere = body.auto && body.status === 'away' && hasRecentInput(req.user!.sub);
+    const [row] = !activeElsewhere && Object.keys(patch).length > 0
+      ? await db.update(users).set(patch).where(and(self, previous)).returning()
+      : [];
+    if (!row) {
+      // Отставшему клиенту достаточно вернуть текущий профиль. Соседям изменений нет.
+      const [current] = await db.select().from(users).where(self).limit(1);
+      return serializeUser(current);
+    }
     const serialized = serializeUser(row);
-    broadcastUserStatus(serialized.id, serialized.status, serialized.customStatus);
-    // Остальным клиентам ЭТОГО человека — ещё и признак «поставила автоматика»: без него второй
-    // клиент видит `away`, но не знает, что его можно снять активностью (#118). Другим участникам
-    // этот признак не уходит — им хватает `user.status` выше.
-    void publishToUser(serialized.id, {
-      t: 'self.status',
-      status: serialized.status,
-      statusAuto: serialized.statusAuto ?? false,
-    });
+    announceUserStatus(serialized);
     return serialized;
   });
 

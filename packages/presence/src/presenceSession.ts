@@ -59,12 +59,14 @@ export interface PresenceSessionDeps {
 
 export type IdentifyResult = 'ok' | 'invalid-token';
 export type RefreshResult = 'not-identified' | 'revoked' | 'unavailable' | 'unchanged' | 'changed';
+type ChannelUpdate = Extract<PresenceServerMessage, { t: 'presence.channel' }>;
 
 export interface PresenceSession {
   /** Каналы, которые этому человеку видно (пустой набор, пока не представился). */
   readonly visible: Set<string>;
   /** Токен сессии или `null`. */
   readonly token: string | null;
+  channel(update: ChannelUpdate): void;
   identify(token: string): Promise<IdentifyResult>;
   refresh(): Promise<RefreshResult>;
 }
@@ -72,6 +74,24 @@ export interface PresenceSession {
 export function createPresenceSocketSession(deps: PresenceSessionDeps): PresenceSession {
   let token: string | null = null;
   let visible = new Set<string>();
+  let pending: Map<string, ChannelUpdate> | null = null;
+
+  // Redis reads for a snapshot take several turns. Keep only the most recent
+  // update per visible channel so a late snapshot cannot undo a join or leave.
+  async function sendSnapshot() {
+    const updates = new Map<string, ChannelUpdate>();
+    pending = updates;
+    try {
+      const picture = await deps.snapshot(visible);
+      if (pending !== updates) return;
+      deps.send(picture);
+      for (const update of updates.values()) {
+        if (visible.has(update.channelId)) deps.send(update);
+      }
+    } finally {
+      if (pending === updates) pending = null;
+    }
+  }
 
   function reject(): IdentifyResult {
     deps.send({ t: 'error', message: 'invalid token' });
@@ -80,6 +100,11 @@ export function createPresenceSocketSession(deps: PresenceSessionDeps): Presence
   }
 
   return {
+    channel(update) {
+      if (!visible.has(update.channelId)) return;
+      if (pending) pending.set(update.channelId, update);
+      else deps.send(update);
+    },
     get visible() {
       return visible;
     },
@@ -102,7 +127,7 @@ export function createPresenceSocketSession(deps: PresenceSessionDeps): Presence
       // тут нечего, прежней видимости у этого сокета ещё не было. Снимок уйдёт пустой, а первое же
       // обновление через 20 секунд наполнит его.
       visible = fetched.outcome === 'ok' ? fetched.visible : new Set();
-      deps.send(await deps.snapshot(visible));
+      await sendSnapshot();
       return 'ok';
     },
 
@@ -123,7 +148,7 @@ export function createPresenceSocketSession(deps: PresenceSessionDeps): Presence
       const changed = visibleChanged(visible, fetched.visible);
       visible = fetched.visible;
       if (!changed) return 'unchanged';
-      deps.send(await deps.snapshot(visible));
+      await sendSnapshot();
       return 'changed';
     },
   };
