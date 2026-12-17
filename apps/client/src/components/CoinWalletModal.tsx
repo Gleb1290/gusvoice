@@ -575,13 +575,7 @@ export function CoinWalletModal({
           view.currencyName,
         );
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = ledgerFileName(period, new Date());
-        a.click();
-        URL.revokeObjectURL(url);
-        toast('success', 'Журнал выгружен', `${rows.length} операций · ${a.download}`);
+        return import('../exportFile').then(({ saveTextExport }) => saveTextExport(blob, ledgerFileName(period, new Date())));
       })
       .catch((err: Error) => toastError(err))
       .finally(() => setExporting(null));

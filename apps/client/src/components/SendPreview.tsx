@@ -1,4 +1,5 @@
 import { renderMessageText, type EmojiResolver } from '../messageText';
+import { codeBlocks } from './MessageCode';
 import type { CSSProperties } from 'react';
 import { albumClass, albumStyleOf, bubbleLook, emojiOnlyCount, replyQuoteLook } from '../bubbleRules';
 import type { Message } from '@gusvoice/shared';
@@ -66,7 +67,7 @@ export function SendPreview({
         )}
         {content && (
           <div className="message-body">
-            {renderMessageText(content, (url, key) => <span key={key}>{url}</span>, onEmoji)}
+            {renderMessageText(content, (url, key) => <span key={key}>{url}</span>, onEmoji, undefined, false, codeBlocks)}
           </div>
         )}
       </MessageBubble>

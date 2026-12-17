@@ -43,6 +43,56 @@
 .year-review-dialog > iframe,
 .year-review-wait { grid-area: 2 / 1; }
 .year-review-dialog > iframe { position: relative; border: 0; width: 100%; height: 100%; }
+.year-card-status {
+  grid-area: 2 / 1;
+  position: relative;
+  align-self: start;
+  justify-self: center;
+  max-width: min(460px, calc(100% - 32px));
+  margin-top: 16px;
+  pointer-events: none;
+}
+.year-card-message {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 18px;
+  background: #0c1e30;
+  color: #ffefd7;
+  border: 1px solid #e6bd73;
+  border-radius: 20px;
+  box-shadow: 0 5px 24px #0008;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+}
+.year-card-message > span:not(.year-card-spinner) { min-width: 0; max-width: calc(100% - 30px); }
+.year-card-message button {
+  pointer-events: auto;
+  color: #ffcf75;
+  background: transparent;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.year-card-message.error { border-color: #ff9f91; }
+.year-card-message.saved > svg { color: #96e5ac; }
+.year-card-spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid #ffcf7555;
+  border-top-color: #ffcf75;
+  animation: year-card-spin .8s linear infinite;
+}
+@keyframes year-card-spin { to { transform: rotate(360deg); } }
+html.gv-game-fg .year-card-spinner,
+html.gv-lite .year-card-spinner { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .year-card-spinner { animation: none; }
+}
 .year-review-wait {
   display: flex;
   flex-direction: column;

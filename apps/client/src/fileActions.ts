@@ -10,7 +10,7 @@ import {
   saveMediaNative,
   shareFileNative,
 } from './nativeMedia';
-import { toast, toastError } from './toast';
+import { downloadNotice, toast, toastError } from './toast';
 
 /**
  * Файлы из ленты в приложении Android (06.10, как у Telegram). У WebView приложения нет обработчика загрузок: ссылка с
@@ -102,6 +102,7 @@ export function savedToText(mime: string): string {
 interface Entry {
   job: FileJob;
   ctl: AbortController;
+  writing?: boolean;
 }
 
 const jobs = new Map<string, Entry>();
@@ -217,6 +218,7 @@ async function run(a: Attachment, kind: FileJobKind): Promise<void> {
   }
   const key = attachmentKey(a);
   const entry: Entry = { job: { kind, loaded: 0, total: a.size || 0 }, ctl: new AbortController() };
+  const notice = kind === 'share' ? undefined : downloadNotice?.(a.name);
   jobs.set(key, entry);
   emit();
   const live = () => jobs.get(key) === entry && !entry.ctl.signal.aborted;
@@ -226,6 +228,7 @@ async function run(a: Attachment, kind: FileJobKind): Promise<void> {
       (loaded, total) => {
         if (!live()) return;
         entry.job = { kind, loaded, total: total || a.size || 0 };
+        notice?.progress(loaded, entry.job.total);
         emit();
       },
       entry.ctl.signal,
@@ -233,6 +236,8 @@ async function run(a: Attachment, kind: FileJobKind): Promise<void> {
     );
     if (!live()) return;
     const mime = attachmentMime(a);
+    entry.writing = true;
+    notice?.stage(kind === 'open' ? 'Открываем файл…' : 'Сохраняем файл…');
     if (kind === 'open') {
       const { token } = await openFileNative(blob, a.name, mime);
       if (token) opened.set(key, token);
@@ -250,6 +255,8 @@ async function run(a: Attachment, kind: FileJobKind): Promise<void> {
     if (entry.ctl.signal.aborted) return;
     report(kind, e);
   } finally {
+    if (entry.ctl.signal.aborted) notice?.finish('Скачивание отменено');
+    else notice?.dismiss();
     if (jobs.get(key) === entry) {
       jobs.delete(key);
       emit();
@@ -261,6 +268,7 @@ async function run(a: Attachment, kind: FileJobKind): Promise<void> {
 export function cancelFileJob(key: string): boolean {
   const e = jobs.get(key);
   if (!e) return false;
+  if (e.writing) return true; // Системную запись уже нельзя прервать или запустить повторно.
   e.ctl.abort();
   jobs.delete(key);
   emit();
@@ -310,21 +318,30 @@ export interface DownloadNote {
 export function downloadInApp(href: string, name: string, mime: string, note: (n: DownloadNote) => void): boolean {
   if (!filesViaNative()) return false;
   const kind = saveKind();
+  const notice = downloadNotice?.(name);
+  note({ text: notice ? '' : 'Скачиваем файл…', final: false });
   void (async () => {
     try {
-      const blob = await fetchWithProgress(href, (loaded, total) =>
-        note({ text: `Скачивание… ${Math.round(progressRatio(loaded, total) * 100)} %`, final: false }),
-      );
+      const blob = await fetchWithProgress(href, (loaded, total) => {
+        if (notice) notice.progress(loaded, total);
+        else note({ text: `Скачивание… ${progressText(loaded, total)}`, final: false });
+      });
       if (kind === 'save') {
+        notice?.stage('Сохраняем файл…');
         await saveFileNative(blob, name, mime);
-        note({ text: savedToText(mime), final: true });
+        notice?.finish(savedToText(mime), 'success');
+        note({ text: notice ? '' : savedToText(mime), final: true });
       } else {
+        notice?.stage('Открываем файл…');
         await openFileNative(blob, name, mime);
+        notice?.dismiss();
         note({ text: '', final: true });
       }
     } catch (e) {
       const noApp = e instanceof NativeFileError && e.code === 'no-app';
-      note({ text: noApp ? 'Нет приложения, чтобы открыть этот файл' : 'Не удалось сохранить', final: true });
+      const text = noApp ? 'Нет приложения, чтобы открыть этот файл' : 'Не удалось сохранить';
+      notice?.finish(text, 'error');
+      note({ text: notice ? '' : text, final: true });
     }
   })();
   return true;

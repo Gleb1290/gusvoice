@@ -1,6 +1,6 @@
 import type { Attachment } from '@gusvoice/shared';
 import { api } from './api';
-import { addDownload, beginNativeSave, doneHrefOf, nativeSavePending, patchDownload, savedDownloadOf, savedPathOf } from './downloadList';
+import { addDownload, beginNativeSave, doneHrefOf, finishNativeSave, nativeSavePending, patchDownload, savedDownloadOf, savedPathOf } from './downloadList';
 import {
   attachmentKey,
   attachmentMime,
@@ -11,7 +11,7 @@ import {
   trackFileJob,
   type DownloadNote,
 } from './fileActions';
-import { toast, toastError } from './toast';
+import { downloadNotice, toast, toastError } from './toast';
 
 /**
  * Скачивание на ПК и в браузере телефона (G31 / G59 / G10, 08.10): кольцо прогресса с отменой на карточке файла, у «⬇»
@@ -40,6 +40,10 @@ export function attachmentTarget(a: Attachment): DownloadTarget {
   return { key: attachmentKey(a), url: api.attachmentDownloadUrl(a), name: a.name, size: a.size, type: attachmentMime(a) };
 }
 
+export function reportDirectDownload(name: string): void {
+  toast('info', 'Скачивание запрошено', name);
+}
+
 /**
  * Вести «Скачать» страницей (с кольцом и отменой) — везде, кроме приложения Android (там натив, `fileActions.ts`). Нет
  * потоков у `fetch` или объектных ссылок — по-старому: ссылка с `download`, загрузку ведёт браузер или оболочка.
@@ -53,28 +57,48 @@ export function ringDownloads(): boolean {
   );
 }
 
-/** Сохранить на диск по объектной ссылке (`<a download>`), следующей задачей — щелчок из меню гасит синхронный. */
-export function saveObjectUrl(href: string, name: string): void {
+/** «Сохранить как…» на конкретной ячейке альбома передаёт исходный адрес выбранного фото. */
+export function saveOriginalImage(t: DownloadTarget): void {
+  if (desktopFileOpenAvailable() && nativeSavePending(t.key)) return;
+  saveDownload(t, t.url);
+}
+
+/** Передать загрузку следующей задачей — щелчок из меню гасит синхронный. */
+function saveDownload(t: DownloadTarget, href: string, notice = downloadNotice?.(t.name, 'Сохраняем файл…')): void {
+  const native = desktopFileOpenAvailable();
+  notice?.stage('Сохраняем файл…');
+  if (native) {
+    beginNativeSave(t.key, href, (phase) => {
+      if (phase === 'folder') notice?.stage('Выберите папку для загрузок');
+      else if (phase === 'writing') notice?.stage('Сохраняем файл…');
+      else if (phase === 'timeout') notice?.finish('Не удалось подтвердить сохранение', 'warn');
+      else notice?.dismiss(); // Результат с кнопкой Проводника показывает downloads.ts.
+    });
+  }
   window.setTimeout(() => {
     const link = document.createElement('a');
     link.href = href;
-    link.download = name;
+    link.download = t.name;
     link.rel = 'noopener';
     document.body.appendChild(link);
-    link.click();
-    link.remove();
+    try {
+      link.click();
+      if (!native) notice?.finish('Файл передан браузеру');
+    } catch {
+      if (native) finishNativeSave(href);
+      notice?.dismiss();
+      toast('error', 'Не удалось сохранить файл', t.name);
+    } finally {
+      link.remove();
+    }
   }, 0);
-}
-
-function saveDownload(t: DownloadTarget, href: string): void {
-  if (desktopFileOpenAvailable()) beginNativeSave(t.key, href);
-  saveObjectUrl(href, t.name);
 }
 
 async function runDownload(t: DownloadTarget): Promise<void> {
   if (desktopFileOpenAvailable() && nativeSavePending(t.key)) return;
   const job = trackFileJob(t.key, 'download', t.size || 0);
   if (!job) return;
+  const notice = downloadNotice?.(t.name);
   const type = t.type || 'application/octet-stream';
   const rec = addDownload({ key: t.key, url: t.url, name: t.name, type, total: t.size || 0 });
   try {
@@ -84,24 +108,28 @@ async function runDownload(t: DownloadTarget): Promise<void> {
         if (!job.live()) return;
         const all = total || t.size || 0;
         job.progress(loaded, all);
+        notice?.progress(loaded, all);
         patchDownload(rec, { loaded, total: all });
       },
       job.signal,
       t.size,
     );
     if (!job.live()) {
+      notice?.finish('Скачивание отменено');
       patchDownload(rec, { state: 'cancelled' });
       return;
     }
     // Тип — от вложения: «Открыть» в списке смотрит на него, а выдача публичных его не знает.
     const href = URL.createObjectURL(blob.slice(0, blob.size, type));
     patchDownload(rec, { state: 'done', loaded: blob.size, total: blob.size, href });
-    saveDownload(t, href);
+    saveDownload(t, href, notice);
   } catch (e) {
     if (job.signal.aborted) {
+      notice?.finish('Скачивание отменено');
       patchDownload(rec, { state: 'cancelled' });
       return;
     }
+    notice?.dismiss();
     patchDownload(rec, { state: 'failed' });
     // Э3 (#141): отказ кодом федерации (инстанс автора не на связи) — его словами (`fileActions.fedRefusal`), не «не удалось».
     if ((e as { fedFile?: boolean } | null)?.fedFile === true) toastError(e, t.name);

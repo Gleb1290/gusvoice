@@ -15,7 +15,7 @@ import {
 import { confirmLaunch } from '../fileLaunch';
 import {
   attachmentTarget, desktopFileOpenAvailable, isOpeningDownloadedFile, legacyDownloadWithToast, legacyDownloadsAvailable,
-  openDownloadedFile, ringDownloads, subscribeDownloadedFileOpening, toggleDownload,
+  openDownloadedFile, reportDirectDownload, ringDownloads, subscribeDownloadedFileOpening, toggleDownload,
 } from '../pcDownloads';
 import { Icon } from './Icon';
 
@@ -106,7 +106,8 @@ export function FileCard({ a, href, sizeLabel }: { a: Attachment; href: string; 
   }
   if (!filesViaNative()) {
     return (
-      <a href={href} className="att-file" title={`Скачать ${a.name}`} data-att={attachmentKey(a)}>
+      <a href={href} className="att-file" title={`Скачать ${a.name}`} data-att={attachmentKey(a)}
+        onClick={() => reportDirectDownload(a.name)}>
         <span className="att-file-icon">
           <Icon name="paperclip" size={16} />
         </span>
@@ -158,7 +159,8 @@ export function DownloadBadge({ a, href, cls = 'att-dl' }: { a: Attachment; href
     e.stopPropagation();
     if (!filesViaNative()) {
       // ПК (G31): скачать страницей с кольцом и отменой; без потоков — ссылка как была.
-      if (!ringDownloads() || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (!ringDownloads()) return reportDirectDownload(a.name);
       e.preventDefault();
       toggleDownload(attachmentTarget(a));
       return;

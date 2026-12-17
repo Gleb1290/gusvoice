@@ -66,7 +66,7 @@ async function handleNeedDir(ask: DownloadAsk): Promise<void> {
     toast('error', 'Не удалось скачать файл', ask.name);
     return;
   }
-  nativeSaveAcknowledged(ask.url);
+  nativeSaveAcknowledged(ask.url, 'folder');
   queued.push(ask);
   if (asking) return;
   asking = true;
@@ -79,16 +79,24 @@ async function handleNeedDir(ask: DownloadAsk): Promise<void> {
     const dir = await chooseDownloadDir();
     const batch = queued.splice(0);
     if (!dir) {
-      batch.forEach((q) => finishNativeSave(q.url));
+      batch.forEach((q) => finishNativeSave(q.url, 'cancelled'));
       const what = batch.length > 1 ? `${batch.length} файл(ов)` : (batch[0]?.name ?? '');
-      toast('error', 'Скачивание отменено', `${what} — папка для загрузок не выбрана`);
+      toast('info', 'Скачивание отменено', `${what} — папка для загрузок не выбрана`, { download: true });
       return;
     }
     toast('success', 'Папка для загрузок выбрана', `${dir} · изменить — Настройки → Десктоп`);
     batch.forEach((q) => {
       waitForNativeSave(q.url);
-      reissue(q.url, q.name);
+      try {
+        reissue(q.url, q.name);
+      } catch {
+        finishNativeSave(q.url);
+        toast('error', 'Не удалось сохранить файл', q.name);
+      }
     });
+  } catch {
+    queued.splice(0).forEach((q) => finishNativeSave(q.url));
+    toast('error', 'Не удалось выбрать папку для загрузок');
   } finally {
     asking = false;
   }
@@ -109,8 +117,8 @@ export function initDownloads(): void {
     // «Загрузок») и даём ссылку в тосте.
     done: (d) => {
       if (d.path) noteSavedFile({ url: d.url, path: d.path });
-      finishNativeSave(d.url);
-      toast('success', 'Файл скачан', d.dir ? `${d.name} → ${d.dir}` : d.name, d.path ? { action: { label: 'Показать в папке', onClick: () => showInFolder(d.path) } } : undefined);
+      finishNativeSave(d.url, 'saved', d.path);
+      toast('success', 'Файл скачан', d.dir ? `${d.name} → ${d.dir}` : d.name, d.path ? { download: true, action: { label: 'Показать в папке', onClick: () => showInFolder(d.path) } } : undefined);
     },
     failed: (d) => {
       finishNativeSave(d.url);

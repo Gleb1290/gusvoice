@@ -1,15 +1,26 @@
 import { create } from 'zustand';
+import type { beginDownloadNotice } from './downloadFeedback';
 
 import { fedCallText, fedDmOpenText, fedErrorText, isFedErrorCode } from './fedErrorText';
 import { humanLengthError } from './longTextRules';
 
 export type ToastType = 'success' | 'info' | 'warn' | 'error';
 
+// Длительные уведомления обслуживает только смонтированный ToastHost.
+export let downloadNotice: typeof beginDownloadNotice | undefined;
+export function attachDownloadNotices(begin: typeof beginDownloadNotice) {
+  downloadNotice = begin;
+  return () => { if (downloadNotice === begin) downloadNotice = undefined; };
+}
+
 export interface Toast {
   id: number;
   type: ToastType;
   title: string;
   subtitle?: string;
+  /** null — идёт работа без известного размера. */
+  percent?: number | null;
+  download?: boolean;
   /** When true, ToastHost never auto-dismisses this toast — it stays until the user clicks ✕.
    *  Use for low-frequency, must-not-miss heads-ups (e.g. "обновлён до vX"). Still non-blocking. */
   sticky?: boolean;
@@ -43,13 +54,13 @@ export function toast(
   type: ToastType,
   title: string,
   subtitle?: string,
-  opts?: { sticky?: boolean; action?: Toast['action']; durationMs?: number },
+  opts?: Pick<Toast, 'sticky' | 'action' | 'durationMs' | 'percent' | 'download'>,
 ): number {
-  return useToasts.getState().push({ type, title, subtitle, sticky: opts?.sticky, action: opts?.action, durationMs: opts?.durationMs });
+  return useToasts.getState().push({ type, title, subtitle, ...opts });
 }
 
 /** Поменять текст уже показанного тоста (проценты у «Упаковываю…», `folderZip.ts`); тоста нет — ничего. */
-export function updateToast(id: number, patch: Partial<Pick<Toast, 'title' | 'subtitle'>>): void {
+export function updateToast(id: number, patch: Partial<Pick<Toast, 'title' | 'subtitle' | 'percent' | 'sticky' | 'type'>>): void {
   useToasts.setState((s) => ({ toasts: s.toasts.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
 }
 

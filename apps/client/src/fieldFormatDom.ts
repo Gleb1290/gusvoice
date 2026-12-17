@@ -77,14 +77,14 @@ export function handleFormatKey(e: KeyboardEvent<Field>): boolean {
  * Desktop: если слова разобранного HTML не совпали с простым текстом буфера — вставляем простой текст (не наш случай —
  * пусть вставляет браузер). Ctrl+Shift+V — всегда простой текст. `true` — вставили сами.
  */
-export function handleFormatPaste(e: ClipboardEvent<Field>): boolean {
+export function handleFormatPaste(e: ClipboardEvent<Field>, preferPlain?: (text: string) => boolean): boolean {
   if (performance.now() - plainPasteAt < 1500) {
     plainPasteAt = 0;
     return false;
   }
   const html = e.clipboardData?.getData('text/html');
   const plain = e.clipboardData?.getData('text/plain') ?? '';
-  if (!html) return false;
+  if (!html || preferPlain?.(plain)) return false;
   const md = htmlToMarkdown(html, plain);
   if (md === null) return false;
   e.preventDefault();
@@ -196,6 +196,17 @@ export function htmlToMarkdown(html: string, plain: string): string | null {
   } catch {
     return null;
   }
+  // В браузере пробелы HTML и переносы text/plain не эквивалентны. Для кода
+  // берём из HTML только сигнал о формате, все символы — из буфера обмена.
+  const literal = plain.replace(/\r\n?/g, '\n');
+  const code = doc.body.querySelector('pre, code, kbd, samp, [style*="monospace"]');
+  if (code && literal.trim() && norm(code.textContent ?? '') === norm(literal)) {
+    if (literal.includes('```') || literal.includes('~~~')) return null;
+    if (code.tagName === 'PRE' || /[\n`]/.test(literal) || literal !== literal.trim()) {
+      return '```\n' + literal + '\n```';
+    }
+    return '`' + literal + '`';
+  }
   const raw = walk(doc.body, { bold: false, italic: false, underline: false, strike: false, spoiler: false, code: false });
   const md = raw
     .split('\n')
@@ -204,7 +215,9 @@ export function htmlToMarkdown(html: string, plain: string): string | null {
     .replace(/\n{3,}/g, '\n\n')
     .replace(/^\n+|\n+$/g, '');
   if (!md || md === plain) return null;
-  if (norm(stripFormatting(md, { spoiler: 'keep' })) !== norm(plain)) return null;
+  const stripped = stripFormatting(md, { spoiler: 'keep' });
+  if (code && stripped !== literal) return null;
+  if (norm(stripped) !== norm(plain)) return null;
   if (norm(md) === norm(plain)) return null;
   return md;
 }

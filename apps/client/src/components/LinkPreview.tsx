@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { isOwnLink, LinkConfirmModal, openLink, shouldWarnAboutLink } from '../linkGuard';
-import { composerPreviewLink, LINK_PREVIEW_DELAY_MS } from '../linkPreviewRules';
+import { composerPreviewLink, LINK_PREVIEW_DELAY_MS, previewUrls } from '../linkPreviewRules';
 import { Icon } from './Icon';
 
 /**
@@ -183,7 +183,7 @@ export function LinkPreviewCard({ url }: { url: string }) {
  * Ссылки на свой инстанс пропускаем: предпросмотр собственных страниц бессмыслен, а запрос лишний.
  */
 export function previewableLinks(content: string): string[] {
-  const found = content.match(/https?:\/\/[^\s<>"]+/g) ?? [];
+  const found = previewUrls(content);
   const out: string[] = [];
   for (const raw of found) {
     const url = raw.replace(/[.,;:!?)\]]+$/, ''); // хвостовая пунктуация не часть адреса

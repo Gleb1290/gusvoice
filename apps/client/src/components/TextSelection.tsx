@@ -19,7 +19,7 @@ import { orderedRange, selectsAll, snapOffset, wordBounds } from '../textSelRule
 export type TextSel = { body: HTMLElement; start: number; end: number };
 
 /** Не текст сообщения: время и «изм.» внутри тела, нераскрытый спойлер (его текст скрыт). */
-const SKIP = '.bub-meta, .ts, .edited, .spoiler:not(.open)';
+const SKIP = '.bub-meta, .ts, .edited, .spoiler:not(.open), .md-code-tools, .danger-link-badge';
 /** Палец «на тексте» — в пределах 8 px от символа (у Telegram — 8 dp). */
 const SLOP = 8;
 const HL = 'gv-tsel';

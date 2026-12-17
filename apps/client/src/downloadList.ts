@@ -126,15 +126,18 @@ export function opensInBrowser(type: string): boolean {
 const SAVED_BY_URL_MAX = 200;
 const savedByUrl = new Map<string, string>();
 const savedByKey = new Map<string, { path: string; source: string }>();
-const pendingNativeSaves = new Map<string, { key: string; timer?: ReturnType<typeof setTimeout> }>();
+type SaveStep = 'folder' | 'writing';
+type SaveResult = 'saved' | 'failed' | 'cancelled' | 'timeout';
+export type NativeSaveListener = (phase: SaveStep | SaveResult, path?: string) => void;
+const pendingNativeSaves = new Map<string, { key: string | null; timer?: ReturnType<typeof setTimeout>; notify?: NativeSaveListener }>();
 
 /** Пока WebView2 пишет на диск или ждёт выбора папки, повторно ту же загрузку не запускаем. */
 export function nativeSavePending(key: string): boolean {
   return [...pendingNativeSaves.values()].some((save) => save.key === key);
 }
 
-export function beginNativeSave(key: string, href: string): void {
-  pendingNativeSaves.set(href, { key });
+export function beginNativeSave(key: string | null, href: string, notify?: NativeSaveListener): void {
+  pendingNativeSaves.set(href, { key, notify });
   waitForNativeSave(href);
 }
 
@@ -143,22 +146,28 @@ export function waitForNativeSave(href: string): void {
   const save = pendingNativeSaves.get(href);
   if (!save) return;
   clearTimeout(save.timer);
-  save.timer = setTimeout(() => finishNativeSave(href), 10_000);
+  save.timer = setTimeout(() => finishNativeSave(href, 'timeout'), 10_000);
 }
 
-export function nativeSaveAcknowledged(url?: string): void {
+export function nativeSaveAcknowledged(url?: string, phase: SaveStep = 'writing'): void {
   const save = url ? pendingNativeSaves.get(url) : undefined;
   if (save) {
     clearTimeout(save.timer);
-    save.timer = undefined;
+    // У выбора папки срока нет. Если после старта оболочка потеряла финальное событие,
+    // снимем блокировку повтора, не выдавая неизвестный результат за успешную запись.
+    save.timer = phase === 'folder' ? undefined : setTimeout(() => finishNativeSave(url, 'timeout'), 120_000);
+    save.notify?.(phase);
   }
 }
 
-export function finishNativeSave(url?: string): void {
-  if (!url || !pendingNativeSaves.has(url)) return;
-  nativeSaveAcknowledged(url);
+export function finishNativeSave(url?: string, result: SaveResult = 'failed', path?: string): void {
+  if (!url) return;
+  const save = pendingNativeSaves.get(url);
+  if (!save) return;
+  clearTimeout(save.timer);
   pendingNativeSaves.delete(url);
-  if (!list.some((e) => e.href === url)) releaseHref(url);
+  if (url.startsWith('blob:') && !list.some((e) => e.href === url)) releaseHref(url);
+  save.notify?.(result, path);
 }
 
 /** Имя файла из пути Windows или POSIX. */
@@ -180,6 +189,8 @@ function sameSavedName(entryName: string, onDisk: string): boolean {
 export function noteSavedFile(f: { url?: string; path: string }): void {
   if (!f.path) return;
   const url = f.url || '';
+  // Локальный экспорт (открытка, журнал, коды) не связан с одноимённым вложением чата.
+  if (pendingNativeSaves.get(url)?.key === null) return;
   if (url) {
     savedByUrl.delete(url);
     savedByUrl.set(url, f.path);

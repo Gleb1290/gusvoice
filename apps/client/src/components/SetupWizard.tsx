@@ -297,6 +297,12 @@ export function SetupConfigureWizard({ onFinished }: { onFinished: () => Promise
   // Готово
   const [voice, setVoice] = useState<VoiceResult>({ state: 'idle' });
   const [feed, setFeed] = useState<{ version: string } | null | undefined>(undefined);
+  const [downloadRequested, setDownloadRequested] = useState(false);
+  useEffect(() => {
+    if (!downloadRequested) return;
+    const timer = setTimeout(() => setDownloadRequested(false), 4000);
+    return () => clearTimeout(timer);
+  }, [downloadRequested]);
 
   useEffect(() => {
     api
@@ -566,8 +572,8 @@ export function SetupConfigureWizard({ onFinished }: { onFinished: () => Promise
               </div>
               <div className="setup-links">
                 {feed ? (
-                  <a className="dl-btn" href={api.downloadWindowsUrl()}>
-                    Windows · v{feed.version}
+                  <a className="dl-btn" href={api.downloadWindowsUrl()} onClick={() => setDownloadRequested(true)}>
+                    <span role="status">{downloadRequested ? 'Скачивание запрошено' : `Windows · v${feed.version}`}</span>
                   </a>
                 ) : (
                   <a className="dl-btn" href={RELEASES_URL} target="_blank" rel="noreferrer">

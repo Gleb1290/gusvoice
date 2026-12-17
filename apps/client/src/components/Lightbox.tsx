@@ -1035,7 +1035,7 @@ export function Lightbox({
               if (dlTarget && ringDownloads()) {
                 e.preventDefault();
                 toggleDownload(dlTarget);
-              }
+              } else toast('info', 'Скачивание запрошено', img.name);
             }}
           >
             {dlJob ? <ProgressRing ratio={progressRatio(dlJob.loaded, dlJob.total)} /> : <Icon name="download" size={18} />}

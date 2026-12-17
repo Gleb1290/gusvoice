@@ -18,7 +18,9 @@ import navigation from './navigation.js?raw';
 import worker from './worker.js?raw';
 import { isAndroid } from '../hotkeys';
 import { canOpenFileNative, canSaveImageNative, openFileNative, saveImageNative } from '../nativeMedia';
-import { postcardExporter } from './postcard';
+import { sendExport } from '../exportFile';
+import { showInFolder } from '../pcDownloads';
+import { postcardExporter, type CardStatus } from './postcard';
 
 // Only code compiled into this client runs in the viewer or workers. A selected
 // instance supplies JSON, image files and audio/video, never a document or script.
@@ -42,7 +44,7 @@ export function mountReview(frame: HTMLIFrameElement, options: {
   report: unknown;
   media: boolean;
   webview2: boolean;
-  cardStatus: (message: string) => void;
+  cardStatus: CardStatus;
   signal: AbortSignal;
   load: (pack: string, signal: AbortSignal) => Promise<Response>;
   close: () => void;
@@ -74,25 +76,29 @@ export function mountReview(frame: HTMLIFrameElement, options: {
     assets, ending, files, asset, media: options.media, webview2: options.webview2, close: options.close,
     // Android accepts binary messages only from the main frame, never from the two scene frames.
     saveCard: postcardExporter(signal, options.cardStatus, async (png, name) => {
+      options.cardStatus('Сохраняем открытку…', 'busy');
       if (canSaveImageNative()) {
         await saveImageNative(png, name);
         return 'Открытка сохранена в галерее';
       }
       if (canOpenFileNative()) {
         await openFileNative(png, name, 'image/png');
-        return 'Открытка передана в просмотрщик';
+        return { kind: 'info', text: 'Открытка передана в просмотрщик' };
       }
       if (isAndroid()) throw new Error('Android media bridge unavailable');
-      const link = document.createElement('a');
-      const url = URL.createObjectURL(png);
-      link.href = url;
-      link.download = name;
-      document.body.append(link);
-      try { link.click(); } finally {
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      const result = await sendExport(png, name, options.webview2, (label) => {
+        if (!signal.aborted) options.cardStatus(label, 'busy');
+      });
+      switch (result.kind) {
+        case 'browser': return { kind: 'info', text: 'Открытка передана браузеру' };
+        case 'cancelled': return { kind: 'cancelled', text: 'Сохранение открытки отменено' };
+        case 'timeout': return { kind: 'error', text: 'Не удалось подтвердить сохранение. Проверьте папку загрузок' };
+        case 'failed': throw new Error('Postcard save failed');
+        case 'saved': {
+          const path = result.path;
+          return { kind: 'saved', text: 'Открытка сохранена', reveal: path ? () => showInFolder(path) : undefined };
+        }
       }
-      return 'Скачивание открытки запрошено';
     }),
     worker: (tag: keyof typeof engines) => worker.replace('/*ENGINE*/', () => engines[tag]),
     playEnding(box: HTMLIFrameElement, initialStep: number, allowPlay: boolean, backgrounds: string[]) {

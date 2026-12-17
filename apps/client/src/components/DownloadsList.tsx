@@ -9,7 +9,7 @@ import {
 } from '../downloadList';
 import { cancelFileJob, progressRatio, progressText, sizeText } from '../fileActions';
 import { isDesktop, isMobile } from '../hotkeys';
-import { saveObjectUrl, showInFolder, showInFolderAvailable, startDownload } from '../pcDownloads';
+import { showInFolder, showInFolderAvailable, startDownload } from '../pcDownloads';
 import { ProgressRing } from './FileCard';
 import { Icon } from './Icon';
 
@@ -77,7 +77,7 @@ function DownloadRow({ e, canOpen }: { e: DownloadEntry; canOpen: boolean }) {
           className="head-icon"
           title="Сохранить снова"
           aria-label="Сохранить снова"
-          onClick={() => e.href && saveObjectUrl(e.href, e.name)}
+          onClick={() => startDownload({ key: e.key, url: e.url, name: e.name, size: e.total, type: e.type })}
         >
           <Icon name="download" size={18} />
         </button>

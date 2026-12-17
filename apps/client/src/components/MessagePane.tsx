@@ -155,7 +155,9 @@ import {
 } from '../stickToBottom';
 import { APPEAR_MS, LEAVE_MS, freshTail, removedInPlace, withLeaving, type Leaving } from '../bubbleMotion';
 import { renderMessageText, type EmojiResolver } from '../messageText';
-import { toast, toastError, useToasts } from '../toast';
+import { draftFormat, inLiteralText, messageCopyText } from '../messageCode';
+import { codeBlocks, DraftFormatPreview } from './MessageCode';
+import { downloadNotice, toast, toastError, useToasts } from '../toast';
 import { toastCopied } from '../copyConfirm';
 import { canCopyImage, canSaveImage, copyImage, photoFromTouch, saveImage } from '../imageActions';
 import { ALBUM_ITEM_PEER_OLD_TEXT, albumCellFromTarget, albumItemNoun, isAlbumItem } from '../albumItemRules';
@@ -204,7 +206,7 @@ import { compressPhotos } from '../imageCompress';
 import { canShareFileNative, nativeMediaAvailable, pickDocumentsNative } from '../nativeMedia';
 import { canCopyFileName, fileFromTarget, fileMenuActions, fileMenuLabel, runFileMenuAction } from '../fileMenu';
 import { attachmentKey, cancelFileJob, fileJobOf } from '../fileActions';
-import { attachmentTarget, ringDownloads, savedFilePath, showInFolder, startDownload } from '../pcDownloads';
+import { attachmentTarget, ringDownloads, savedFilePath, saveOriginalImage, showInFolder, startDownload } from '../pcDownloads';
 import {
   addOutgoing,
   outgoingFailed,
@@ -523,6 +525,7 @@ function renderContent(
     onEmoji,
     roleNames,
     plainBroadcast,
+    codeBlocks,
   );
 }
 
@@ -8761,7 +8764,7 @@ export function MessagePane({
 
   function copyMessageText(content: string) {
     navigator.clipboard
-      ?.writeText(content)
+      ?.writeText(messageCopyText(content))
       // Android 13+ сам показывает «скопировано» — наш тост там второй, поверх поля (`copyConfirm.ts`).
       .then(() => toastCopied('Текст скопирован'))
       .catch(() => toast('error', 'Не удалось скопировать'));
@@ -8782,7 +8785,14 @@ export function MessagePane({
 
   /** «Сохранить как…» / «Сохранить в галерею» (меню фото): файл с исходным именем — путём «Скачать» у вложения, на телефоне — натив (`imageActions.saveImage`). */
   function savePhoto(a: Attachment) {
-    saveImage(a).catch(() => toast('error', 'Не удалось сохранить изображение'));
+    if (!isMobile()) {
+      saveOriginalImage(attachmentTarget(a));
+      return;
+    }
+    const notice = downloadNotice?.(a.name, 'Сохраняем изображение…');
+    saveImage(a)
+      .catch(() => toast('error', 'Не удалось сохранить изображение'))
+      .finally(() => notice?.dismiss());
   }
 
   /* Строки «в пути» под лентой. Событие шлюза с настоящим сообщением часто приходит РАНЬШЕ ответа на запрос — тогда на
@@ -9989,6 +9999,9 @@ export function MessagePane({
           </div>
         )
       )}
+      {!selecting && !recording && !preview && text && text.length <= MESSAGE_TEXT_MAX && (
+        <DraftFormatPreview text={text} />
+      )}
       {/* Превью ссылки над полем (G19, `linkprev1`): через секунду после набора адреса; крестик — отправить без превью. */}
       {outbox && sendFlags && !composerEdit && !selecting && !recording && !preview && (
         <ComposerLinkPreview text={text} dismissed={previewOff} onDismiss={() => setPreviewOff(true)} />
@@ -10384,19 +10397,25 @@ export function MessagePane({
               }
             }
             // Не файлы — текст: HTML с форматом становится маркерами, Ctrl+Shift+V — простой текст (G52, `fieldFormatDom`).
-            if (!e.defaultPrevented) handleFormatPaste(e);
+            if (!e.defaultPrevented) {
+              const el = e.currentTarget;
+              handleFormatPaste(e, (plain) => !!draftFormat(plain) || inLiteralText(el.value, el.selectionStart) ||
+                !!draftFormat(textAfterPaste(el.value, el.selectionStart, el.selectionEnd, plain)));
+            }
           }}
           onChange={(e) => {
             replUndo.current = null;
-            if (substituteEmoji(e.target.value, e.target.selectionStart)) return;
+            const literal = inLiteralText(e.target.value, e.target.selectionStart);
+            if (!literal && substituteEmoji(e.target.value, e.target.selectionStart)) return;
             setText(e.target.value);
-            refreshAc(e.target.value, e.target.selectionStart);
+            if (literal) setAc(null);
+            else refreshAc(e.target.value, e.target.selectionStart);
             if (e.target.value) signalAction('typing');
             /* Автозамены при НАБОРЕ (02·4.7, Telegram Desktop): `--` → «—», `<<` → «, `>>` → ». Вставка и правка из кода
                (`insertFromPaste`, данные длиннее знака) не заменяются. Пишем сразу после обработчика (микрозадача, а не кадр:
                следующий знак успел бы раньше) — через историю отмены поля, Ctrl+Z тоже откатывает. */
             const ne = e.nativeEvent as InputEvent;
-            const rep = ne.inputType === 'insertText' ? textReplacement(e.target.value, e.target.selectionStart, ne.data) : null;
+            const rep = !literal && ne.inputType === 'insertText' ? textReplacement(e.target.value, e.target.selectionStart, ne.data) : null;
             if (rep) {
               const el = e.target;
               const seen = el.value;
@@ -11463,7 +11482,10 @@ export function MessagePane({
                     onClick={() => {
                       close();
                       if (action === 'save-as' && ringDownloads()) startDownload(attachmentTarget(file));
-                      else runFileMenuAction(file, action);
+                      else {
+                        runFileMenuAction(file, action);
+                        if (action === 'save-as') toast('info', 'Скачивание запрошено', file.name);
+                      }
                     }}
                   />
                 ))

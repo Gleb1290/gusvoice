@@ -1,3 +1,5 @@
+import { proseForPreviews } from './messageCode';
+
 /**
  * Превью ссылки над полем ввода (07.10, #211, G19) — чистые правила. Источник — Telegram Desktop:
  * `history/view/controls/history_view_webpage_processor.cpp` (`WebpageProcessor::checkPreview`: берётся ПЕРВАЯ ссылка текста;
@@ -14,12 +16,17 @@ export const LINK_PREVIEW_DELAY_MS = 1000;
  * (`isOwn`) превью не получают (как и у карточки под сообщением, `previewableLinks`) — берётся следующая.
  */
 export function composerPreviewLink(text: string, isOwn: (url: string) => boolean = () => false): string | null {
-  const found = text.match(/https?:\/\/[^\s<>"]+/g) ?? [];
+  const found = previewUrls(text);
   for (const raw of found) {
     const url = raw.replace(/[.,;:!?)\]]+$/, '');
     if (url.length > 'https://'.length && !isOwn(url)) return url;
   }
   return null;
+}
+
+export function previewUrls(text: string): string[] {
+  if (!text.includes('://')) return [];
+  return proseForPreviews(text).match(/https?:\/\/[^\s<>"]+/g) ?? [];
 }
 
 /**

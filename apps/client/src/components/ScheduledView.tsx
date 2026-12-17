@@ -11,6 +11,7 @@ import { MessageLink } from '../linkGuard';
 import { enterBreaksLine, enterSends, pressByTouch } from '../messagePaneRules';
 import { getSendMode, insertLineBreak } from '../sendMode';
 import { renderMessageText } from '../messageText';
+import { codeBlocks } from './MessageCode';
 import { usePhoneLayout } from '../phoneLayout';
 import { schedBubbleTime, schedFootLabel, schedHeadSub, schedSection } from '../schedRules';
 import { holdSchedView } from '../schedView';
@@ -344,6 +345,7 @@ export function ScheduledView({ items, peerName, me, onBack, create, silentToggl
         {renderMessageText(
           it.content,
           (url, key) => <MessageLink key={key} url={url} />,
+          undefined, undefined, false, codeBlocks,
         )}
         {metaAt === 'body' ? meta : null}
       </div>

@@ -214,12 +214,17 @@ export function renderMessageText(
   roleNames?: readonly string[],
   /** Сервер решил, что `@everyone`/`@here` никого не позвали (`Message.mentionEveryone === false`, #76) — без подсветки. */
   plainBroadcast = false,
+  blocks?: (content: string) => (string | React.ReactElement)[],
 ): React.ReactNode[] {
   const re = inlineFor(roleNames);
   const out: React.ReactNode[] = [];
   // Split on fenced blocks first so nothing inside them is interpreted.
-  const parts = content.split(/(```[\s\S]*?```)/g);
+  const parts = blocks ? blocks(content) : content.split(/(```[\s\S]*?```)/g);
   parts.forEach((part, pi) => {
+    if (typeof part !== 'string') {
+      out.push(part);
+      return;
+    }
     if (part.startsWith('```') && part.endsWith('```') && part.length >= 6) {
       const body = part.slice(3, -3).replace(/^[a-zA-Z0-9]*\n/, ''); // drop an optional language tag
       out.push(

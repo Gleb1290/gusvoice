@@ -65,17 +65,6 @@ export function openLink(url: string) {
 }
 
 /** Shorten a long URL for display without hiding the host — the host is the part that matters. */
-function display(url: string): string {
-  try {
-    const u = new URL(url);
-    const rest = (u.pathname + u.search).replace(/\/$/, '');
-    const short = rest.length > 34 ? rest.slice(0, 33) + '…' : rest;
-    return u.host + short;
-  } catch {
-    return url;
-  }
-}
-
 /**
  * Окно «Открыть ссылку?» — вид tdesktop (`core/click_handler_types.cpp:410-540`, `lang.strings:5193-5195`): вопрос,
  * адрес целиком (хост в Юникоде), символы чужого алфавита подсвечены, под адресом пояснение, кнопки «Отмена» / «Открыть».
@@ -171,7 +160,8 @@ export function MessageLink({ url, dangerous, text }: {
   text?: string;
 }) {
   const [ask, setAsk] = useState(false);
-  if (isDangerousLink(url, dangerous)) return <DangerousMessageLink url={url} text={text ?? display(url)} />;
+  // Выделение на ПК и телефоне забирает видимый текст, а не href.
+  if (isDangerousLink(url, dangerous)) return <DangerousMessageLink url={url} text={text ?? url} />;
   return (
     <>
       <a
@@ -186,7 +176,7 @@ export function MessageLink({ url, dangerous, text }: {
           else openLink(url);
         }}
       >
-        {text ?? display(url)}
+        {text ?? url}
       </a>
       {ask && <LinkConfirmModal url={url} onClose={() => setAsk(false)} />}
     </>

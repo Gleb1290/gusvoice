@@ -1691,12 +1691,9 @@ function BackupCodesView({ codes, onDone }: { codes: string[]; onDone: () => voi
   }
   function download() {
     const blob = new Blob([`Резервные коды GusVoice\n\n${codes.join('\n')}\n`], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'gusvoice-backup-codes.txt';
-    a.click();
-    URL.revokeObjectURL(url);
+    void import('../exportFile')
+      .then(({ saveTextExport }) => saveTextExport(blob, 'gusvoice-backup-codes.txt'))
+      .catch(() => toast('error', 'Не удалось сохранить резервные коды'));
   }
   return (
     <div className="sec-block">
@@ -1985,7 +1982,8 @@ function WindowsDownload() {
         <div className="muted" style={{ fontSize: 12 }}>Проверяем доступность сборки…</div>
       ) : feed ? (
         // This server publishes its own signed build → hand out its installer directly.
-        <a className="dl-btn" href={api.downloadWindowsUrl()}>
+        <a className="dl-btn" href={api.downloadWindowsUrl()}
+          onClick={() => toast('info', 'Скачивание запрошено', 'GusVoice для Windows', { download: true })}>
           ⬇ Скачать{feed.version ? ` · v${feed.version}` : ''}
         </a>
       ) : (
