@@ -217,11 +217,12 @@ export const WHEEL_REFUSAL_TEXT: Record<WheelBetRefusal, string> = {
  * ставил в этом раунде — `no_bet` (403). Отдельно от `WheelBetRefusal`: тот перечень — контракт ставки, его карту
  * текстов держит и клиент. Тело ответа — то же `{error, reason, message}`.
  */
-export type WheelSpinRefusal = 'no_round' | 'no_bet';
+export type WheelSpinRefusal = 'no_round' | 'no_bet' | 'spin_too_early';
 
 export const WHEEL_SPIN_REFUSAL_TEXT: Record<WheelSpinRefusal, string> = {
   no_round: 'Приём ставок сейчас не идёт',
   no_bet: 'Крутить досрочно может только тот, кто поставил в этом раунде',
+  spin_too_early: 'Крутить можно через 5 секунд после первой ставки',
 };
 
 export function wheelSpinRefusalStatus(code: WheelSpinRefusal): number {

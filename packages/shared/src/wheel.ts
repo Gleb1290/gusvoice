@@ -21,6 +21,15 @@ export const WHEEL_SECTORS: readonly WheelPick[] = [
 export const WHEEL_PAYOUT_X100: Record<WheelPick, number> = { 1: 190, 3: 380, 5: 575, 10: 1150, 20: 2300 };
 /** Окно ставок от ПЕРВОЙ ставки раунда. */
 export const WHEEL_BET_WINDOW_MS = 30_000;
+/** Первые пять секунд после первой ставки нельзя закрыть раунд вручную. */
+export const WHEEL_SPIN_DELAY_MS = 5_000;
+
+/** До досрочного вращения. Остаток до lockAt общий для всех игроков и устройств. */
+export function wheelSpinWaitMs(openLeftMs: number): number {
+  const elapsed = Math.max(0, WHEEL_BET_WINDOW_MS - openLeftMs);
+  return Math.max(0, WHEEL_SPIN_DELAY_MS - elapsed);
+}
+
 export const WHEEL_SPIN_MS = 6_000;
 /** Пауза после итога, пока колесо не примет ставку нового раунда. */
 export const WHEEL_COOLDOWN_MS = 10_000;

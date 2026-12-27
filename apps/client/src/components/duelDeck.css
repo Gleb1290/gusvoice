@@ -11,9 +11,10 @@
   min-width: 0;
 }
 .act-card.game-frame .act-tiles { flex: 1 0 auto; grid-template-rows: repeat(2, minmax(140px, 1fr)); }
+.act-card.game-frame .act-tiles.with-poker { grid-template-rows: repeat(2, minmax(124px, 1fr)) auto; }
 .sheet .act-sheet-body .act-tiles { grid-template-columns: minmax(0, 1fr); gap: 9px; }
 .sheet .act-sheet-body { padding: 0; gap: 10px; }
-.act-tiles .act-game:is(.deck-wheel,.deck-duel,.deck-events,.act-game-board) {
+.act-tiles .act-game:is(.deck-wheel,.deck-duel,.deck-events,.deck-poker,.act-game-board) {
   --tile-color: #13293e;
   --tile-pos: left top;
   position: relative;
@@ -33,7 +34,23 @@
 }
 .act-tiles .act-game.deck-duel { --tile-color: #083837; --tile-pos: right top; }
 .act-tiles .act-game.deck-events { --tile-color: #292244; --tile-pos: left bottom; }
-.act-tiles .act-game.act-game-board { --tile-color: #412533; --tile-pos: right bottom; }
+.act-tiles .act-game.deck-poker { --tile-color: #06363a; --tile-pos: right bottom; }
+.act-tiles .deck-poker .act-game-art img { aspect-ratio: 1; transform: scale(1.13); }
+.act-tiles .act-game.act-game-board {
+  background:
+    linear-gradient(90deg, #0d1f39b0, #0d1f39fc 20%, #071326ec 54%, #101b32c7),
+    url('../assets/duel/windrose.svg') 4px 50% / 112px 112px no-repeat,
+    #173941;
+}
+.act-card.game-frame .act-tiles.with-poker .act-game-board {
+  grid-column: 1 / -1;
+  grid-template-columns: 40px minmax(0,1fr) min(22%, 150px) 16px;
+  padding: 8px 14px 8px 8px;
+  min-height: 52px;
+}
+.act-card .with-poker .act-game-board .act-game-body { flex-direction: row; align-items: baseline; flex-wrap: wrap; column-gap: 12px; }
+.act-card .with-poker .act-game-board .act-game-body .act-game-title { font-size: 16px; }
+.act-tiles.with-poker .act-game-board .act-game-art-icon { color: #ffda84; }
 .act-tiles .act-game::before {
   content: '';
   position: absolute;
@@ -46,6 +63,23 @@
     linear-gradient(0deg, var(--tile-color), transparent 55%),
     url('../assets/duel/ports.webp') var(--tile-pos) / 201% 201% no-repeat;
 }
+/* У наград своя панорама. На телефоне она занимает место значка слева. */
+.act-tiles .act-game.act-game-board::before {
+  position: static;
+  grid-area: 1 / 3;
+  align-self: stretch;
+  margin-block: -8px;
+  background: url('../assets/duel/rankings.webp') center / auto 100% no-repeat;
+  mask-image: linear-gradient(90deg, transparent, black 20% 80%, transparent);
+}
+.sheet .act-tiles .act-game-board::before {
+  grid-area: 1 / 1;
+  align-self: center;
+  height: 46px;
+  margin: 0;
+  border-radius: 12px;
+}
+.sheet .act-tiles .act-game-board .act-game-art-icon { display: none; }
 .act-tiles .act-game .act-game-art {
   display: grid;
   place-items: center;

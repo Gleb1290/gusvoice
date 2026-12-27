@@ -165,7 +165,7 @@
 .nw-shell .nw-id-submit:has(+ .nw-id-spin:not([hidden])):before, .nw-shell .nw-id-submit:has(+ .nw-id-spin:not([hidden])):after {display:none}
 .nw-shell .nw-id-submit:disabled {background:linear-gradient(#324862,#23354b);color:#e0eaf8;box-shadow:inset 0 0 0 1px #596883,0 4px #050c1b;filter:none;opacity:1}
 .nw-shell .nw-id-submit:disabled:after, .nw-shell .nw-id-submit:disabled:before {display:none}
-.nw-shell .nw-id-submit:active:enabled, .nw-shell .nw-id-spin:active {transform:translateY(2px);box-shadow:none}
+.nw-shell .nw-id-submit:active:enabled, .nw-shell .nw-id-spin:active:enabled {transform:translateY(2px);box-shadow:none}
 .nw-shell .profit {min-height:1.4em;font-size:.88em;text-align:center;gap:.3em}
 .nw-shell .nw-id-summary {height:calc(7.1cqh + 1.4em);display:grid;grid-template-columns:repeat(3,1fr);gap:1%;align-items:center;text-align:center;border-block:1px solid var(--edge)}
 .nw-shell .nw-id-summary span {font-size:.86em;color:var(--muted)}

@@ -9,7 +9,7 @@ import { refusalText } from '../inviteCheckRules';
 import { buildRail, groupHeadTitle, serverTitle, type RailGroupView, type RailPlace, type RailServerView } from '../railRules';
 import { guestEntryRebound } from '../configRules';
 import { setPendingOpen } from '../pendingOpen';
-import { useStore } from '../store';
+import { beginServerNavigation, useStore } from '../store';
 import { toast, toastError } from '../toast';
 import { Avatar } from './Avatar';
 import { Icon } from './Icon';
@@ -211,14 +211,22 @@ export function RailGroups({
       onOpenLive(server.id);
       return;
     }
-    setBusy(server.id);
+    await visit(group, server.id);
+  }
+
+  async function visit(group: RailGroupView, serverId?: string) {
+    const current = beginServerNavigation();
+    const key = serverId ?? `head:${group.key}`;
+    setBusy(key);
     try {
       const instanceId = await instanceIdFor(group);
-      setPendingOpen({ instanceId, serverId: server.id });
+      if (!current()) return;
+      if (serverId) setPendingOpen({ instanceId, serverId });
       await openInstance(instanceId);
     } catch (e) {
-      reportFailure(group, e);
-      setBusy(null);
+      if (current()) reportFailure(group, e);
+    } finally {
+      setBusy((busy) => busy === key ? null : busy);
     }
   }
 
@@ -232,13 +240,7 @@ export function RailGroups({
    */
   async function goToInstance(group: RailGroupView) {
     if (group.live) return;
-    setBusy(`head:${group.key}`);
-    try {
-      await openInstance(await instanceIdFor(group));
-    } catch (e) {
-      reportFailure(group, e);
-      setBusy(null);
-    }
+    await visit(group);
   }
 
   /**

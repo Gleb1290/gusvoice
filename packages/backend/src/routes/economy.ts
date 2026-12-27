@@ -1,10 +1,10 @@
-import { avatarRentalFullText, checkCoinIcon, has, Permission } from '@gusvoice/shared';
+import { avatarRentalFullText, checkCoinIcon, has, Permission, POKER_BUY_IN_MIN, POKER_BUY_IN_MAX } from '@gusvoice/shared';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { writeAudit } from '../audit.js';
 import { requireAuth } from '../auth.js';
-import { applyCoins, claimGooseBonus, economyOf, economySeenBy, gamesOpenOnInstance, pushWallet, toEconomy, walletOf, type ServerEconomy } from '../coins.js';
+import { applyCoins, claimGooseBonus, economyOf, economySeenBy, gamesOpenOnInstance, pokerAvailable, pushWallet, toEconomy, walletOf, type ServerEconomy } from '../coins.js';
 import { economyDefaults } from '../economyDefaults.js';
 import {
   GOOSE_CLAIM_TEXT,
@@ -72,7 +72,7 @@ import { publishToServer, redisPub } from '../realtime.js';
  */
 
 /** Ползунки. Границы намеренно широкие: это ручки владельца, а не защита от него. */
-const settingsSchema = z.object({
+const baseSettingsSchema = z.object({
   enabled: z.boolean().optional(),
   currencyName: z.string().trim().min(1).max(24).optional(),
   ratePer5min: z.number().int().min(0).max(10_000).optional(),
@@ -139,6 +139,19 @@ async function seasonRankOf(
   };
 }
 
+// Сохраняем обе границы одним PATCH. Предыдущие клиенты без пары их не изменяют.
+const settingsSchema = baseSettingsSchema.extend({
+  pokerBuyIn: z.object({ min: z.number().int(), max: z.number().int() }).strict().optional(),
+}).transform(({ pokerBuyIn, ...settings }) => ({
+  ...settings,
+  ...(pokerBuyIn && { pokerBuyInMin: pokerBuyIn.min, pokerBuyInMax: pokerBuyIn.max }),
+}));
+
+function managerSettings(serverId: string, value: ServerEconomy) {
+  const { pokerBuyInMin: min, pokerBuyInMax: max, ...rest } = value;
+  return pokerAvailable(serverId) ? { ...rest, pokerBuyIn: { min, max } } : rest;
+}
+
 export async function economyRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', requireAuth);
 
@@ -179,6 +192,7 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
        * если сервер их включил, а `settings` обычному человеку приходит `null`. ⚠️ Поля ДОБАВЛЕНЫ.
        */
       gamesEnabled: (economy?.enabled ?? false) && (economy?.gamesEnabled ?? false),
+      pokerEnabled: pokerAvailable(serverId),
       gamesBetMax: (economy ?? economyDefaults(serverId)).gamesBetMax,
       gamesDailyLossMax: (economy ?? economyDefaults(serverId)).gamesDailyLossMax,
       /**
@@ -197,7 +211,7 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
       // появляется при первом сохранении, а сохранить было негде. Поймано на боевом сервере в
       // момент включения фичи людям.
       settings: has(ctx.serverPermissions, Permission.MANAGE_ECONOMY)
-        ? (economy ?? economyDefaults(serverId))
+        ? managerSettings(serverId, economy ?? economyDefaults(serverId))
         : null,
       wallet: {
         balance: wallet.balance,
@@ -530,6 +544,12 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
     // (#124, Д5). Раньше `before` читался снаружи: два PATCH-а, пришедшие одновременно, видели одну
     // и ту же старую ставку и компенсировали ОДНО повышение дважды.
     // (Сначала — замок игр: отказ не должен брать блокировку строки.)
+    const { pokerBuyInMin: min, pokerBuyInMax: max } = patch;
+    if (min !== undefined && max !== undefined) {
+      if (!pokerAvailable(serverId)) return reply.code(403).send({ error: 'Покер на этом сервере недоступен.' });
+      if (min < POKER_BUY_IN_MIN || max > POKER_BUY_IN_MAX || min > max)
+        return reply.code(400).send({ error: 'Проверьте границы входа за стол.', reason: 'poker-buy-in-range' });
+    }
     /* 🔴 Замок игр до приёмки (решение 29.10, п. 9): пока `GAMES_OPEN` выключен, ВКЛЮЧИТЬ игры может только супер-админ.
        Отказ — только на включение (панель шлёт настройки целиком, `gamesEnabled: true` у уже включённых — не включение);
        выключать можно. Читаем до транзакции: гонка двух правок не открывает замок — обе видят выключенные игры. */
@@ -598,6 +618,10 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
     let cancelledRounds = 0;
     if ((patch.gamesEnabled !== undefined || patch.enabled !== undefined) && (!row.enabled || !row.gamesEnabled)) {
       const cancelled = await withGameMoney((m) => cancelLiveRounds(m, serverId, undefined, 'games-off'));
+      if (pokerAvailable(serverId)) {
+        const { pokerCloseServer } = await import('../gamePoker.js');
+        await pokerCloseServer(serverId);
+      }
       cancelledRounds = cancelled.length;
       // Дуэли (этап 3): кошельки уже ушли из `withGameMoney`, здесь — `duel.state` с причиной `games-off`.
       const duelIds = cancelled.filter((r) => r.kind === 'duel').map((r) => r.id);
@@ -624,7 +648,7 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
     });
     // Название и иконка валюты видны всем — пусть подхватят без перезахода.
     await publishToServer(serverId, { t: 'server.invalidate', serverId });
-    return reply.send({ ...toEconomy(row), compensated });
+    return reply.send({ ...managerSettings(serverId, toEconomy(row)), compensated });
   });
 
   /**
@@ -638,7 +662,7 @@ export async function economyRoutes(app: FastifyInstance): Promise<void> {
    */
   app.post('/servers/:id/economy/preview', async (req, reply) => {
     const { id: serverId } = z.object({ id: z.string() }).parse(req.params);
-    const patch = settingsSchema.parse(req.body ?? {});
+    const patch = baseSettingsSchema.parse(req.body ?? {});
     const ctx = await getMemberContext(serverId, req.user!.sub);
     if (!ctx) return reply.code(404).send({ error: 'not a member' });
     if (!has(ctx.serverPermissions, Permission.MANAGE_ECONOMY)) return reply.code(403).send({ error: 'forbidden' });

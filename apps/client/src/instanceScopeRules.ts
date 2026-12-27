@@ -35,9 +35,9 @@ export interface ScopedStorageDeps {
 
 export interface ScopedStorage {
   /** Значение этого инстанса; недоступное хранилище — `null`, а не исключение. */
-  get(base: string): string | null;
+  get(base: string, instanceId?: string | null): string | null;
   /** Записать значение этого инстанса. Бросает, как `localStorage.setItem` (переполнено/запрещено). */
-  set(base: string, value: string): void;
+  set(base: string, value: string, instanceId?: string | null): void;
   /** Под каким ключом это на самом деле лежит — для отладки и переносов. */
   key(base: string): string;
 }
@@ -52,16 +52,16 @@ export interface ScopedStorage {
 export function createScopedStorage(deps: ScopedStorageDeps): ScopedStorage {
   return {
     key: (base) => scopedStorageKey(base, deps.activeInstanceId()),
-    get(base) {
+    get(base, instanceId) {
       try {
-        return readScopedValue(base, deps.activeInstanceId(), deps.getItem, deps.setItem);
+        return readScopedValue(base, instanceId === undefined ? deps.activeInstanceId() : instanceId, deps.getItem, deps.setItem);
       } catch {
         // Само обращение к хранилищу может бросить (данные сайта выключены) — это «настройки нет».
         return null;
       }
     },
-    set(base, value) {
-      deps.setItem(scopedStorageKey(base, deps.activeInstanceId()), value);
+    set(base, value, instanceId = deps.activeInstanceId()) {
+      deps.setItem(scopedStorageKey(base, instanceId), value);
     },
   };
 }

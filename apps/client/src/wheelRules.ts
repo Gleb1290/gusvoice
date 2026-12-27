@@ -8,6 +8,7 @@ import {
   wheelCommitInput,
   wheelRestAngle,
   wheelSectorInput,
+  wheelSpinWaitMs,
   type WheelBetDto,
   type WheelPick,
   type WheelResultDto,
@@ -438,6 +439,15 @@ export function wheelFairVisible(meId: string | null, ownerId: string | null | u
 /** «Крутить сейчас» видно тому, кто поставил в текущем раунде, пока идёт приём ставок (решение владельца 30.10). */
 export function canSpinNow(round: { state: string; bets: readonly WheelBetDto[] } | null, meId: string | null, openLeftMs: number | null): boolean {
   return !!round && round.state === 'open' && !!meId && openLeftMs !== null && openLeftMs > 0 && round.bets.some((b) => b.userId === meId);
+}
+
+/** Оба стола показывают одинаковый отсчёт по времени раунда, в том числе при повторном входе. */
+export function wheelSpinButton(openLeftMs: number, busy: boolean) {
+  const seconds = Math.ceil(wheelSpinWaitMs(openLeftMs) / 1000);
+  return {
+    disabled: busy || seconds > 0 || !(openLeftMs > 0),
+    label: seconds > 0 ? `Крутить через ${seconds} с` : 'Крутить сейчас',
+  };
 }
 
 /**

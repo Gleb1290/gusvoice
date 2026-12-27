@@ -1153,13 +1153,6 @@ function VoiceStage() {
   // смонтирован всегда, пока вы в голосе (#71). Сцена лишь меняет намерение (открыт/заглушен/
   // громкость) в сторе, а он подписан на стор и применяет.
 
-  // Tell the room which streams I have OPEN (publisher identities) via a participant attribute, so
-  // everyone can see who's watching each stream. LiveKit syncs attributes to all peers — no backend.
-  const watchingKey = watchedIds.join(',');
-  useEffect(() => {
-    room.localParticipant.setAttributes({ watching: watchingKey }).catch(() => {});
-  }, [room, watchingKey]);
-
   // Re-render the viewer chips whenever anyone's attributes change (or they join / leave).
   const [, bumpAttrs] = useState(0);
   useEffect(() => {

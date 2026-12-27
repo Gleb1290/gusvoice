@@ -199,10 +199,31 @@ test('R354 досрочное вращение без раунда даёт no_r
 // Наличие чужой ставки не даёт человеку без своей ставки закрыть общий приём.
 paired('без своей ставки вращение запрещено, поставившему разрешено', 'refused/no_bet', async f => {
   await opened(f);
+  f.at(5000);
   await refused(f, 403, 'no_bet', 'b');
   assert.equal((await spin(f)).statusCode, 200, `${MARK}bettor/accepted`);
   assert.equal((await round()).state, 'locked', `${MARK}bettor/locked`);
 }, () => ({ file: 'gameWheel', from: "if (!bet) return { ok: false as const, code: 'no_bet' as const };", to: '' }));
+
+test('первые пять секунд доступны для ставок, затем любой поставивший может сразу крутить', async () => {
+  await run(async f => {
+    const first = await opened(f);
+    await refused(f, 409, 'spin_too_early');
+    await refused(f, 403, 'no_bet', 'b');
+    f.at(4999);
+    assert.equal((await bet(f, 'b', 3)).statusCode, 200);
+    assert.equal((await round()).lockAt?.getTime(), first.lockAt?.getTime());
+    f.wires.length = 0;
+    await refused(f, 409, 'spin_too_early', 'b');
+    f.at(5000);
+    assert.equal((await spin(f, 'b')).statusCode, 200);
+    const locked = await round();
+    assert.equal(locked.state, 'locked');
+    assert.equal(locked.lockAt?.getTime(), NOW + 5000);
+    assert.equal(locked.data.closedBy, 'b');
+    assert.equal(states(f).length, 1);
+  });
+});
 
 // Проверка членства должна предшествовать даже чтению/закрытию известного чужого раунда.
 test('R354 вращение чужого сервера и запрос неучастника закрыты ответом 404', async () => {
@@ -231,14 +252,15 @@ test('R354 поставивший вне голоса закрывает при�
     const before = await money();
     const expected = shared.sectorFromHash(new Uint8Array(crypto.createHash('sha256')
       .update(shared.wheelSectorInput(initial.id, String(initial.data.seed)), 'utf8').digest()));
-    f.at(1200);
+    const spinAt = 6200;
+    f.at(spinAt);
     f.roster.clear(); // Голос нужен для ставки, но не для распоряжения уже сделанной ставкой.
     const response = await spin(f);
     assert.equal(response.statusCode, 200, `${MARK}early/accepted`);
     const locked = await round();
     assert.equal(locked.state, 'locked', `${MARK}early/locked`);
-    assert.equal(locked.lockAt?.getTime(), NOW + 1200, `${MARK}early/lock-at`);
-    assert.equal(locked.settleAt?.getTime(), NOW + 1200 + shared.WHEEL_SPIN_MS, `${MARK}early/settle-at`);
+    assert.equal(locked.lockAt?.getTime(), NOW + spinAt, `${MARK}early/lock-at`);
+    assert.equal(locked.settleAt?.getTime(), NOW + spinAt + shared.WHEEL_SPIN_MS, `${MARK}early/settle-at`);
     assert.equal(locked.data.seed, initial.data.seed, `${MARK}early/seed`);
     assert.equal(locked.data.commit, initial.data.commit, `${MARK}early/commit`);
     assert.equal(locked.data.sector, expected, `${MARK}early/sector-from-seed`);
@@ -261,7 +283,7 @@ test('R354 поставивший вне голоса закрывает при�
 test('R354 ставка после досрочного закрытия получает round_locked без нового дебета', async () => {
   await run(async f => {
     await opened(f);
-    f.at(1000);
+    f.at(6000);
     assert.equal((await spin(f)).statusCode, 200, `${MARK}late/setup`);
     const before = normal({ money: await money(), row: await round() });
     f.wires.length = 0;
@@ -276,12 +298,13 @@ test('R354 ставка после досрочного закрытия пол�
 // Повтор не является скрытым тактом расчёта: даже в settleAt расчёт принадлежит worker, не второй кнопке.
 paired('повтор вращения до и ровно в settleAt не делает второй переход', 'repeat/', async f => {
   await opened(f);
-  f.at(1000);
+  const spinAt = 6000;
+  f.at(spinAt);
   assert.equal((await spin(f)).statusCode, 200, `${MARK}repeat/first`);
   const locked = await round();
   const before = normal({ money: await money(), row: locked });
   f.wires.length = 0;
-  for (const at of [1000, 1000 + shared.WHEEL_SPIN_MS]) {
+  for (const at of [spinAt, spinAt + shared.WHEEL_SPIN_MS]) {
     f.at(at);
     assert.equal((await spin(f)).statusCode, 200, `${MARK}repeat/accepted`);
     assert.deepEqual(normal({ money: await money(), row: await round() }), before, `${MARK}repeat/unchanged`);
@@ -317,7 +340,7 @@ paired('раннее вращение переходит только свой �
   const initial = await opened(f);
   await t.db.insert(schema.gameRounds).values({ id: 'foreign-due', serverId: 'elsewhere', kind: 'wheel', state: 'open',
     createdBy: 'owner', lockAt: new Date(NOW - 1000), data: { seed: 'synthetic-foreign-seed', commit: 'synthetic-foreign-commit' } });
-  f.at(1000);
+  f.at(6000);
   assert.equal((await spin(f)).statusCode, 200, `${MARK}only/accepted`);
   assert.equal((await round()).state, 'locked', `${MARK}only/own-locked`);
   const [foreign] = await t.db.select().from(schema.gameRounds).where(orm.eq(schema.gameRounds.id, 'foreign-due'));
@@ -332,7 +355,7 @@ paired('раннее вращение переходит только свой �
 test('R354 расчёт ровно в settleAt сохраняет сектор и закрывшего только в data, повтор не платит дважды', async () => {
   await run(async f => {
     await opened(f);
-    f.at(1500);
+    f.at(6500);
     assert.equal((await spin(f)).statusCode, 200, `${MARK}settle/setup`);
     const locked = await round();
     const settleAt = locked.settleAt!.getTime();

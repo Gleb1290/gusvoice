@@ -48,9 +48,12 @@ function showVoiceStage(): void {
     returnToVoice(v);
     return;
   }
-  if (st.currentChannelId === v.channelId) return;
-  if (v.serverId && st.currentServerId !== v.serverId) void st.openServer(v.serverId, v.channelId).catch(toastError);
-  else void st.openChannel(v.channelId).catch(toastError);
+  if (v.serverId && st.currentServerId !== v.serverId) {
+    void st.openServer(v.serverId, v.channelId).catch(toastError);
+    return;
+  }
+  if (st.view === 'dm') st.setView('server');
+  if (st.currentChannelId !== v.channelId || st.mobilePane === 'list') void st.openChannel(v.channelId).catch(toastError);
 }
 
 /**
@@ -127,7 +130,8 @@ export function StreamPipHost() {
   useEffect(() => {
     if (win && !pipKey) closeStreamPip();
   }, [win, pipKey]);
-  useEffect(() => () => closeStreamPip(), []);
+  const voice = useStore((s) => s.voice);
+  useEffect(() => () => closeStreamPip(), [voice?.instanceId, voice?.channelId, voice?.selfId]);
   const tracks = pips
     .map((id) => screens.find((s) => s.participant.identity === id))
     .filter((t): t is TrackReference => !!t);
@@ -161,7 +165,11 @@ function StreamPipView({ tracks, win }: { tracks: TrackReference[]; win: Window 
   const ids = tracks.map((t) => t.participant.identity);
   const focusIndex = tracks.length > 1 && focusId ? ids.indexOf(focusId) : -1;
   const cells = pipLayout(tracks.length, focusIndex, w, h);
-  const names = tracks.map((t) => nameOf(ownerOf(t.participant.identity), t.participant.name || t.participant.identity));
+  const localRoster = useStore((s) => !!s.voice && voiceIsHere(s.voice) && s.voice.serverId === s.currentServerId);
+  const names = tracks.map((t) => {
+    const fallback = t.participant.name || t.participant.identity;
+    return localRoster ? nameOf(ownerOf(t.participant.identity), fallback) : fallback;
+  });
   const title = names.join(', ');
   const restoreOpener = () => {
     requestAnimationFrame(() => {

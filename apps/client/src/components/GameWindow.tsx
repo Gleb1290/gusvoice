@@ -1,6 +1,8 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { adoptStyles, armDesktopPip, documentPip, focusMainWindow } from '../streamPip';
+import { layerAbove, pushBackHandler } from '../androidBack';
+import { Icon } from './Icon';
 import './gameWindow.css';
 
 interface GameHost {
@@ -25,9 +27,64 @@ export function GameWindowButton({ label }: { label?: boolean }) {
   </button>;
 }
 
+type Panel = {
+  title: string;
+  onBack: () => void;
+  onClose: () => void;
+  size: { width: number; height: number };
+};
+
+function GamePanel({ panel, children }: { panel: Panel; children: ReactNode }) {
+  const { host } = useGameWindow();
+  const box = useRef<HTMLElement>(null);
+  const { title, onBack, onClose } = panel;
+
+  useLayoutEffect(() => {
+    box.current?.focus({ preventScroll: true });
+  }, [host]);
+
+  useEffect(() => {
+    // Клавиатурный Escape сначала отдаём вложенному диалогу, в том числе внутри Shadow DOM.
+    const activeDialog = () => {
+      let active = host.document.activeElement;
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+      return active?.closest<HTMLDialogElement>('dialog[open]');
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || activeDialog()) return;
+      if (host === window && layerAbove(box.current)) return;
+      onBack();
+    };
+    host.addEventListener('keydown', escape);
+    const removeBack = host === window ? pushBackHandler(() => {
+      const dialog = activeDialog();
+      if (dialog) dialog.close();
+      else onBack();
+      return true;
+    }) : undefined;
+    return () => {
+      host.removeEventListener('keydown', escape);
+      removeBack?.();
+    };
+  }, [host, onBack]);
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <section ref={box} className="game-panel" tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} onClick={(e) => e.stopPropagation()}>
+        <div className="game-panel-bar">
+          <button type="button" className="game-panel-back" onClick={onBack}><Icon name="chevron-left" size={18} />К играм</button>
+          <GameWindowButton />
+          <button type="button" title="Закрыть" aria-label="Закрыть" onClick={onClose}><Icon name="close" size={18} /></button>
+        </div>
+        <div className="game-panel-body">{children}</div>
+      </section>
+    </div>
+  );
+}
+
 // Переносим один и тот же DOM-узел. Если поменять контейнер у createPortal, React
 // смонтирует сцену заново, и при переключении потеряются ввод, анимация и защита от двойной ставки.
-export default function GameWindow({ children }: { children: ReactNode }) {
+export default function GameWindow({ children, panel }: { children: ReactNode; panel?: Panel }) {
   const [surface] = useState(() => document.createElement('div'));
   const [mode, setMode] = useState<'normal' | 'mini' | Window>('normal');
   const pending = useRef(false);
@@ -54,7 +111,7 @@ export default function GameWindow({ children }: { children: ReactNode }) {
     const api = documentPip();
     if (!api || api.window || document.pictureInPictureElement) return setMode('mini');
     pending.current = true;
-    const size = { width: 720, height: 510 };
+    const size = panel?.size ?? { width: 720, height: 510 };
     let pip: Window | undefined;
     try {
       await armDesktopPip(size);
@@ -111,6 +168,8 @@ export default function GameWindow({ children }: { children: ReactNode }) {
       onPointerMove={e => {
         if (e.currentTarget.hasPointerCapture(e.pointerId)) place(e.clientX - drag.current.x, e.clientY - drag.current.y);
       }} />}
-    <div className="game-window-content">{children}</div>
+    <div className="game-window-content">
+      {panel ? <GamePanel panel={panel}>{children}</GamePanel> : children}
+    </div>
   </Context.Provider>, surface);
 }

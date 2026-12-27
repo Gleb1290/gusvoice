@@ -1,4 +1,4 @@
-import { type Category, has, Permission, permsFromString, type Server } from '@gusvoice/shared';
+import { type Category, has, Permission, permsFromString, POKER_BUY_IN_MIN, POKER_BUY_IN_MAX, pokerBigBlind, type Server } from '@gusvoice/shared';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { pushBackHandler } from '../androidBack';
 import { api } from '../api';
@@ -48,10 +48,11 @@ export function ServerSettingsModal({
   // сервера выдаются все права разом, и на голом флаге инстанса вкладку увидел бы владелец чужого
   // сервера (#117, закрытая обкатка).
   const economyShown = economyVisible(useStore((s) => s.user?.economyPreview), config.economyEnabled === true);
-  // Раздел «Игры» (30.10): пока игры в работе — только супер-админу инстанса. Скрытие в интерфейсе, не право:
-  // сервер проверяет сохранение и запуск по-прежнему сам (`MANAGE_ECONOMY`, замок `GAMES_OPEN`).
+  // Управляющему экономикой доступна только настройка входа в покер.
+  // Остальные экспериментальные настройки игр по-прежнему видит только супер-админ.
   const gamesShown = useStore((s) => s.user?.superAdmin === true);
-  const tabs = serverSettingsTabs(serverPerms, { economy: economyShown, games: gamesShown });
+  const pokerSettings = useStore((s) => !!s.economy?.[server.id]?.settings?.pokerBuyIn);
+  const tabs = serverSettingsTabs(serverPerms, { economy: economyShown, games: gamesShown || pokerSettings });
   const canGeneral = tabs.some((t) => t.key === 'general');
   // Внутри «Основного» два РАЗНЫХ права: имя сервера — MANAGE_SERVER, категории — MANAGE_CHANNELS
   // (именно его требуют роуты категорий). Показывать блок, на который придёт 403, нельзя: молчаливый
@@ -415,7 +416,12 @@ export function ServerSettingsModal({
         ) : tab === 'economy' ? (
           <EconomyPanel serverId={server.id} />
         ) : tab === 'games' ? (
-          <GamesSettingsPanel serverId={server.id} />
+          <GamesSettingsPanel
+            key={server.id}
+            serverId={server.id}
+            pokerOnly={!gamesShown}
+            pokerBounds={{ min: POKER_BUY_IN_MIN, max: POKER_BUY_IN_MAX, bigBlind: pokerBigBlind }}
+          />
         ) : !canGeneral ? (
           // Сюда штатно не попасть: пункт меню показывается той же функцией, что считает вкладки.
           // Страховка на случай, если модалку однажды откроют из нового места, забыв про права —

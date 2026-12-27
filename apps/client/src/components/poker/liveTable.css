@@ -1,0 +1,291 @@
+.liveWelcome {
+  --y: 54%;
+  display: grid;
+  justify-items: center;
+  gap: 0.35em;
+  color: #b8e4d7;
+  text-shadow: 0 2px 6px #001c23;
+  white-space: nowrap;
+}
+.liveWelcome strong {
+  color: var(--gold);
+  font-size: clamp(16px, 2.4cqw, 38px);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+.liveWelcome span {
+  font-weight: 700;
+  font-size: 0.95em;
+}
+.liveAlert {
+  position: absolute;
+  bottom: 1%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0.4em 0.8em;
+  border-radius: 0.6em;
+  color: #ffe7c0;
+  background: #38171a;
+  font-weight: 700;
+  z-index: 9;
+}
+#frame.live .footnote {
+  justify-content: space-between;
+}
+#frame.live #unit {
+  white-space: nowrap;
+  min-width: 0;
+}
+#frame.live #timer {
+  cursor: default;
+}
+#frame.live #line,
+#frame.live #timeTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#frame.live #line {
+  max-width: 50cqw;
+}
+#frame.live .clocktext {
+  min-width: 0;
+}
+#frame.live .movieButtons {
+  flex-shrink: 0;
+}
+#frame.live #pause {
+  min-width: 5.6em;
+}
+#frame.live #playback .movieButtons:not(:has(#pause[hidden])) #play {
+  min-width: 8.7em;
+}
+#frame.live #p0 .pocket {
+  left: 58%;
+}
+#frame.live #players .seat[data-ready] {
+  --status: #ff8889;
+  --shade: #502532;
+  border-color: var(--status);
+  background: linear-gradient(155deg, var(--shade), #0b1c2a 90%);
+}
+#frame.live #players .seat[data-ready="true"] {
+  --status: #61e6a3;
+  --shade: #0c503e;
+}
+#frame.live #players .seat[data-ready] .portrait {
+  border-color: var(--status);
+}
+.readyBadge {
+  position: absolute;
+  left: -0.3em;
+  bottom: -0.35em;
+  display: grid;
+  place-items: center;
+  width: 1.4em;
+  height: 1.4em;
+  border: 1.5px solid #081928;
+  border-radius: 50%;
+  font-weight: 900;
+  line-height: 1;
+  color: #051923;
+  background: var(--status);
+}
+#history li {
+  display: flow-root;
+  overflow-wrap: anywhere;
+}
+#history #log span {
+  float: none;
+  font-size: 13px;
+}
+#history .revealed {
+  float: right;
+  display: flex;
+  gap: 4px;
+  margin-left: 6px;
+}
+#history .revealed strong {
+  display: grid;
+  place-items: center;
+  min-width: 2.1em;
+  height: 2.6em;
+  border-radius: 5px;
+  color: #11233e;
+  background: #fff9eb;
+  font-size: 16px;
+  font-weight: 800;
+}
+#history .revealed :is(.heart, .diamond) {
+  color: #bb2539;
+}
+#history.four .revealed .club {
+  color: #00724f;
+}
+#history.four .revealed .diamond {
+  color: #1754c5;
+}
+#history .handSummary {
+  clear: both;
+  padding-top: 2px;
+}
+#frame.live #players .pocket.openPocket {
+  z-index: 3;
+  gap: 2px;
+  top: -2.6em;
+  left: 50%;
+}
+#frame.live .openPocket .card {
+  width: 1.75em;
+  height: 2.05em;
+  font-size: 1.12em;
+  padding: 0.15em;
+  border-radius: 0.25em;
+}
+#frame.live .openPocket .card .suitSmall {
+  display: none;
+}
+#frame.live .openPocket .card .suit {
+  font-size: 1em;
+  bottom: 0.05em;
+  right: 0.12em;
+}
+#frame.live .openPocket .card::before {
+  display: none;
+}
+#frame.live .ribbon {
+  z-index: 3;
+}
+@container poker ((max-width:809px) and (orientation:portrait)) or (max-width:590px) {
+  #frame.live #line {
+    max-width: 94cqw;
+  }
+  #frame.live #players .pocket.openPocket {
+    top: -1.95em;
+  }
+  #frame.live .openPocket .card {
+    font-size: 0.86em;
+  }
+  #frame.live #p2 .tag,
+  #frame.live #p3 .tag {
+    top: auto;
+    bottom: calc(100% + 0.35em);
+    left: 0;
+    right: auto;
+    max-width: 100%;
+    transform: none;
+  }
+  #frame.live #p2 .pocket.openPocket,
+  #frame.live #p3 .pocket.openPocket {
+    top: calc(100% + 0.08em);
+  }
+  #frame.live #p0 .pocket {
+    top: -2em;
+  }
+  #frame.live .liveWelcome {
+    --y: 59%;
+  }
+  #frame.live .liveWelcome strong {
+    font-size: 5.3cqw;
+  }
+}
+
+#frame.live .skip {
+  visibility: hidden;
+}
+#frame.live #terms {
+  display: block;
+}
+#frame.live #account {
+  color: #b6dce1;
+  text-align: right;
+}
+#frame.live #playback .movieButtons #pause,
+#frame.live #playback .movieButtons #speed {
+  min-width: 0;
+}
+#frame.live #where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#frame.live #report {
+  min-width: 0;
+  overflow: hidden;
+}
+#pokerMoney label {
+  display: block;
+  margin: 18px 0 6px;
+  color: var(--gold);
+  font-weight: 800;
+}
+#buyAmount {
+  display: block;
+  width: 100%;
+  border: 1px solid #536e88;
+  padding: 10px 12px;
+  background: #071521;
+  color: var(--ink);
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  border-radius: 12px;
+}
+#buyPresets {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0;
+}
+#buyPresets button {
+  flex: 1;
+  min-height: 42px;
+}
+#buyHint {
+  color: #8af1ce;
+  font-size: 14px;
+}
+#buyAmount[aria-invalid=true] ~ #buyHint {
+  color: #ffac9a;
+}
+#buyBalance {
+  margin-bottom: 0;
+}
+#pokerMoney #buyBlinds {
+  color: var(--gold);
+  font-weight: 800;
+}
+#buyAccept {
+  white-space: normal;
+}
+@container poker (max-width: 590px) {
+  #pokerMoney {
+    padding: 14px;
+  }
+  #pokerMoney h2 {
+    font-size: 17px;
+  }
+  #pokerMoney p,
+  #buyHint {
+    font-size: 13px;
+  }
+  #frame.live .footnote {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    align-content: center;
+    gap: 1px;
+    font-size: 11px;
+  }
+  #frame.live #account {
+    margin: 0;
+    grid-row: 1;
+    text-align: center;
+  }
+  #frame.live .movieButtons:has(#play[hidden]) #pause {
+    flex: 1;
+  }
+}
+@container poker (max-width: 345px) {
+  #frame.live #playback .movieButtons :is(#pause, #speed, #play) {
+    padding-inline: 5px;
+  }
+}

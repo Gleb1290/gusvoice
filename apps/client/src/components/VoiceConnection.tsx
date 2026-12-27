@@ -127,13 +127,12 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
   // Live profile — pushed onto our LiveKit participant so voice tiles refresh on a name/avatar edit.
   // Голос на другом инстансе (смотрим дом) — живой `user` уже учётка ТОГО инстанса; в комнату идёт профиль, с которым
   // зашли (`voice.self`), иначе собеседники увидели бы чужое имя, а на время перехода — пустой аватар.
-  // Решает ЛИЧНОСТЬ, а не инстанс: при возврате к инстансу голоса `user` ещё учётка того, откуда пришли (до `setAuth`).
-  const userDisplayName = useStore((s) =>
-    s.user && (!s.voice?.selfId || s.voice.selfId === s.user.id) ? s.user.displayName : (s.voice?.self?.displayName ?? s.user?.displayName),
+  // До окончания перехода user может быть с предыдущего инстанса, даже если его id совпадает.
+  const profile = useStore((s) =>
+    !s.switching && s.user && voiceIsHere(s.voice) && (!s.voice?.selfId || s.voice.selfId === s.user.id) ? s.user : s.voice?.self,
   );
-  const userAvatarUrl = useStore((s) =>
-    s.user && (!s.voice?.selfId || s.voice.selfId === s.user.id) ? (s.user.avatarUrl ?? null) : (s.voice?.self?.avatarUrl ?? null),
-  );
+  const userDisplayName = profile?.displayName;
+  const userAvatarUrl = profile?.avatarUrl ?? null;
 
   const room = useMemo(() => {
     // Apply the user's saved audio prefs (devices + browser DSP) to this session's capture.
@@ -142,7 +141,7 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
     // читать его здесь достаточно. ⚠️ `useStore.getState()`, а не подписка: подписка ре-рендерила бы
     // компонент, а `useMemo` всё равно не пересчитается — вышло бы «настройка вроде читается, а не
     // применяется». Меняется битрейт только перезаходом в канал, и это честно написано в настройках.
-    const joinedChannel = useStore.getState().bootstrap?.channels.find((c) => c.id === voice.channelId);
+    const joinedChannel = voiceIsHere(voice) ? useStore.getState().bootstrap?.channels.find((c) => c.id === voice.channelId) : undefined;
     // Android (#209): микшер голосов — в ОБЩЕМ контексте приложения (`voiceKeepAlive.ts`: в его выход идёт неслышный шум,
     // HyperOS не гасит его как «молчащий»). null (не Android / признак снят) — LiveKit заводит свой, как раньше.
     // Свой контекст снаружи SDK при отключении не закрывает — общий живёт дальше.
@@ -188,7 +187,15 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
       },
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [voice.channelId]);
+  }, [voice.instanceId, voice.channelId, voice.selfId]);
+
+  // Окно PiP остаётся зрителем и после ухода со сцены. Публикуем весь просмотр
+  // из комнаты, чтобы закрытие последнего окна вне сцены тоже снимало отметку.
+  const watchingKey = useStore((s) => streamsInView(s.watchedStreams, s.pipStreams).join(','));
+  useEffect(() => {
+    if (state !== 'connected' || room.state !== 'connected') return;
+    void room.localParticipant.setAttributes({ watching: watchingKey }).catch(() => {});
+  }, [room, state, watchingKey]);
 
   // Check elapsed wall time before the first heartbeat or SDK callback after suspend.
   // Otherwise a room left overnight would make its persisted session fresh again on resume.

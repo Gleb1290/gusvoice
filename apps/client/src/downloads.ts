@@ -8,7 +8,8 @@
  * anywhere else, so a download is indistinguishable from a dead button.
  *
  * The shell (wire_download_notifications in lib.rs) mirrors WebView2's download lifecycle into events
- * and asks US for the destination:
+ * and routes the destination:
+ *   • ask each time  → one native picker per operation, without changing the saved folder
  *   • folder known   → the shell redirects the file there and we toast the result
  *   • folder unknown → the shell CANCELS the download and emits `gv-download-need-dir`; we open the OS
  *                      folder picker and re-issue the request once the user has chosen
@@ -22,6 +23,25 @@ import { showInFolder } from './pcDownloads';
 import { toast } from './toast';
 
 const DIR_KEY = 'gv_download_dir';
+const ASK_EACH_KEY = 'gv_download_ask_each';
+
+export function askEachDownload(): boolean {
+  return localStorage.getItem(ASK_EACH_KEY) === '1';
+}
+
+/** Leave the automatic folder intact so turning the prompt off restores it. */
+export async function setAskEachDownload(on: boolean): Promise<boolean> {
+  const dir = getDownloadDir();
+  if (!await setNativeDownloadDir(dir, on)) return false;
+  try {
+    if (on) localStorage.setItem(ASK_EACH_KEY, '1');
+    else localStorage.removeItem(ASK_EACH_KEY);
+    return true;
+  } catch {
+    await setNativeDownloadDir(dir, !on);
+    return false;
+  }
+}
 
 /** The chosen downloads folder, or null = not chosen yet (the next download will ask). */
 export function getDownloadDir(): string | null {
@@ -32,7 +52,7 @@ export function getDownloadDir(): string | null {
 export function setDownloadDir(dir: string | null): void {
   if (dir) localStorage.setItem(DIR_KEY, dir);
   else localStorage.removeItem(DIR_KEY);
-  setNativeDownloadDir(dir);
+  void setNativeDownloadDir(dir, askEachDownload());
 }
 
 /** Open the OS folder picker and remember the choice. Returns the folder, or null if cancelled. */
@@ -84,7 +104,7 @@ async function handleNeedDir(ask: DownloadAsk): Promise<void> {
       toast('info', 'Скачивание отменено', `${what} — папка для загрузок не выбрана`, { download: true });
       return;
     }
-    toast('success', 'Папка для загрузок выбрана', `${dir} · изменить — Настройки → Десктоп`);
+    toast('success', 'Папка для загрузок выбрана', `${dir} · изменить — Настройки → Приложения → Загрузки`);
     batch.forEach((q) => {
       waitForNativeSave(q.url);
       try {
@@ -109,8 +129,14 @@ export function initDownloads(): void {
   if (started) return;
   started = true;
   // Hand the shell the folder we already know about — it starts every run with none.
-  setNativeDownloadDir(getDownloadDir());
+  void setNativeDownloadDir(getDownloadDir(), askEachDownload());
   onDownloadEvents({
+    // The shell holds this operation until its own picker completes. No replay or timeout.
+    choosing: (d) => nativeSaveAcknowledged(d.url, 'folder'),
+    cancelled: (d) => {
+      finishNativeSave(d.url, 'cancelled');
+      toast('info', 'Скачивание отменено', d.name, { download: true });
+    },
     // Only the terminal states are toasted. A started save owns its blob until completion.
     started: (d) => nativeSaveAcknowledged(d.url),
     // «Показать в папке» (G59, tdesktop `_saveMsg` → `File::ShowInFolder`): оболочка сообщила путь — запоминаем (для пунктов меню и

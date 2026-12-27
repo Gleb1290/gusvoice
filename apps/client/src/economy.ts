@@ -55,6 +55,8 @@ export interface EconomySettingsDto {
   gamesEnabled?: boolean;
   /** Максимальная ставка одним нажатием, 1…1 000 000. */
   gamesBetMax?: number;
+  /** Только для управляющего играми на сервере с живым столом. */
+  pokerBuyIn?: { min: number; max: number };
   /** Потолок проигрыша человека за сутки МСК на этом сервере; `0` — без потолка. */
   gamesDailyLossMax?: number;
   /** Комиссия банка дуэлей и прогнозов, 0…50 %. Сгорает — строкой журнала не пишется. */
@@ -299,6 +301,8 @@ export interface EconomyView {
    * личный предел. Необязательные: нет у старого сервера; тогда берём из `settings`, если они есть.
    */
   gamesEnabled?: boolean;
+  /** Сервер поддерживает общий стол. Без поля доступна только тренировка. */
+  pokerEnabled?: boolean;
   gamesDailyLossMax?: number;
   /**
    * Замок игр до приёмки (29.10, `GAMES_OPEN`): `true` — этому человеку включать игры нельзя, переключатель «Игры» и
@@ -313,12 +317,14 @@ export interface EconomyView {
  * Включены ли игры и каков потолок сервера — с того, что прислал сервер (`null` — блок «Игры» не рисуем).
  *
  * Верхние поля снимка видны всем; `settings` — только управляющему. Нет ни того, ни другого (старый
- * сервер) или нет `wallet.games` — игр для этого клиента нет.
+ * сервер) или нет `wallet.games` — игр для этого клиента нет. Личный отказ закрывает вход
+ * в активности, но в кошельке оставляем переключатель, чтобы его можно было снять.
  */
-export function gamesView(view: EconomyView): { games: GamesWallet; serverMax: number } | null {
+export function gamesView(view: EconomyView, surface: 'server' | 'activities' = 'server'): { games: GamesWallet; serverMax: number } | null {
   const games = view.wallet.games;
   const enabled = view.gamesEnabled ?? view.settings?.gamesEnabled;
   if (!games || enabled !== true) return null;
+  if (surface === 'activities' && (view.wallet.optedOut || games.optOut)) return null;
   const serverMax = view.gamesDailyLossMax ?? view.settings?.gamesDailyLossMax ?? 0;
   return { games, serverMax };
 }
@@ -457,6 +463,8 @@ export const LEDGER_REASON: Record<string, string> = {
   'shop.animated-avatar': 'Анимированный аватар',
   // Мини-игры (ГусКоины 2). Ставка — списание в момент ставки, выигрыш и возврат — отдельные строки;
   // комиссия строкой не пишется (сгорает). Ни одна из них не заработок и не идёт в сезон.
+  'poker.buyin': 'Фишки за столом Капитана',
+  'poker.cashout': 'Возврат фишек со стола Капитана',
   'wheel.bet': 'Ставка в колесе',
   'wheel.win': 'Выигрыш в колесе',
   'wheel.refund': 'Возврат ставки (колесо)',

@@ -156,6 +156,34 @@ async function fixture(edit?: Edit) {
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
+test('Изменять обе границы входа в покер может только управляющий играми на сервере со столом', async () => {
+  const f = await fixture();
+  try {
+    const url = '/servers/server/economy';
+    const patch = (min: number, max: number) => f.app.inject({
+      method: 'PATCH', url, payload: { pokerBuyIn: { min, max } },
+    });
+    Object.assign(f.env, { pokerDevServerId: 'server' });
+    assert.equal((await patch(200, 400)).statusCode, 403);
+    f.manage();
+    Object.assign(f.env, { pokerDevServerId: 'elsewhere' });
+    assert.equal((await patch(200, 400)).statusCode, 403);
+    Object.assign(f.env, { pokerDevServerId: 'server' });
+    for (const [min, max] of [[99,400],[100,15_001],[400,399],[100.5,300]]) {
+      assert.equal((await patch(min,max)).statusCode, 400);
+    }
+    const saved = await patch(400, 400);
+    assert.equal(saved.statusCode, 200);
+    assert.deepEqual(saved.json().pokerBuyIn, { min: 400, max: 400 });
+    const old = await f.app.inject({ method: 'PATCH', url, payload: { gamesBetMax: 310 } });
+    assert.equal(old.statusCode, 200);
+    assert.deepEqual(old.json().pokerBuyIn, { min: 400, max: 400 });
+    const [row] = await t.db.select().from(schema.serverEconomy);
+    assert.deepEqual([row.pokerBuyInMin,row.pokerBuyInMax,row.gamesBetMax], [400,400,310]);
+    assert.equal((await patch(100, 15_000)).statusCode, 200);
+  } finally { await f.app.close(); }
+});
+
 async function moneyState() {
   return normal({ wallets: await t.db.select().from(schema.coinBalances).orderBy(orm.asc(schema.coinBalances.userId)),
     ledger: await t.db.select().from(schema.coinLedger).orderBy(orm.asc(schema.coinLedger.id)),

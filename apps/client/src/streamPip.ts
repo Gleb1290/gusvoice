@@ -39,6 +39,8 @@ export interface PipTrackRef {
 }
 
 let pipWindow: Window | null = null;
+// Отложенный ответ браузера не должен открыть старый стрим в новой комнате.
+let windowRequest = 0;
 /** Снять слушателей окна и вернуть всё как было; зовётся один раз на окно. */
 let releaseWindow: (() => void) | null = null;
 const listeners = new Set<() => void>();
@@ -160,6 +162,7 @@ export async function openStreamPip(t: PipTrackRef): Promise<void> {
   // Окно документа одно на страницу: повторный `requestWindow` сам закрывает прежнее. Наше «закрыть»
   // зовём заранее, чтобы стор не увидел два показа сразу.
   closeStreamPip();
+  const request = windowRequest;
   if (api) {
     try {
       const screen = typeof window.screen === 'object' ? { width: window.screen.availWidth, height: window.screen.availHeight } : null;
@@ -167,13 +170,19 @@ export async function openStreamPip(t: PipTrackRef): Promise<void> {
       // Десктоп (#222): обвязка Tauri пускает окно только по одноразовому разрешению (`pip.rs`), и размер окна
       // WebView2 из `requestWindow` не передаёт — отдаём его здесь. В вебе `__TAURI__` нет, вызова нет.
       await armDesktopPip(size);
+      if (request !== windowRequest) return;
       const w = await api.requestWindow(size);
+      if (request !== windowRequest) {
+        if (w !== pipWindow) w.close();
+        return;
+      }
       takeWindow(w, identity);
       return;
     } catch {
       /* окно документа не открылось (десктоп: `Internal error: no window`) — запасной путь ниже */
     }
   }
+  if (request !== windowRequest) return;
   const track = t.publication?.track?.mediaStreamTrack;
   if (!track) throw new Error('stream pip: no track');
   // Запасное окошко — один показ: в сторе только он.
@@ -208,6 +217,7 @@ export function removeFromStreamPip(id: string): void {
 
 /** Закрыть окошко показа, каким бы путём оно ни было открыто. */
 export function closeStreamPip(): void {
+  ++windowRequest;
   const w = pipWindow;
   if (w) {
     releaseWindow?.();

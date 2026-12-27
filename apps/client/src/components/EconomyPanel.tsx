@@ -180,7 +180,8 @@ export function EconomyPanel({ serverId }: { serverId: string }) {
       try {
         const view = await api.getEconomy(serverId);
         if (view.settings) {
-          setSettings(view.settings);
+          // «Монеты» не должны вернуть старые границы входа при сохранении общей формы.
+          setSettings({ ...view.settings, pokerBuyIn: undefined });
           setRetroDone(!!view.settings.retroGrantedAt);
         }
         // Сводку тянем отдельно и молча: она полезна, но панель без неё работает, и ронять

@@ -303,7 +303,7 @@ export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?:
       {!phone && <CallBar />}
       {!channel && (switching && !bootstrap ? <div className="center" /> : <div className="center muted">Выбери канал</div>)}
       {channel?.type === 'text' && <ChatView key={channel.id} channel={channel} />}
-      {channel?.type === 'voice' && <VoiceChannelView channel={channel} connected={voice?.channelId === channel.id} />}
+      {channel?.type === 'voice' && <VoiceChannelView channel={channel} connected={voiceIsHere(voice) && voice?.channelId === channel.id} />}
     </div>
   );
 
@@ -323,7 +323,7 @@ export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?:
   if (showMembers && mobileMembersOpen) appClass.push('m-members-open');
   // Mobile: viewing the voice channel you're connected to = a full-screen call (design-step8 B1). The
   // call bar owns the bottom, so hide the tab bar (CSS) — no double bottom bars.
-  if (voice && mobilePane === 'content' && currentChannelId === voice.channelId) appClass.push('m-incall');
+  if (!isDm && mobilePane === 'content' && voice && currentChannelId === voice.channelId && voiceIsHere(voice)) appClass.push('m-incall');
   // Телефон: открыта переписка — панель вкладок прячется, как у Telegram (#212, CSS `.app.m-chat`).
   if (mobilePane === 'content' && (isDm ? !!dm : channel?.type === 'text')) appClass.push('m-chat');
   // Телефон: лента серверов сверху — только на вкладке «Серверы» (решение 04.10, макет раунда 11 `ListPhone`). На

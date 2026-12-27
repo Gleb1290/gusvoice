@@ -21,11 +21,11 @@ const storage = createScopedStorage({
   setItem: (key, value) => localStorage.setItem(key, value),
 });
 
-export function scopedGetItem(base: string): string | null {
-  return storage.get(base);
+export function scopedGetItem(base: string, instanceId?: string | null): string | null {
+  return storage.get(base, instanceId);
 }
 
 /** Может бросить (хранилище переполнено/недоступно) — как и `localStorage.setItem`. */
-export function scopedSetItem(base: string, value: string): void {
-  storage.set(base, value);
+export function scopedSetItem(base: string, value: string, instanceId?: string | null): void {
+  storage.set(base, value, instanceId);
 }

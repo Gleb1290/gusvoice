@@ -50,3 +50,7 @@ guestAccountRoutes
 accountCleanup
 botsRoutes
 botsServerGuards
+
+# Покер: приватность, резерв, восстановление и возврат.
+pokerMoney
+pokerApi

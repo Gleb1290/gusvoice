@@ -70,7 +70,7 @@ services:
     networks: [internal]
 
   livekit:
-    image: livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
+    image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
     restart: unless-stopped
     logging: *capped-logs
     command: ['--config', '/etc/livekit.yaml']
@@ -400,7 +400,7 @@ services:
   ntfy:
     # ntfy migrates its SQLite files in place. Back up ntfydata with ntfy stopped before upgrading
     # from v2.25.0 and restore that backup if rolling back to the old version.
-    image: binwiederhier/ntfy:v2.38.2@sha256:ca35419d29a834824db2440fa9320897fbe40b026c5fc2360c76ed3501b5e716
+    image: binwiederhier/ntfy:v2.39.0@sha256:0d9454429e6ae94723076da75068319e9ad6a9a0d1a4cf73004ba9f21a48e16d
     profiles: [push]
     restart: unless-stopped
     command: serve

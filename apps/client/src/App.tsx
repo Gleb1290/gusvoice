@@ -12,6 +12,7 @@ import {
   updateActiveInstance,
 } from './config';
 import { lastPlace } from './lastPlace';
+import { homeEntry } from './configRules';
 import { entryAccount, entryFailure, savedEntryTargets, withEntryDeadline } from './entryRules';
 import { switchInstance } from './instanceSwitch';
 import { takePendingOpen } from './pendingOpen';
@@ -200,6 +201,18 @@ export function App() {
   const steamResult = useRef<string | null>(null);
   const web = !isTauri();
   const activeId = activeInstanceId();
+  const inboxTarget = useStore((s) => s.inboxTarget);
+  useEffect(() => {
+    if (!inboxTarget || (activeId && activeId === inboxTarget.instanceId) || activeId !== activeInstanceId() ||
+      useStore.getState().inboxTarget !== inboxTarget) return;
+    const home = homeEntry(instances(), activeId);
+    if (!home?.token || home.id !== inboxTarget.instanceId || home.userId !== inboxTarget.userId) {
+      useStore.setState({ inboxTarget: null });
+      toast('error', 'Откройте домашний инстанс и войдите в аккаунт, чтобы увидеть переписки');
+      return;
+    }
+    void switchInstance(home.id);
+  }, [inboxTarget, activeId]);
 
   function entryChanged() {
     return useStore.getState().instanceEpoch !== instanceEpoch ||
@@ -220,6 +233,13 @@ export function App() {
    */
   async function decideConvMode(stale: () => boolean): Promise<void> {
     const st = useStore.getState();
+    // У гостевого профиля свои локальные идентификаторы. Не гидратируем его
+    // историю и не запускаем синхронизацию второго списка ЛС.
+    if (activeInstance()?.guestOf || st.user?.homeInstance) {
+      st.setConvActive(false);
+      st.setConvCacheKey(null);
+      return;
+    }
     let features = st.serverFeatures;
     if (features === null) {
       const me = await withEntryDeadline((signal) => api.me(signal), ENTRY_TIMEOUT_MS).catch(() => null);
@@ -353,6 +373,19 @@ export function App() {
      * его сперва объясняет окно (`explainClosedServer`, #203).
      */
     const pending = takePendingOpen(activeInstanceId());
+    const inbox = useStore.getState().inboxTarget;
+    if (inbox && inbox.instanceId === activeInstanceId()) {
+      const state = useStore.getState();
+      if (activeInstance()?.guestOf || state.user?.homeInstance || (inbox.userId && inbox.userId !== state.user?.id)) {
+        useStore.setState({ inboxTarget: null });
+        toast('error', 'Домашний аккаунт изменился. Откройте сообщения заново.');
+        return;
+      }
+      state.setView('dm');
+      state.setMobilePane('list');
+      return;
+    }
+    if (useStore.getState().view === 'dm') return;
     if (pending?.serverId) {
       await useStore
         .getState()
@@ -392,7 +425,7 @@ export function App() {
     const st = useStore.getState();
     if (!tookLink && !st.currentServerId && !st.currentDmId) {
       const place = lastPlace(activeInstanceId());
-      if (place?.dmId) {
+      if (place?.dmId && !activeInstance()?.guestOf && !st.user?.homeInstance) {
         await useStore.getState().selectDm(place.dmId).catch(() => {});
       } else if (place?.serverId) {
         await useStore.getState().openServer(place.serverId).catch(explainClosedServer(place.serverId)).catch(() => {});
@@ -603,7 +636,7 @@ export function App() {
           if (s.voice && voiceIsHere(s.voice)) s.leaveVoice();
           else clearVoiceSession(activeId);
           s.setServerFeatures(null);
-          useStore.setState({ user: null });
+          useStore.setState({ user: null, inboxTarget: null });
           if (record?.guestOf) {
             returnFromGuest(true);
             return;

@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { writeAudit } from '../audit.js';
 import { requireAuth } from '../auth.js';
+import { env } from '../env.js';
 import { economySeenBy, gamesOpenOnInstance } from '../coins.js';
 import {
   GAMES_LAUNCH_REFUSAL_TEXT,
@@ -57,6 +58,7 @@ function refuse(code: WheelBetRefusal, extra: Record<string, unknown> = {}) {
  * сработал бы на дуэли второй раз. Каждый вешает свои `requireAuth` и такт сам.
  */
 export async function gameWheelRoutes(app: FastifyInstance): Promise<void> {
+  if (env.pokerDevServerId) await app.register((await import('./gamePoker.js')).gamePokerRoutes);
   await app.register(gameDuelRoutes);
   await app.register(gamePredictionRoutes);
   // Этап 6: лидерборд игр, звания месяца и «Итоги» (`routes/gameBoard.ts`).
@@ -108,7 +110,7 @@ async function wheelRoutes(app: FastifyInstance): Promise<void> {
 
   /**
    * «Крутить сейчас» (30.10): закрыть приём досрочно — может любой, кто поставил в этом раунде (`gameWheel.spinWheelNow`:
-   * раунд `open` + своя ставка, иначе `no_round` 409 / `no_bet` 403). Сидеть в голосе не требуем: ставка уже сделана из
+   * раунд `open` + своя ставка, в первые 5 секунд — `spin_too_early` 409). Сидеть в голосе не требуем: ставка уже сделана из
    * голоса. Повтор/гонка с тактом — тот же ответ 200. Ответ — свежий снимок; всем — `wheel.state` с `locked`.
    */
   app.post('/servers/:id/wheel/spin', async (req, reply) => {

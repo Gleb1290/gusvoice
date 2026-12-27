@@ -38,7 +38,8 @@ import {
   setCloseBehavior,
 } from '../desktopWindow';
 import { useDialogChrome } from '../dialogChrome';
-import { chooseDownloadDir, getDownloadDir, setDownloadDir } from '../downloads';
+import { askEachDownload, chooseDownloadDir, getDownloadDir, setAskEachDownload, setDownloadDir } from '../downloads';
+import { desktopFileOpenAvailable } from '../pcDownloads';
 import { usePhoneUi } from '../phoneLayout';
 import { comboFromEvent, comboFromMouse, formatCombo, getHotkeys, type Hotkeys, isAndroid, isDesktop, isMobile, isTauri, setHotkeys } from '../hotkeys';
 import { hasPushDistributor, storePushActive } from '../nativeUnifiedPush';
@@ -2193,7 +2194,7 @@ function autostartMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
-function DesktopTab() {
+function DesktopTab({ canAskEach, onDownloadsChanged }: { canAskEach: boolean; onDownloadsChanged: () => void }) {
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [autostartStatus, setAutostartStatus] = useState<'loading' | 'ready' | 'unsupported' | 'error'>('loading');
   const [autostartBusy, setAutostartBusy] = useState(false);
@@ -2247,8 +2248,25 @@ function DesktopTab() {
   // Installed app version (tauri.conf.json) — shown under «Обновления» so a user can always tell
   // which update they're on (and copy it into a bug report). Desktop-only: this tab is Tauri-gated.
   const [ver, setVer] = useState<string | null>(null);
-  // Downloads folder: null = not chosen, so the first download opens the picker itself (downloads.ts).
-  const [dlDir, setDlDir] = useState<string | null>(getDownloadDir());
+  const [dlDir, setDlDir] = useState(getDownloadDir);
+  const [askEach, setAskEach] = useState(() => canAskEach && askEachDownload());
+  const [dlBusy, setDlBusy] = useState(false);
+  const [dlError, setDlError] = useState(false);
+  async function changePrompt(on: boolean) {
+    setDlBusy(true);
+    setDlError(false);
+    try {
+      if (await setAskEachDownload(on)) {
+        setAskEach(on);
+        setDlDir(getDownloadDir());
+        onDownloadsChanged();
+      } else setDlError(true);
+    } catch {
+      setDlError(true);
+    } finally {
+      setDlBusy(false);
+    }
+  }
   useEffect(() => {
     void appVersion().then(setVer);
     void gpuAccelGet().then(setGpu);
@@ -2330,22 +2348,34 @@ function DesktopTab() {
       </div>
 
       <div className="settings-group-label" id="set-g-downloads" style={{ marginTop: 18 }}>Загрузки</div>
-      <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-        {dlDir ? (
-          <>
-            Файлы из чата сохраняются в <b>{dlDir}</b>. Одноимённые не перезаписываются — рядом ляжет
-            «файл (1)».
-          </>
+      {canAskEach && (
+        <div className="settings-row">
+          <span>Спрашивать, куда сохранить каждый файл</span>
+          <Toggle checked={askEach} onChange={changePrompt} disabled={dlBusy}
+            label="Спрашивать, куда сохранить каждый файл" describedBy="download-folder-hint" />
+        </div>
+      )}
+      {dlError && <div role="alert" className="error">Не удалось изменить настройку загрузок. Попробуйте ещё раз.</div>}
+      <div id="download-folder-hint" className="muted" style={{ fontSize: 12, marginBottom: 8, overflowWrap: 'anywhere' }}>
+        {askEach ? (
+          <>При каждом скачивании откроется выбор папки.{dlDir && <> Если выключить, файлы снова будут сохраняться в <b>{dlDir}</b>.</>}</>
+        ) : dlDir ? (
+          <>Файлы сохраняются в <b>{dlDir}</b>. Для одноимённых файлов добавим номер к названию.</>
         ) : (
-          'Папка не выбрана — спросим при первом скачивании.'
+          'При первом скачивании выберите папку. Следующие файлы будут сохраняться в неё автоматически.'
         )}
       </div>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+      {!askEach && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <button
           type="button"
           className="settings-action"
+          disabled={dlBusy}
           onClick={() => {
-            void chooseDownloadDir().then((d) => d && setDlDir(d));
+            void chooseDownloadDir().then((dir) => {
+              if (!dir) return;
+              setDlDir(dir);
+              onDownloadsChanged();
+            });
           }}
         >
           {dlDir ? 'Изменить папку' : 'Выбрать папку'}
@@ -2354,16 +2384,17 @@ function DesktopTab() {
           <button
             type="button"
             className="settings-action"
-            title="Забыть папку — при следующем скачивании спросим заново"
+            disabled={dlBusy}
+            title="При следующем скачивании выберите новую папку для автосохранения"
             onClick={() => {
               setDownloadDir(null);
               setDlDir(null);
             }}
           >
-            Спрашивать снова
+            Забыть папку
           </button>
         )}
-      </div>
+      </div>}
 
       <div className="settings-group-label" id="set-g-updates" style={{ marginTop: 18 }}>Обновления</div>
       {ver && (
@@ -3291,7 +3322,7 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
           <>
             {/* Крестик/трей/GPU/папка загрузок/обновления — только ПК (на APK `isTauri()` тоже истинно, и они показывались
                 при пустой навигации); «Скачать для Windows» на телефоне не нужно. */}
-            {desktop && <DesktopTab />}
+            {desktop && <DesktopTab canAskEach={desktopFileOpenAvailable()} onDownloadsChanged={refreshMarks} />}
             {!isTauri() && !mobile && <WindowsDownload />}
             <AndroidInstallTab storePush={storePushActive()} />
           </>

@@ -1,5 +1,5 @@
 import type { GamesLaunchDto } from '@gusvoice/shared';
-import { and, asc, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { dayStart } from './coinRules.js';
 import { applyCoins, isBotUser, lockWallet, pushWallet } from './coins.js';
 import { db } from './db/index.js';
@@ -11,6 +11,7 @@ import {
   gameReasons,
   gamesView,
   lossTodayFrom,
+  nextDayStart,
   resolveLossLimit,
   stakeBlock,
   type GamesView,
@@ -39,8 +40,18 @@ export type GameTx = Pick<typeof db, 'select' | 'insert' | 'update' | 'execute'>
 
 /** Проиграно за сутки МСК по журналу игр (по образцу пара-предела `transferCoins.ts`). */
 export async function lossTodayOf(q: Pick<typeof db, 'select'>, serverId: string, userId: string, now: Date): Promise<number> {
+  const end = nextDayStart(now);
+  // Один снимок на все игры. После расчёта раздачи риск и её чистый результат
+  // взаимно исключаются. Вход и выход из-за стола дневной расход не меняют.
   const [row] = await q
-    .select({ total: sql<number>`COALESCE(SUM(${coinLedger.amount}), 0)::int` })
+    .select({
+      total: sql<number>`COALESCE(SUM(${coinLedger.amount}), 0)
+        + COALESCE((SELECT SUM(net) FROM poker_results
+            WHERE server_id = ${serverId} AND user_id = ${userId}
+              AND settled_at >= ${dayStart(now).toISOString()} AND settled_at < ${end.toISOString()}), 0)`,
+      risk: sql<number>`COALESCE((SELECT risk FROM poker_funds
+          WHERE server_id = ${serverId} AND user_id = ${userId}), 0)`,
+    })
     .from(coinLedger)
     .where(
       and(
@@ -48,10 +59,11 @@ export async function lossTodayOf(q: Pick<typeof db, 'select'>, serverId: string
         eq(coinLedger.userId, userId),
         inArray(coinLedger.reason, [...GAME_LOSS_REASONS]),
         gte(coinLedger.createdAt, dayStart(now)),
+        lt(coinLedger.createdAt, end),
       ),
     );
-  // ⚠️ Покрыто индексом `coin_ledger_wallet_idx (server_id, user_id, created_at)`; `::int` — драйвер отдаёт SUM строкой.
-  return lossTodayFrom(Number(row?.total ?? 0));
+  // Прибыль за день не отменяет лимит одной руки. Резерв действует и после полуночи.
+  return lossTodayFrom(Number(row?.total ?? 0)) + Number(row?.risk ?? 0);
 }
 
 /**
@@ -88,7 +100,7 @@ export type PlaceStakeResult = { ok: true; balance: number } | { ok: false; bloc
 type Wallet = Awaited<ReturnType<typeof lockWallet>>;
 
 /** Вход `stakeBlock` по уже заблокированному кошельку: настройки игр сервера, предел проигрыша, проигранное за сутки. */
-async function stakeCheckFor(
+export async function stakeCheckFor(
   tx: GameTx,
   i: { serverId: string; userId: string; amount: number; pick: string },
   isBot: boolean,

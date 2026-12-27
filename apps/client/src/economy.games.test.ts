@@ -5,9 +5,40 @@ import { describe, it } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import type { EconomySettingsDto, EconomyView, GamesWallet } from './economy';
+import { gamesView } from './economy';
 
 const source = readFileSync(new URL('./economy.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const games: GamesWallet = { optOut: false, lossLimit: 500, lossLimitRaise: null, lossToday: 70, effectiveLimit: 500 };
+
+describe('Личный доступ к активностям голосового канала', () => {
+  const personal = (optedOut: boolean, optOut: boolean) => view({
+    gamesEnabled: true,
+    wallet: { ...view().wallet, optedOut, games: { ...games, optOut } },
+  });
+
+  it('скрытые игры не открываются из голоса, а переключатель в кошельке остаётся доступен', () => {
+    const hidden = personal(false, true);
+    assert.equal(gamesView(hidden, 'activities'), null);
+    assert.equal(gamesView(hidden)?.games.optOut, true);
+    assert.ok(gamesView(personal(false, false), 'activities'));
+  });
+
+  it('отказ от экономики закрывает доступ даже при разрешённых играх', () => {
+    assert.equal(gamesView(personal(true, false), 'activities'), null);
+    assert.ok(gamesView(personal(true, false)));
+    assert.equal(gamesView(personal(true, true), 'activities'), null);
+  });
+
+  it('личный отказ на одном сервере не влияет на другой, а личное согласие не отменяет запрет сервера', () => {
+    const on = personal(false, false);
+    const off = personal(false, true);
+    assert.ok(gamesView(on, 'activities'));
+    assert.equal(gamesView(off, 'activities'), null);
+    assert.equal(gamesView({ ...on, gamesEnabled: false }, 'activities'), null);
+    assert.equal(gamesView({ ...on, wallet: { ...on.wallet, games: undefined } }, 'activities'), null);
+    assert.ok(gamesView(on, 'activities'));
+  });
+});
 function view(patch: Partial<EconomyView> = {}): EconomyView {
   return { wallet: { games }, settings: null, ...patch } as EconomyView;
 }

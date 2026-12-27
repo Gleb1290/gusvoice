@@ -20,7 +20,7 @@ export { DuelCard };
  *
  * 🔴 Колесо открывается ТОЛЬКО отсюда (решение владельца: ни вкладки в кошельке, ни чипа в шапке) — играть можно лишь
  * сидя в голосе этого сервера, и кнопка живёт там же, где голос. Видна, когда человек в голосе сервера, экономика ему
- * видна и сервер включил игры (`gamesView`). Точка на кнопке — у сервера живой раунд колеса.
+ * видна, сервер включил игры и участник не скрыл их в кошельке. Точка на кнопке — у сервера живой раунд колеса.
  *
  * Кнопка объявлена ОДИН раз и подставлена в обе ветки `VoiceControls` (обычная и «идёт показ», урок 05.09) и в
  * телефонную панель звонка `MobileCallBar`. Что открыто — в сторе (`activities`), а не в кнопке: ветка дока меняется при
@@ -36,7 +36,7 @@ function useVoiceServerId(): string | null {
 function useGamesOn(serverId: string | null): boolean {
   return useStore((s) => {
     const eco = serverId ? s.economy[serverId] : undefined;
-    return !!eco && gamesView(eco) !== null;
+    return !!eco && gamesView(eco, 'activities') !== null;
   });
 }
 
@@ -87,17 +87,20 @@ export function ActivitiesButton({ variant }: { variant: 'dock' | 'wide' | 'call
 const GameWindow = lazy(() => import('./GameWindow'));
 const GameWindowButton = lazy(async () => ({ default: (await import('./GameWindow')).GameWindowButton }));
 const WheelScene = lazy(() => import('./WheelScene'));
+const PokerScene = lazy(() => import('./PokerScene'));
 const DuelScene = lazy(() => import('./DuelScene'));
 const PredictionsScene = lazy(() => import('./Predictions'));
 
 /**
- * Карточка «Активности», сцены колеса и дуэли, входящий вызов на дуэль и тост-полка игр — поверх всего, у корня
+ * Карточка «Активности», игровые сцены, входящий вызов на дуэль и тост-полка игр — поверх всего, у корня
  * `MainLayout`.
  */
 export function ActivitiesHost() {
   const act = useStore((s) => s.activitiesOpen);
   const setActivities = useStore((s) => s.openActivities);
   const voiceServerId = useVoiceServerId();
+  const voiceReady = useStore((s) => s.voiceState === 'connected');
+  const accountId = useStore((s) => s.user?.id);
   const voiceChannelId = useStore((s) => (s.voice && voiceIsHere(s.voice) ? s.voice.channelId : null));
   const gamesOn = useGamesOn(act?.serverId ?? null);
   const voiceGamesOn = useGamesOn(voiceServerId);
@@ -105,9 +108,14 @@ export function ActivitiesHost() {
   useEffect(() => {
     if (voiceGamesOn && voiceServerId && voiceChannelId) ensureDuel(voiceServerId, voiceChannelId, true);
   }, [voiceGamesOn, voiceServerId, voiceChannelId]);
-  // Вышел из голоса или сервер выключил игры — список и форма вызова закрываются сами. Открытые сцены остаются:
+  // Живой стол привязан к конкретному голосовому каналу. При переходе прячем личные карты сразу.
+  const pokerGone = act?.view === 'poker' && !!act.channelId && (
+    act.channelId !== voiceChannelId || !voiceReady || !accountId
+  );
+  // Вышел из голоса или сервер выключил игры — список, форма вызова и покер закрываются. Остальные сцены сохраняем:
   // досмотреть вращение или партию можно и после выхода, а новую ставку сервер всё равно не примет (`not_in_voice`).
-  const listGone = (act?.view === 'list' || act?.view === 'duel-new') && (act.serverId !== voiceServerId || !gamesOn);
+  const listGone = (act?.view === 'list' || act?.view === 'duel-new' || act?.view === 'poker')
+    && (act.serverId !== voiceServerId || !gamesOn || pokerGone);
   useEffect(() => {
     if (listGone) setActivities(null);
   }, [listGone, setActivities]);
@@ -128,6 +136,16 @@ export function ActivitiesHost() {
     main = (
       <Suspense fallback={null}>
         <WheelScene serverId={act.serverId} onClose={close} onBack={back} />
+      </Suspense>
+    );
+  } else if (act.view === 'poker') {
+    main = (
+      <Suspense fallback={<div className="game-panel-loading" role="status">Готовим стол…</div>}>
+        <PokerScene
+          key={JSON.stringify([act.serverId, act.channelId, accountId])}
+          serverId={act.serverId}
+          channelId={act.channelId}
+        />
       </Suspense>
     );
   } else if ((act.view === 'duel' || (act.view === 'duel-practice' && act.practiceGame)) && act.channelId) {
@@ -168,6 +186,7 @@ export function ActivitiesHost() {
         serverId={act.serverId}
         onClose={close}
         onOpenWheel={() => setActivities({ serverId: act.serverId, view: 'wheel' })}
+        onOpenPoker={(channelId) => setActivities({ serverId: act.serverId, view: 'poker', channelId })}
         onOpenEvents={() => setActivities({ serverId: act.serverId, view: 'events' })}
         onOpenBoard={() => setActivities({ serverId: act.serverId, view: 'board' })}
         onOpenDuel={(channelId, live) =>
@@ -176,10 +195,13 @@ export function ActivitiesHost() {
       />
     );
   }
-  if (act.view !== 'list' && act.view !== 'wheel') return <>{main}{shared}</>;
+  if (act.view !== 'list' && act.view !== 'wheel' && act.view !== 'poker') return <>{main}{shared}</>;
+  const panel = act.view === 'poker'
+    ? { title: 'Покер', onBack: back, onClose: close, size: { width: 860, height: 620 } }
+    : undefined;
   return (
     <>
-      <Suspense fallback={null}><GameWindow key={act.serverId}>{main}</GameWindow></Suspense>
+      <Suspense fallback={null}><GameWindow key={act.serverId} panel={panel}>{main}</GameWindow></Suspense>
       {shared}
     </>
   );
@@ -244,6 +266,7 @@ function ActivitiesCard({
   serverId,
   onClose,
   onOpenWheel,
+  onOpenPoker,
   onOpenEvents,
   onOpenBoard,
   onOpenDuel,
@@ -251,6 +274,7 @@ function ActivitiesCard({
   serverId: string;
   onClose: () => void;
   onOpenWheel: () => void;
+  onOpenPoker: (channelId?: string) => void;
   onOpenEvents: () => void;
   onOpenBoard: () => void;
   onOpenDuel: (channelId: string | null, live: boolean) => void;
@@ -260,10 +284,15 @@ function ActivitiesCard({
   const live = wheelLive(view);
   const now = useSecondTick(live);
   const [captain, setCaptain] = useState<string | null>(null);
+  const [pokerCover, setPokerCover] = useState<string | null>(null);
   const [judge, setJudge] = useState<string | null>(null);
   const [host, setHost] = useState<string | null>(null);
   const events = useStore((s) => s.predictions[serverId]?.events);
   const voiceChannelId = useStore((s) => s.voice?.channelId ?? null);
+  const connected = useStore((s) => s.voiceState === 'connected');
+  // Открытие списка игр не считается присутствием за столом и не продлевает бронь места.
+  const livePoker = useStore((s) => s.economy[serverId]?.pokerEnabled === true);
+  const liveChannel = connected && livePoker ? voiceChannelId ?? undefined : undefined;
   const duelView = useStore((s) => (voiceChannelId ? s.duels[voiceChannelId] : undefined));
   const duelOn = duelLive(duelView);
   // «Что это у нас?» (владелец 29.10, п. 14) — проиграть сцену запуска игр заново, без строки о подарке; только на сервере,
@@ -286,6 +315,7 @@ function ActivitiesCard({
     // Капитан — отдельный файл сцены: тянем его динамическим импортом, в основной бандл картинка не попадает.
     let alive = true;
     void import('../assets/wheel/captain.png').then((m) => alive && setCaptain(m.default));
+    void import('../assets/poker/cover.webp').then((m) => alive && setPokerCover(m.default));
     // Судья дуэлей — так же отдельным файлом (его же грузит ленивая сцена дуэли).
     void import('../assets/duel/judge.png').then((m) => alive && setJudge(m.default));
     // Ведущий прогнозов (голубой попугай с подзорной трубой) — тоже отдельным файлом, его же тянет ленивая лента.
@@ -345,6 +375,17 @@ function ActivitiesCard({
       <Icon name="chevron-right" size={20} />
     </button>
   );
+  const pokerTile = (
+    <button type="button" className="act-game deck-poker" onClick={() => onOpenPoker(liveChannel)}>
+      <span className="act-game-art">{pokerCover && <img src={pokerCover} alt="" />}</span>
+      <span className="act-game-body">
+        <span className="act-game-title">Покер</span>
+        <span className="act-game-sub">Холдем с Капитаном</span>
+        <span className="act-game-status">{liveChannel ? 'Стол на GusCoins · Тренировка' : 'Тренировка без списаний'}</span>
+      </span>
+      <Icon name="chevron-right" size={20} />
+    </button>
+  );
   const openEvents = events?.filter((e) => e.state === 'open').length ?? 0;
   const liveEvents = events?.filter((e) => predictionLive(e)).length ?? 0;
   const eventsStatus = openEvents > 0 ? 'Идёт приём ставок' : liveEvents > 0 ? 'Ждём итога события' : null;
@@ -365,7 +406,7 @@ function ActivitiesCard({
       <Icon name="chevron-right" size={20} />
     </button>
   );
-  // Таблица и звания (этап 6): не игра, а витрина — плитка без картинки сцены, со значком.
+  // Общая таблица под играми. На телефоне медали занимают место значка.
   const boardTile = (
     <button type="button" className="act-game act-game-board" onClick={onOpenBoard}>
       <span className="act-game-art act-game-art-icon" aria-hidden>
@@ -378,12 +419,13 @@ function ActivitiesCard({
       <Icon name="chevron-right" size={20} />
     </button>
   );
-  // ПК: четыре плитки сеткой 2×2 в общей рамке игр (`.act-tiles`); на телефоне — столбиком в листе.
+  // На ПК четыре игры в сетке 2×2, под ними общая таблица. На телефоне все в один столбец.
   const tilesGrid = (
-    <div className="act-tiles">
+    <div className="act-tiles with-poker">
       {tile}
       {duelTile}
       {eventsTile}
+      {pokerTile}
       {boardTile}
     </div>
   );
@@ -425,7 +467,6 @@ function ActivitiesCard({
           Активности
         </h2>
         <p className="ew-text">Играть можно, пока сидишь в голосе этого сервера.</p>
-        {/* ПК: рамка общая со всеми окнами игр (`.game-frame`, владелец 29.10) — плитки сеткой 2×2, внизу «Сундук на день». */}
         {tilesGrid}
         <div className="act-bottom">
           <GamesLimit serverId={serverId} />

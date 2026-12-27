@@ -49,7 +49,7 @@ COPY packages/shared ./packages/shared
 COPY apps/client ./apps/client
 RUN pnpm --filter @gusvoice/client build
 
-FROM nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3 AS runtime
+FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce AS runtime
 # Provenance — GHCR auto-links this package to the repo (Package → repository) from this label.
 LABEL org.opencontainers.image.source="https://github.com/Gleb1290/gusvoice" \
       org.opencontainers.image.description="GusVoice web client — self-hosted voice/text/screen-share"

@@ -1,0 +1,301 @@
+:host {
+  position: relative;
+}
+#showHands svg {
+  color: var(--gold);
+  width: 1.4em;
+  height: 1.4em;
+}
+#showHands[aria-expanded='true'] {
+  border-color: #d7a353;
+  color: var(--gold);
+  background: #3d3228;
+}
+#handGuide {
+  position: absolute;
+  z-index: 20;
+  inset: auto;
+  width: min(364px, calc(100% - 16px));
+  height: min(564px, calc(100% - 16px));
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  container: hands / size;
+  overflow: hidden;
+  color: var(--ink);
+  border: 1px solid #bc904f;
+  border-radius: 16px;
+  background: linear-gradient(155deg, #193249 0%, #0c2032 50%, #0a192a 100%);
+  box-shadow: inset 0 1px #ffdf9333, 0 14px 40px #000b, 0 0 0 3px #05131e66;
+}
+#handGuide[open] {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+}
+#rankNotice:not(:empty) {
+  color: var(--gold);
+  font-size: 12px;
+  padding: 6px 12px;
+  background: #443426;
+}
+#handGuide.separate {
+  inset: 0 !important;
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+#handGuide.separate .rankArrow {
+  transform-origin: 13.5px 6.5px;
+  transform: rotate(180deg);
+}
+.rankHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  background: linear-gradient(110deg, #283c49, #14273a);
+  border-bottom: 1px solid #edbd6c47;
+}
+#handGuide:not(.separate) .rankHead {
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+#handGuide:not(.separate) .rankHead:active {
+  cursor: grabbing;
+}
+#handGuide:not(.separate) .rankHead::before {
+  content: '';
+  width: 10px;
+  height: 18px;
+  flex: none;
+  background: radial-gradient(circle, #dbc393 1.2px, transparent 1.4px) center / 5px 6px;
+}
+.rankHead:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+}
+.rankHead > svg {
+  width: 30px;
+  height: 30px;
+  color: var(--gold);
+}
+.rankHead #rankTitle {
+  font-size: 17px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+#rankStatus {
+  display: block;
+  font-size: 12px;
+  color: #b6cadb;
+  line-height: 1.45;
+}
+#rankStatus.hasHand {
+  color: var(--teal);
+}
+.rankHead button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid #ffffff30;
+  background: #08182a70;
+}
+#detachHands,
+#detachHands[hidden] + #hideHands {
+  margin-left: auto;
+}
+.rankHead button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 1px;
+}
+.rankHead button svg {
+  height: 17px;
+  width: 17px;
+}
+#rankRows {
+  margin: 0;
+  padding: 4px 6px 6px;
+  list-style: none;
+  display: grid;
+  grid-template-rows: repeat(10, minmax(35px, 1fr));
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #637a91 transparent;
+}
+#rankRows:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -3px;
+}
+#rankRows li {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 19px 1fr auto;
+  gap: 7px;
+  padding: 0 6px 0 4px;
+  border-bottom: 1px solid #bddcff1f;
+}
+#rankRows li:last-child {
+  border-bottom-color: transparent;
+}
+.rankNo {
+  font-size: 12px;
+  text-align: center;
+  color: #efc67d;
+  font-weight: 800;
+}
+.rankLabel {
+  display: grid;
+  gap: 1px;
+  line-height: 1.22;
+}
+.rankLabel b {
+  font-size: 14px;
+  font-weight: 800;
+}
+.rankLabel small {
+  color: var(--sub);
+  font-size: 11px;
+}
+.rankSample {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+}
+.rankCard {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  width: clamp(20px, 7.3cqw, 27px);
+  height: clamp(28px, 6.7cqh, 36px);
+  color: var(--p, #16213b);
+  padding-top: 1px;
+  border-radius: 4px;
+  background: linear-gradient(145deg, #fffdfa, #ffefcf);
+  font: 800 14px/1 Manrope, Arial, sans-serif;
+  letter-spacing: -0.04em;
+  box-shadow: inset 0 0 0 1px #fff9e885, 0 1px #ad8350;
+}
+.rankCard i {
+  font: normal 15px/1 Arial, sans-serif;
+}
+.rankCard.kicker {
+  background: #a7bacc;
+  box-shadow: inset 0 0 0 1px #ffffff42;
+}
+#rankRows li[aria-current] {
+  border-color: transparent;
+  background: #114241;
+  box-shadow: inset 0 0 0 1px #47c9a7;
+  border-radius: 8px;
+}
+#rankRows li[aria-current] :is(.rankNo, b) {
+  color: #92ffe0;
+}
+#rankRows li[aria-current] small {
+  color: #c3e6e2;
+}
+@container hands (max-height: 495px) or (max-width: 332px) {
+  .rankLabel small {
+    display: none;
+  }
+  .rankLabel b {
+    font-size: 13px;
+  }
+  .rankCard {
+    font-size: 12px;
+    height: 28px;
+  }
+  .rankCard i {
+    font-size: 13px;
+  }
+  .rankHead {
+    padding-block: 5px;
+  }
+}
+@container hands (max-width: 332px) {
+  .rankHead {
+    gap: 5px;
+    padding-inline: 8px;
+  }
+  .rankHead > svg {
+    display: none;
+  }
+}
+@container hands (max-width: 300px) {
+  #rankRows li {
+    gap: 4px;
+    padding-inline: 1px;
+  }
+  .rankSample {
+    gap: 2px;
+  }
+  .rankLabel b {
+    font-size: 12px;
+  }
+}
+@container hands (max-width: 248px) {
+  #handGuide .rankHead::before,
+  .rankNo {
+    display: none;
+  }
+  .rankHead {
+    padding-inline: 8px;
+    gap: 4px;
+  }
+  .rankHead #rankTitle {
+    font-size: 15px;
+  }
+  #rankStatus {
+    font-size: 11px;
+  }
+  #rankRows {
+    padding-inline: 3px;
+  }
+  #rankRows li {
+    grid-template-columns: 1fr auto;
+    gap: 2px;
+    padding-inline: 2px;
+  }
+  .rankLabel b {
+    font-size: 11.5px;
+  }
+  .rankCard {
+    width: 16px;
+    font-size: 11px;
+  }
+}
+@container poker (min-width: 591px) and (orientation: landscape) {
+  #handGuide:not(.separate) {
+    width: clamp(236px, calc(33% - 13px), 364px);
+  }
+}
+@container poker (max-width: 590px) or (orientation: portrait) {
+  #handGuide:not(.separate) {
+    width: min(320px, 90cqw);
+    height: min(420px, 52cqh);
+  }
+}
+@container poker (min-width: 810px) and (max-width: 934px) {
+  #frame header .meta {
+    display: none;
+  }
+}
+@container poker (max-width: 370px) {
+  #frame header .tool {
+    padding-inline: 5px;
+    min-width: 30px;
+    font-size: 12px;
+  }
+  #frame header h1 {
+    line-height: 1.1;
+  }
+}

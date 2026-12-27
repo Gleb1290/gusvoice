@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import ts from 'typescript';
 import * as shared from '@gusvoice/shared';
+import { wheelSpinButton } from './wheelRules.js';
 import { load, normal, edited, sourceOf, type Edit } from './predictions.harness';
 
 function paired(source: string, check: (raw: string) => void, edits: readonly Edit[], prefix: string): void {
@@ -95,6 +96,17 @@ test('R354 крутить сейчас может только поставив�
   assert.equal(r.canSpinNow(round, null, 1), false, P + 'spin-now/no-user');
   assert.equal(r.canSpinNow(null, 'me', 1), false, P + 'spin-now/no-round');
   for (const state of ['locked', 'settled', 'cancelled']) assert.equal(r.canSpinNow({ ...round, state }, 'me', 1), false, P + 'spin-now/not-open');
+});
+
+test('кнопка считает от первой ставки и разблокируется ровно через пять секунд', () => {
+  const left = shared.WHEEL_BET_WINDOW_MS;
+  for (const [elapsed, seconds] of [[0, 5], [999, 5], [1000, 4], [3100, 2], [4999, 1]]) {
+    assert.deepEqual(wheelSpinButton(left - elapsed, false), { disabled: true, label: `Крутить через ${seconds} с` });
+  }
+  assert.deepEqual(wheelSpinButton(left - 5000, false), { disabled: false, label: 'Крутить сейчас' });
+  assert.equal(wheelSpinButton(left - 5000, true).disabled, true);
+  assert.equal(wheelSpinButton(1, false).disabled, false);
+  assert.equal(wheelSpinButton(0, false).disabled, true);
 });
 
 // Один человек в нескольких каналах/нескольких ставках не размножает предупреждение.

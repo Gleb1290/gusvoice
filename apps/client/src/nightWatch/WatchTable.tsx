@@ -49,7 +49,7 @@ interface Props {
   raw: string;
   setRaw: (v: string) => void;
   submit: () => void;
-  spin?: () => void;
+  spin?: { onClick: () => void; disabled: boolean; label: string };
   error: string | null;
 }
 
@@ -169,7 +169,7 @@ export function WatchTable(p: Props) {
             <div className="actions">
               {open ? <>
                 <button className="nw-id-submit" disabled={!valid} hidden={!!p.spin && (!pick || !cap)} onClick={p.submit}>{action}</button>
-                {p.spin && <button className="nw-id-spin" disabled={p.busy} onClick={p.spin}><Glyph name="spin" />Крутить сейчас</button>}
+                {p.spin && <button className="nw-id-spin" disabled={p.spin.disabled} onClick={p.spin.onClick}><Glyph name="spin" />{p.spin.label}</button>}
               </> : <div className={'nw-id-verdict ' + (reveal ? mode : result ? '' : 'rolling')} role="status">
                 {(!result || reveal) && <span>{verdict}</span>}{result && <b>Выпало {rolled}</b>}
               </div>}

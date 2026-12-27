@@ -57,6 +57,7 @@ import {
   wheelPegClicks,
   wheelSectorAt,
   wheelSpinFrames,
+  wheelSpinButton,
   wheelSpinPlan,
   markSpinNowAsked,
   spinNowAsked,
@@ -721,9 +722,12 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
     ),
   );
   const spinNowShown = canSpinNow(round, meId, phase?.kind === 'open' ? phase.leftMs : null);
+  const spinAction = spinNowShown && phase?.kind === 'open'
+    ? { ...wheelSpinButton(phase.leftMs, busy), onClick: spinNow }
+    : undefined;
   const spinRequest = useRef(false);
   async function spinNow() {
-    if (!round || busy || !spinNowShown || spinRequest.current) return;
+    if (!round || !spinAction || spinAction.disabled || spinRequest.current) return;
     spinRequest.current = true;
     try {
     const missing = unbetVoiceUsers(voiceIds ? voiceIds.split(',') : [], round.bets, meId);
@@ -900,7 +904,7 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
       volume={volume} adjust={adjust} canBet={canBet} inVoice={inVoiceHere} busy={busy}
       cap={cap} pick={pick} choose={n => { setPick(n); setErr(null); }} presets={presets}
       amount={amount} raw={amountRaw} setRaw={v => { setAmountRaw(v); setErr(null); }} error={err}
-      submit={place} spin={spinNowShown ? spinNow : undefined} />;
+      submit={place} spin={spinAction} />;
     return phone
       ? <BottomSheet inline page title="Колесо гусей-пиратов" onClose={onClose} onBack={onBack}>{table}</BottomSheet>
       : <div className="modal-overlay" onClick={onClose}>{table}</div>;
@@ -1021,15 +1025,15 @@ export default function WheelScene({ serverId, onClose, onBack }: { serverId: st
       <div className="wh-submit-actions"><button type="button" className="ew-btn ew-btn-main wh-place" disabled={!canBet || !pick || myPicks.has(pick) || amount < 1} onClick={() => void place()}>
         {betAction}
       </button>
-      {spinNowShown && (
+      {spinAction && (
         <button
           type="button"
           className="ew-btn wh-place wh-spin-now"
-          disabled={busy}
+          disabled={spinAction.disabled}
           title="Закрыть приём ставок досрочно и закрутить колесо для всех"
-          onClick={() => void spinNow()}
+          onClick={spinAction.onClick}
         >
-          Крутить сейчас
+          {spinAction.label}
         </button>
       )}
       </div>

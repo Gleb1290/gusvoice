@@ -384,8 +384,8 @@ export type RecapCache = Partial<Record<RecapKind, RecapDto | null>>;
 
 export interface ActivitiesOpen {
   serverId: string;
-  /** `board` — таблица игр и звания месяца (этап 6); `duel-practice` — тренировка с капитаном без ставки (`game`). */
-  view: 'list' | 'wheel' | 'duel-new' | 'duel' | 'duel-practice' | 'events' | 'board';
+  /** `board` — таблица игр и звания месяца (этап 6); `duel-practice` и `poker` — тренировки без ставки. */
+  view: 'list' | 'wheel' | 'poker' | 'duel-new' | 'duel' | 'duel-practice' | 'events' | 'board';
   channelId?: string;
   /** Лента событий: прокрутить к этому событию (тост «Смотреть»). */
   eventId?: string;
@@ -557,6 +557,8 @@ interface State extends ConvActions {
    * переходе приложение моргало формой входа. Снимается там же, где заканчивается загрузка.
    */
   switching: boolean;
+  /** Явный переход из гостевой записи к перепискам её владельца. Только в этой вкладке. */
+  inboxTarget: { instanceId: string | null; userId?: string } | null;
 
   // direct messages
   view: AppView;
@@ -907,8 +909,22 @@ interface State extends ConvActions {
  */
 const STREAM_VOLUMES_KEY = 'gv_stream_volumes';
 /** Тонкая обёртка: сам разбор и приведение — в  под тестами. */
-const readStreamVolumes = (): Record<string, number> =>
-  loadStreamVolumes((k) => scopedGetItem(k), STREAM_VOLUMES_KEY);
+const readStreamVolumes = (instanceId?: string | null): Record<string, number> =>
+  loadStreamVolumes((k) => scopedGetItem(k, instanceId), STREAM_VOLUMES_KEY);
+
+type Playback = Pick<State, 'watchedStreams' | 'pipStreams' | 'mutedStreams' | 'streamVolumes'>;
+
+function freshPlayback(instanceId?: string | null): Playback {
+  return { watchedStreams: [], pipStreams: [], mutedStreams: [], streamVolumes: readStreamVolumes(instanceId) };
+}
+
+// Смена активного инстанса не меняет живую комнату. Возвращаем именно её
+// ссылки на массивы, чтобы ни окно, ни подписчики LiveKit не увидели разрыв.
+function playbackOnNavigation(s: State): Partial<Playback> {
+  if (!s.voice) return { streamVolumes: readStreamVolumes() };
+  const { pipStreams, watchedStreams, mutedStreams, streamVolumes } = s;
+  return { pipStreams, watchedStreams, mutedStreams, streamVolumes };
+}
 
 
 const SELF_VOICE_KEY = 'gv_self_voice';
@@ -954,6 +970,18 @@ let channelPolicyRevision = 0;
 let serversRequest = 0;
 let openServerRequest = 0;
 let membersRequest = 0;
+
+// Гостевой вход и загрузка сервера могут завершиться уже после выбора ЛС
+// или другой группы. Оба этапа подчиняются последнему действию навигации.
+export function beginServerNavigation(): () => boolean {
+  const request = ++openServerRequest;
+  const { instanceEpoch, user, view, currentDmId } = useStore.getState();
+  return () => {
+    const current = useStore.getState();
+    return request === openServerRequest && instanceEpoch === current.instanceEpoch && user?.id === current.user?.id &&
+      view === current.view && currentDmId === current.currentDmId;
+  };
+}
 
 /** Ответ, запрошенный до изменения политики, может содержать старые каналы и числа. */
 async function fetchBootstrap(serverId: string, isCurrent: () => boolean): Promise<ServerBootstrap | null> {
@@ -1017,6 +1045,7 @@ export const useStore = create<State>((set, get) => ({
   guestLinksRev: 0,
   instanceEpoch: 0,
   switching: false,
+  inboxTarget: null,
 
   view: 'server',
   serverFeatures: null,
@@ -1163,6 +1192,8 @@ export const useStore = create<State>((set, get) => ({
       mentionServers: {},
       voice: null,
       liveVoice: {},
+      ...freshPlayback(),
+      inboxTarget: null,
       economy: {},
       wheel: {},
       activitiesOpen: null,
@@ -1455,9 +1486,8 @@ export const useStore = create<State>((set, get) => ({
   },
 
   openServer: async (serverId, channelId) => {
-    const request = ++openServerRequest;
-    const { instanceEpoch, user, leaveGuard } = get();
-    const isCurrent = () => request === openServerRequest && instanceEpoch === get().instanceEpoch && user?.id === get().user?.id;
+    const isCurrent = beginServerNavigation();
+    const { leaveGuard } = get();
     // Идёт запись голосового — сначала спросить (G13, `leaveGuard`); без записи — без ожидания, как раньше.
     if (leaveGuard && !(await leaveGuard(serverId))) return;
     const bootstrap = await fetchBootstrap(serverId, isCurrent);
@@ -1474,6 +1504,7 @@ export const useStore = create<State>((set, get) => ({
         currentChannelId: null,
         members: [],
         view: 'server',
+        inboxTarget: null,
         /* Канал закрыт строкой выше — значит, на телефоне перед глазами должен быть СПИСОК каналов (#204). Раньше экран
            оставался тем, что был: открыли сервер, стоя в ленте (окно приглашения поверх переписки, правка канала или
            сервера, которая перечитывает его этим же вызовом), — и человек смотрел на пустое «Выбери канал», пока не
@@ -1539,8 +1570,9 @@ export const useStore = create<State>((set, get) => ({
       currentChannelId: s.currentChannelId && visible.has(s.currentChannelId) ? s.currentChannelId : null,
       // Голос рвём, только если он НА ЭТОМ сервере этого инстанса: голос на другом сервере (или у соседа, пока
       // смотрим дом) пропал бы от того, что кто-то поправил роль там, где мы просто смотрим.
-      voice: dropsVoice(s.voice, serverId, visible) ? null : s.voice,
-      liveVoice: dropsVoice(s.voice, serverId, visible) ? {} : s.liveVoice,
+      ...(dropsVoice(s.voice, serverId, visible)
+        ? { voice: null, liveVoice: {}, voiceState: 'disconnected' as const, ...freshPlayback() }
+        : {}),
       ...seedReads(s, bootstrap, s.currentChannelId),
     }));
     setCustomSounds(bootstrap.sounds);
@@ -1759,18 +1791,21 @@ export const useStore = create<State>((set, get) => ({
 
   joinVoice: async (channelId, moveTicket) => {
     const prev = get().voice;
+    const epoch = get().instanceEpoch;
     if (moveTicket && (!prev || !voiceIsHere(prev))) return;
     const user = get().user;
     const consentUi = user && !user.bot ? 1 as const : undefined;
     const { url, token, temporary, channelName, botListeningProof } = await api.voiceToken(channelId, moveTicket, consentUi);
     const s = get();
-    if (moveTicket && s.voice !== prev) return;
+    if (s.instanceEpoch !== epoch || s.user?.id !== user?.id || s.voice !== prev) return;
     const instanceId = activeInstanceId();
     // Канал на открытом сервере — его сервер; нет (перемещение модератором, пока смотрим другой сервер) — прежний.
     const ch = s.bootstrap?.channels.find((c) => c.id === channelId);
-    const serverId = ch ? s.currentServerId : (prev?.serverId ?? s.currentServerId);
+    const previousHere = prev && prev.instanceId === instanceId && prev.selfId === (s.user?.id ?? null) ? prev : null;
+    const serverId = ch ? s.currentServerId : (previousHere?.serverId ?? s.currentServerId);
     const inst = instanceId ? instances().find((i) => i.id === instanceId) : null;
     set({
+      ...(previousHere?.channelId === channelId ? {} : freshPlayback(instanceId)),
       voice: {
         channelId,
         url,
@@ -1778,7 +1813,7 @@ export const useStore = create<State>((set, get) => ({
         ...(consentUi && botListeningProof ? { botListeningProof } : {}),
         instanceId,
         serverId,
-        channelName: channelName ?? ch?.name ?? (prev?.channelId === channelId ? prev.channelName : 'Голосовой канал'),
+        channelName: channelName ?? ch?.name ?? (previousHere?.channelId === channelId ? previousHere.channelName : 'Голосовой канал'),
         ...(temporary ? { temporary } : {}),
         serverName: s.servers.find((x) => x.id === serverId)?.name ?? '',
         instanceName: inst?.name?.trim() || inst?.domain || '',
@@ -1815,9 +1850,12 @@ export const useStore = create<State>((set, get) => ({
     if (!v) return;
     const { url, token, temporary, channelName, botListeningProof } = await voiceApiOf(v).voiceToken(channelId, moveTicket, v.botListeningProof ? 1 : undefined);
     const cur = get().voice;
-    if (!cur || cur.instanceId !== v.instanceId || (moveTicket && cur !== v)) return;
+    if (cur !== v) return;
     // Снимка того сервера здесь нет — имени канала не знаем, подпись общая до возврата туда.
-    set({ voice: { ...cur, channelId, url, token, ...(v.botListeningProof ? { botListeningProof } : {}), temporary, channelName: channelName ?? 'Голосовой канал' } });
+    set({
+      ...(cur.channelId === channelId ? {} : freshPlayback(cur.instanceId)),
+      voice: { ...cur, channelId, url, token, ...(v.botListeningProof ? { botListeningProof } : {}), temporary, channelName: channelName ?? 'Голосовой канал' },
+    });
     if (temporary) clearVoiceSession(cur.instanceId);
     else if (cur.serverId) saveVoiceSession(cur.instanceId, cur.serverId, channelId);
   },
@@ -1827,6 +1865,7 @@ export const useStore = create<State>((set, get) => ({
     if (!keepSession) clearVoiceSession(v ? v.instanceId : activeInstanceId());
     // Окошко показа (#222) без голоса не живёт: его закроет и `StreamPipHost`, но стор чистим сразу.
     set({ voice: null, liveVoice: {}, voiceState: 'disconnected', pipStreams: [] });
+    if (v && !get().voice) set(freshPlayback());
   },
 
   /**
@@ -1951,7 +1990,27 @@ export const useStore = create<State>((set, get) => ({
 
   // ----- direct messages -----
 
-  setView: (view) => set({ view }),
+  setView: (view) => {
+    if (view === 'dm') {
+      // Прерываем и уже начатое открытие сервера. Его запоздалый bootstrap
+      // не должен снова заменить выбранную вкладку.
+      ++openServerRequest;
+      const id = activeInstanceId();
+      const registry = id ? instances() : [];
+      const active = registry.find((entry) => entry.id === id);
+      if (active?.guestOf) {
+        const home = registry.find((entry) => entry.id === active.guestOf);
+        set({ inboxTarget: { instanceId: active.guestOf, userId: home?.userId } });
+        return;
+      }
+      if (get().user?.homeInstance && !get().switching) {
+        // Сервер подтвердил гостя, но запись дома отсутствует. App объяснит, как вернуться.
+        set({ inboxTarget: { instanceId: null } });
+        return;
+      }
+    }
+    set({ view, inboxTarget: null });
+  },
   crossReply: null,
   setCrossReply: (crossReply) => set({ crossReply }),
   sharedIn: null,
@@ -1975,6 +2034,7 @@ export const useStore = create<State>((set, get) => ({
 
   // Сервер без бесед (`conv1`+`conv2`, коробки ≤ 0.8.17): ЛС нет — список показывает заглушку (`DmSidebar`, 09.10).
   loadDms: async () => {
+    if (get().inboxTarget || get().user?.homeInstance) return;
     if (get().convActive) return get().convEnsureList();
   },
 
@@ -1988,6 +2048,7 @@ export const useStore = create<State>((set, get) => ({
     // Повторное нажатие на открытую вкладку, пока смотришь каналы сервера, — к списку серверов (как у Telegram: нажатие на
     // активную вкладку возвращает наверх). Любой другой приход — к каналам последнего сервера.
     const toList = wasActive && s0.mobilePane === 'list' && !!s0.currentServerId && !s0.serverListOpen;
+    if (s0.inboxTarget) set({ inboxTarget: null });
     set({ view: 'server', mobileProfileOpen: false, mobilePane: 'list', mobileMembersOpen: false, serverListOpen: toList });
     if (!s0.currentServerId) {
       // Сервера ещё нет (старт со вкладки «Сообщения», выход из сервера) — берём последний из «где я был» (`lastPlace.ts`), если он ещё в списке.
@@ -2021,6 +2082,7 @@ export const useStore = create<State>((set, get) => ({
   },
 
   openDmWith: async (userId) => {
+    if (get().user?.homeInstance) return;
     if (get().convActive) {
       let id: string;
       try {
@@ -2044,8 +2106,10 @@ export const useStore = create<State>((set, get) => ({
   },
 
   selectDm: async (dmId) => {
-    const guard = get().leaveGuard;
-    if (guard && !(await guard(dmId))) return;
+    if (get().user?.homeInstance) return;
+    const { leaveGuard, instanceEpoch, user } = get();
+    if (leaveGuard && !(await leaveGuard(dmId))) return;
+    if (get().instanceEpoch !== instanceEpoch || get().user?.id !== user?.id) return;
     /* 🔴 Беседа уже на экране (02.10, стенд 2г, вид телефона): повторный выбор — клик по ней в списке, тап по пушу
        открытой беседы — открывал её заново, а открытие без живого шлюза просит порцию и ЗАМЕНЯЕТ окно под человеком:
        лента теряла подгруженное ниже места и съезжала на десятки пикселей. Лента и так живая (события шлюза или
@@ -2433,8 +2497,9 @@ export const useStore = create<State>((set, get) => ({
       watchedStreams: [],
       pipStreams: [],
       mutedStreams: [],
-      // Громкости стримов лежат ПО ИНСТАНСУ — перечитываем под уже переключённую запись.
-      streamVolumes: readStreamVolumes(),
+      // Сбрасываем остатки только без комнаты. Живой просмотр и его громкость
+      // остаются у инстанса голоса в том же обновлении стора.
+      ...playbackOnNavigation(s),
       pendingWatch: null,
       closedServers: {},
       accessNotice: null,
@@ -2463,6 +2528,7 @@ export const useStore = create<State>((set, get) => ({
       mobileProfileOpen: false,
       mobilePane: 'list',
       instanceEpoch: s.instanceEpoch + 1,
+      inboxTarget: s.inboxTarget?.instanceId && s.inboxTarget.instanceId === activeInstanceId() ? s.inboxTarget : null,
       switching: true,
     }));
   },
@@ -2477,7 +2543,8 @@ export const useStore = create<State>((set, get) => ({
   enterVoiceChannel: async (channelId) => {
     // Уже подключены сюда — только показать канал. Повторный `joinVoice` выпросил бы новый токен
     // и порвал живое соединение: человек вылетел бы из разговора ровно по клику «смотреть».
-    if (get().voice?.channelId !== channelId) await get().joinVoice(channelId);
+    const current = get().voice;
+    if (!current || !voiceIsHere(current) || current.channelId !== channelId) await get().joinVoice(channelId);
     await get().openChannel(channelId);
   },
 
@@ -2493,7 +2560,7 @@ export const useStore = create<State>((set, get) => ({
       const v = clampStreamVolume(raw);
       const streamVolumes = { ...s.streamVolumes, [id]: v };
       try {
-        scopedSetItem(STREAM_VOLUMES_KEY, JSON.stringify(streamVolumes));
+        scopedSetItem(STREAM_VOLUMES_KEY, JSON.stringify(streamVolumes), s.voice?.instanceId);
       } catch {
         /* ignore */
       }

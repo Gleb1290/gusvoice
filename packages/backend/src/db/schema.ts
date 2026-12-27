@@ -1718,6 +1718,8 @@ export const serverEconomy = pgTable('server_economy', {
    */
   gamesEnabled: boolean('games_enabled').notNull().default(false),
   gamesBetMax: integer('games_bet_max').notNull().default(300),
+  pokerBuyInMin: integer('poker_buy_in_min').notNull().default(100),
+  pokerBuyInMax: integer('poker_buy_in_max').notNull().default(15_000),
   gamesDailyLossMax: integer('games_daily_loss_max').notNull().default(3000),
   gamesFeePercent: integer('games_fee_percent').notNull().default(10),
   /**

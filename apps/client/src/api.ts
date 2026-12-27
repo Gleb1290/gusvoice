@@ -10,6 +10,7 @@ import type {
   ShopEntry,
   UserEconomyCard,
 } from './economy';
+import type { LivePokerPacket, LivePokerView } from './components/poker/liveTable';
 import type {
   CreateGroupRequest,
   ConvReadAt,
@@ -320,6 +321,7 @@ async function parseResponse<T>(res: Response): Promise<T> {
       contacts?: { kind: string; label: string; value: string }[];
     };
     err.status = res.status;
+    if (typeof data?.message === 'string') Object.assign(err, { userMessage: data.message });
     // ⚠️ Машинная причина отказа, если сервер её прислал. Текст предназначен человеку и меняется;
     // ветвиться по нему в коде — значит однажды сломаться от правки формулировки.
     err.reason = (data as { reason?: string }).reason;
@@ -1273,6 +1275,12 @@ function makeApi(t: Transport) {
    * Хранится в сторе (`wheel[serverId]`), грузит `economyClient.ensureWheel`; живое — события `wheel.state`/`wheel.result`.
    */
   getWheel: (serverId: string) => req<WheelSnapshotDto>('GET', `/servers/${serverId}/wheel`),
+
+  /** Персональный снимок стола. Запросы отменяются при выходе из сцены, состояние не кэшируется в сторе. */
+  getPoker: (serverId: string, channelId: string, signal?: AbortSignal) =>
+    t.req<LivePokerView>('GET', `/servers/${encodeURIComponent(serverId)}/poker/${encodeURIComponent(channelId)}`, undefined, { signal }),
+  pokerCommand: (serverId: string, channelId: string, command: LivePokerPacket, signal?: AbortSignal) =>
+    t.req<LivePokerView>('POST', `/servers/${encodeURIComponent(serverId)}/poker/${encodeURIComponent(channelId)}`, command, { signal }),
   /**
    * Ставка в колесо. Отказы — 409/403 с машинной причиной в `reason` (`not_in_voice`, `round_locked`, `cooldown`,
    * `duplicate_pick` и коды денег этапа 1); текст человеку — `wheelRules.wheelBetErrorText`. Ответ — свежий снимок.
@@ -1281,7 +1289,7 @@ function makeApi(t: Transport) {
     req<WheelSnapshotDto>('POST', `/servers/${serverId}/wheel/bets`, { pick, amount }),
   /**
    * «Крутить сейчас» (30.10): закрыть приём ставок досрочно — только тому, кто поставил в этом раунде (иначе `no_bet` 403,
-   * приёма нет — `no_round` 409). Ответ — свежий снимок; всем остальным — `wheel.state` с `locked`.
+   * первые пять секунд — `spin_too_early` 409, приёма нет — `no_round` 409). Ответ — свежий снимок.
    */
   spinWheelNow: (serverId: string) => req<WheelSnapshotDto>('POST', `/servers/${serverId}/wheel/spin`, {}),
   /**

@@ -663,7 +663,8 @@ export function connectGateway(): void {
             if (s.currentServerId !== msg.serverId) return;
             if (voiceOnServer(s.voice, msg.serverId)) s.leaveVoice();
             useStore.setState({ currentServerId: null, bootstrap: null, currentChannelId: null });
-            s.setView('dm');
+            if (s.user?.homeInstance) s.setMobilePane('list');
+            else s.setView('dm');
           });
         return;
       }
@@ -692,7 +693,8 @@ export function connectGateway(): void {
         if (voiceOnServer(s.voice, msg.serverId)) s.leaveVoice();
         if (s.currentServerId === msg.serverId) {
           useStore.setState({ currentServerId: null, bootstrap: null, currentChannelId: null });
-          s.setView('dm');
+          if (s.user?.homeInstance) s.setMobilePane('list');
+          else s.setView('dm');
         }
         store.noteAccessClosed({ serverId: msg.serverId, serverName: name, reason: msg.reason, contacts: msg.contacts });
         // Рейл перечитываем: сервер остаётся в списке (членство не снято), но с этого момента он

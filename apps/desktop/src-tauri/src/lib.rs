@@ -123,6 +123,8 @@ static SAVED_FILES: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex
 const SAVED_FILES_MAX: usize = 500;
 
 #[cfg(target_os = "windows")]
+mod download_prompt;
+#[cfg(target_os = "windows")]
 mod downloaded_files;
 
 #[cfg(target_os = "windows")]
@@ -191,16 +193,21 @@ struct DownloadAsk {
     lost: bool,
 }
 
-/// Where downloads go, as chosen by the user (Настройки → Десктоп). `None` = not chosen yet — the first
-/// download asks rather than guessing. The client owns the persisted value (localStorage) and mirrors it
-/// here on boot and on every change; the shell keeps it only so the DownloadStarting handler, which must
-/// answer synchronously, can read it without a round-trip to JS.
+/// Mirrored from localStorage. A per-file answer never changes this preference.
 #[cfg(target_os = "windows")]
-static DOWNLOAD_DIR: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+#[derive(Clone)]
+enum DownloadDestination {
+    Automatic(Option<std::path::PathBuf>),
+    AskEach,
+}
+
+#[cfg(target_os = "windows")]
+static DOWNLOAD_DIR: std::sync::Mutex<DownloadDestination> =
+    std::sync::Mutex::new(DownloadDestination::Automatic(None));
 
 /// Mirror the client's downloads folder into the shell. Empty/absent clears it (back to "ask me").
 #[tauri::command]
-fn gv_set_download_dir(dir: Option<String>) {
+fn gv_set_download_dir(dir: Option<String>, ask_each: Option<bool>) {
     #[cfg(target_os = "windows")]
     {
         let next = dir
@@ -208,11 +215,15 @@ fn gv_set_download_dir(dir: Option<String>) {
             .filter(|d| !d.is_empty())
             .map(std::path::PathBuf::from);
         if let Ok(mut g) = DOWNLOAD_DIR.lock() {
-            *g = next;
+            *g = if ask_each == Some(true) {
+                DownloadDestination::AskEach
+            } else {
+                DownloadDestination::Automatic(next)
+            };
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = dir;
+    let _ = (dir, ask_each);
 }
 
 /// `dir/name`, dodging collisions the way a browser does: `file.txt` → `file (1).txt`. WebView2 handles
@@ -242,11 +253,8 @@ fn unique_in(dir: &std::path::Path, name: &str) -> Option<downloaded_files::Rese
 #[cfg(target_os = "windows")]
 fn wire_download_notifications(window: &tauri::WebviewWindow) {
     use tauri::{Emitter, Manager};
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_4, COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
-        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
-    };
-    use webview2_com::{take_pwstr, DownloadStartingEventHandler, StateChangedEventHandler};
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_4;
+    use webview2_com::{take_pwstr, DownloadStartingEventHandler};
     use windows::core::Interface;
 
     let app = window.app_handle().clone();
@@ -284,10 +292,14 @@ fn wire_download_notifications(window: &tauri::WebviewWindow) {
                     String::new()
                 };
 
-                // create_dir_all doubles as the reachability check: a folder on a pulled USB stick or a
-                // dead network share fails here, and we ask again rather than letting the download die
-                // with an opaque "прервана".
-                let configured = DOWNLOAD_DIR.lock().ok().and_then(|g| g.clone());
+                let destination = DOWNLOAD_DIR
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or(DownloadDestination::AskEach);
+                let DownloadDestination::Automatic(configured) = destination else {
+                    return download_prompt::ask(&app, args, op, name, uri);
+                };
+                // A missing drive or network share requires a new default folder.
                 let usable = configured
                     .clone()
                     .filter(|d| std::fs::create_dir_all(d).is_ok());
@@ -308,69 +320,96 @@ fn wire_download_notifications(window: &tauri::WebviewWindow) {
                     return Ok(());
                 };
 
-                let Some(reservation) = unique_in(&dir, &name) else {
-                    args.SetCancel(true)?;
-                    let _ = app.emit(
-                        "gv-download-failed",
-                        DownloadInfo {
-                            name,
-                            dir: dir.to_string_lossy().into_owned(),
-                            path: String::new(),
-                            url: uri,
-                        },
-                    );
-                    return Ok(());
-                };
-                let target = &reservation.path;
-                {
-                    use std::os::windows::ffi::OsStrExt;
-                    let wide: Vec<u16> = target
-                        .as_os_str()
-                        .encode_wide()
-                        .chain(std::iter::once(0))
-                        .collect();
-                    args.SetResultFilePath(windows::core::PCWSTR(wide.as_ptr()))?;
-                }
-                let info = DownloadInfo {
-                    url: uri,
-                    name: target
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or(name),
-                    dir: dir.to_string_lossy().into_owned(),
-                    path: target.to_string_lossy().into_owned(),
-                };
-
-                let _ = app.emit("gv-download-started", info.clone());
-
-                // StateChanged fires on this same operation until it settles. One handler per download;
-                // the token is dropped with the operation once it completes.
-                let app_done = app.clone();
-                let mut reservation = Some(reservation);
-                let mut tok = 0i64;
-                let _ = op.add_StateChanged(
-                    &StateChangedEventHandler::create(Box::new(move |op, _| {
-                        let Some(op) = op else { return Ok(()) };
-                        let mut st = COREWEBVIEW2_DOWNLOAD_STATE::default();
-                        op.State(&mut st)?;
-                        if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-                            remember_saved(&info.path);
-                            downloaded_files::remember(&info.path, &info.url);
-                            drop(reservation.take());
-                            let _ = app_done.emit("gv-download-done", info.clone());
-                        } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
-                            drop(reservation.take());
-                            let _ = app_done.emit("gv-download-failed", info.clone());
-                        }
-                        Ok(())
-                    })),
-                    &mut tok,
-                );
-                Ok(())
+                save_download(&app, &args, &op, name, uri, dir)
             })),
             &mut token,
         );
     });
+}
+
+#[cfg(target_os = "windows")]
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2DownloadOperation, ICoreWebView2DownloadStartingEventArgs,
+};
+
+/// Both modes reserve and track the destination identically.
+#[cfg(target_os = "windows")]
+fn save_download(
+    app: &tauri::AppHandle,
+    args: &ICoreWebView2DownloadStartingEventArgs,
+    op: &ICoreWebView2DownloadOperation,
+    name: String,
+    url: String,
+    dir: std::path::PathBuf,
+) -> windows::core::Result<()> {
+    use tauri::Emitter;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED,
+        COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED,
+    };
+    use webview2_com::StateChangedEventHandler;
+
+    // WebView2 can accept SetResultFilePath and then interrupt the write if the
+    // folder contains forward slashes. Rebuild with Windows separators before reserving.
+    let dir: std::path::PathBuf = dir.components().collect();
+    let mut info = DownloadInfo {
+        name,
+        url,
+        dir: dir.to_string_lossy().into_owned(),
+        path: String::new(),
+    };
+    let mut start = || -> windows::core::Result<()> {
+        let reservation = unique_in(&dir, &info.name).ok_or_else(windows::core::Error::empty)?;
+        unsafe {
+            let target = &reservation.path;
+            {
+                use std::os::windows::ffi::OsStrExt;
+                let wide: Vec<u16> = target
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                args.SetResultFilePath(windows::core::PCWSTR(wide.as_ptr()))?;
+            }
+            info.path = target.to_string_lossy().into_owned();
+            if let Some(name) = target.file_name() {
+                info.name = name.to_string_lossy().into_owned();
+            }
+            let info = info.clone();
+
+            // StateChanged fires on this same operation until it settles. One handler per download;
+            // the token is dropped with the operation once it completes.
+            let app_done = app.clone();
+            let mut reservation = Some(reservation);
+            let mut tok = 0i64;
+            op.add_StateChanged(
+                &StateChangedEventHandler::create(Box::new(move |op, _| {
+                    let Some(op) = op else { return Ok(()) };
+                    let mut st = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                    op.State(&mut st)?;
+                    if st == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+                        remember_saved(&info.path);
+                        downloaded_files::remember(&info.path, &info.url);
+                        drop(reservation.take());
+                        let _ = app_done.emit("gv-download-done", info.clone());
+                    } else if st == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                        drop(reservation.take());
+                        let _ = app_done.emit("gv-download-failed", info.clone());
+                    }
+                    Ok(())
+                })),
+                &mut tok,
+            )?;
+        }
+        Ok(())
+    };
+    if start().is_err() {
+        unsafe { args.SetCancel(true)? };
+        let _ = app.emit("gv-download-failed", info);
+    } else {
+        let _ = app.emit("gv-download-started", info);
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

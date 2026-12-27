@@ -68,6 +68,7 @@ export interface SettingsSnapshot {
   closeBehavior: CloseBehavior;
   /** null = папка не выбрана, спросим при первом скачивании. */
   downloadDir: string | null;
+  askEachDownload?: boolean;
   /** «Данные и память» (`autoDownload.ts`, G32). Необязательное: старые снимки в тестах его не знают. */
   autoDownload?: AutoDownloadSettings;
 }
@@ -174,7 +175,7 @@ export const GROUP_ITEMS: Record<string, Item[]> = {
     (s) => (s.autoDownload ?? AUTO_DOWNLOAD_DEFAULTS).autoplayRound,
   ],
   'set-g-close': [(s) => s.closeBehavior],
-  'set-g-downloads': [(s) => s.downloadDir],
+  'set-g-downloads': [(s) => s.downloadDir, (s) => s.askEachDownload ?? false],
 };
 
 export interface GroupMark {

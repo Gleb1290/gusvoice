@@ -43,6 +43,7 @@ export * from './voiceQuality';
 export * from './wheel';
 export * from './duel';
 export * from './duel21';
+export * from './pokerRules';
 export * from './prediction';
 export * from './gameTitles';
 export * from './gameLaunch';

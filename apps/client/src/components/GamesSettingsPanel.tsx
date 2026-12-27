@@ -21,13 +21,17 @@ import { Toggle } from './Toggle';
  * сверху состояние и включение/запуск, ниже правила и пределы.
  *
  * ⚠️ Логика и запросы — ровно те, что жили в `EconomyPanel`: настройки игр — поля того же `EconomySettingsDto`,
- * читаются `api.getEconomy` и сохраняются ЦЕЛИКОМ `api.saveEconomy` (поля экономики уходят такими, какими пришли),
+ * читаются `api.getEconomy`. На сервере с покером сохраняем только изменённые поля, на старом весь черновик.
  * запуск — `api.launchGames`. Права проверяет сервер, как раньше (`MANAGE_ECONOMY`, замок `GAMES_OPEN`): скрытие
  * раздела — это интерфейс, не новое право.
  *
  * Старый сервер без полей игр (`gamesEnabled` не пришло) — раздел не ломается, а говорит, что сервер игр не знает.
  */
-export function GamesSettingsPanel({ serverId }: { serverId: string }) {
+export function GamesSettingsPanel({ serverId, pokerOnly = false, pokerBounds }: {
+  serverId: string;
+  pokerOnly?: boolean;
+  pokerBounds?: { min: number; max: number; bigBlind: (stacks: readonly number[], maxRisk: number) => number };
+}) {
   const [settings, setSettings] = useState<EconomySettingsDto | null>(null);
   // Потолок проигрыша до включения «Без потолка»: выключили обратно — вернулось прежнее число, а не ноль ползунка.
   const lossCapBefore = useRef(1000);
@@ -43,7 +47,9 @@ export function GamesSettingsPanel({ serverId }: { serverId: string }) {
    */
   const [gamesLocked, setGamesLocked] = useState<boolean | undefined>(undefined);
   const [gamesLaunch, setGamesLaunch] = useState<EconomyView['gamesLaunch']>(undefined);
-  const [loadedGamesOn, setLoadedGamesOn] = useState(false);
+  // Сохранённый снимок нужен и для доступности переключателя, и для частичного PATCH.
+  const [loaded, setLoaded] = useState<EconomySettingsDto | null>(null);
+  const loadedGamesOn = !!loaded?.gamesEnabled;
   /** Что СЕЙЧАС на сервере (после загрузки, сохранения или запуска) — по нему крупная строка состояния, а не по черновику. */
   const [savedGamesOn, setSavedGamesOn] = useState(false);
   const [launchGift, setLaunchGift] = useState<number>(LAUNCH_GIFT_SLIDER.default);
@@ -53,8 +59,8 @@ export function GamesSettingsPanel({ serverId }: { serverId: string }) {
       try {
         const view = await api.getEconomy(serverId);
         if (view.settings) {
+          setLoaded(view.settings);
           setSettings(view.settings);
-          setLoadedGamesOn(!!view.settings.gamesEnabled);
           setSavedGamesOn(!!view.settings.gamesEnabled);
         } else {
           setNoEconomy(true);
@@ -90,17 +96,40 @@ export function GamesSettingsPanel({ serverId }: { serverId: string }) {
     );
   }
 
-  const patch = (p: Partial<EconomySettingsDto>) => setSettings({ ...settings, ...p });
+  const patch = (p: Partial<EconomySettingsDto>) => {
+    setSettings({ ...settings, ...p });
+    setSaved(false);
+  };
+  const range = pokerBounds && settings.pokerBuyIn;
+  const blind = range && settings.gamesBetMax != null ? pokerBounds.bigBlind([range.max], settings.gamesBetMax) : null;
+  if (pokerOnly && !range) return <div className="muted">Настройки покера недоступны.</div>;
+  const rangeError = !range || !pokerBounds ? '' :
+    ![range.min, range.max].every(n => Number.isInteger(n) && n >= pokerBounds.min && n <= pokerBounds.max)
+      ? 'Введите целые суммы от 100 до 15 000 GC.'
+      : range.min > range.max ? 'Минимум не может быть больше максимума.' : '';
   const toggleShown = gamesToggleVisible(gamesLocked, loadedGamesOn);
   const draftDiffers = !!settings.gamesEnabled !== savedGamesOn;
 
   async function save() {
-    if (!settings) return;
+    if (!settings || rangeError || busy) return;
     setBusy(true);
     setError(null);
     try {
-      await api.saveEconomy(serverId, settings);
-      setSavedGamesOn(!!settings.gamesEnabled);
+      if (!settings.pokerBuyIn) {
+        await api.saveEconomy(serverId, settings);
+        setLoaded(settings);
+        setSavedGamesOn(!!settings.gamesEnabled);
+      } else {
+        // Открытая ранее форма не должна затирать чужие правки в других играх.
+        const changes = Object.fromEntries(Object.entries(settings).filter(([key, value]) =>
+          value !== loaded?.[key as keyof EconomySettingsDto]));
+        if (Object.keys(changes).length) {
+          const updated = await api.saveEconomy(serverId, changes);
+          setLoaded(updated);
+          setSettings(updated);
+          setSavedGamesOn(!!updated.gamesEnabled);
+        }
+      }
       setSaved(true);
       window.setTimeout(() => setSaved(false), 2000);
     } catch (err) {
@@ -132,7 +161,7 @@ export function GamesSettingsPanel({ serverId }: { serverId: string }) {
     try {
       const res = await api.launchGames(serverId, gift);
       setGamesLaunch({ at: res.at, gift: res.gift, mine: 0 });
-      setLoadedGamesOn(true);
+      setLoaded((cur) => (cur ? { ...cur, gamesEnabled: true } : cur));
       setSavedGamesOn(true);
       setSettings((cur) => (cur ? { ...cur, gamesEnabled: true } : cur));
       await alertDialog(
@@ -164,6 +193,7 @@ export function GamesSettingsPanel({ serverId }: { serverId: string }) {
     <div className="eco-panel">
       {error && <div className="admin-error">{error}</div>}
 
+      {!pokerOnly && <>
       {/* Главное — сверху и крупно: что с играми на этом сервере сейчас и как это поменять. */}
       <div className={`games-state${savedGamesOn ? ' on' : ''}`}>
         <div className="eco-row-toggle">
@@ -301,10 +331,36 @@ export function GamesSettingsPanel({ serverId }: { serverId: string }) {
         />
       )}
 
-      <GameTitlesCard serverId={serverId} gamesEnabled={!!settings.gamesEnabled} />
+      </>}
+      {pokerBounds && range && (
+        <section className="eco-field" aria-labelledby="poker-buy-in-heading">
+          <h4 id="poker-buy-in-heading" className="eco-head">Вход за покерный стол</h4>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(126px, 1fr))', gap: 'var(--sp-3)' }}>
+            {(['min', 'max'] as const).map(key => (
+              <label className="field" key={key}>
+                {key === 'min' ? 'Минимум, GC' : 'Максимум, GC'}
+                <input type="number" inputMode="numeric" min={pokerBounds.min} max={pokerBounds.max} step={1}
+                  style={{ minWidth: 0 }} disabled={busy}
+                  value={Number.isFinite(range[key]) ? range[key] : ''}
+                  aria-invalid={!!rangeError} aria-describedby="poker-buy-in-help"
+                  onChange={e => patch({ pokerBuyIn: { ...range, [key]: e.currentTarget.valueAsNumber } })} />
+              </label>
+            ))}
+          </div>
+          <div id="poker-buy-in-help" className={rangeError ? 'field-msg error' : 'eco-slider-hint'} aria-live="polite">
+            {rangeError || 'От 100 до 15 000 GC. Для фиксированного входа укажите одинаковые суммы. Докупка от 100 GC до максимума. Уже внесённые фишки останутся у игроков.'}
+            {!rangeError && blind != null && (
+              <p>Если все войдут по {range.max.toLocaleString('ru-RU')} GC, блайнды будут до {blind / 2} / {blind} GC.
+                На них влияют минимальный остаток за столом, максимальная ставка и личные лимиты.</p>
+            )}
+          </div>
+        </section>
+      )}
+
+      {!pokerOnly && <GameTitlesCard serverId={serverId} gamesEnabled={!!settings.gamesEnabled} />}
 
       <div className="eco-actions">
-        <button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>
+        <button type="button" className="btn primary" disabled={busy || !!rangeError} onClick={() => void save()}>
           Сохранить
         </button>
         {saved && <span className="eco-saved">Сохранено</span>}

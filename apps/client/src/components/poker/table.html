@@ -1,0 +1,217 @@
+<svg style="position: absolute; width: 0; height: 0" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <symbol id="anchor" viewBox="0 0 24 24">
+      <g stroke="currentColor" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="4" r="2.5" />
+        <path d="M12 7v14M6 10h12M2 14q2 6 10 7 8-1 10-7m0 4v-4h-4M2 18v-4h4" />
+      </g>
+    </symbol>
+    <symbol id="handsIcon" viewBox="0 0 24 24">
+      <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M7.5 19.5 6 20a1.5 1.5 0 0 1-1.8-1.1L1.7 7.7a1.5 1.5 0 0 1 1.1-1.8l4.8-1.1" />
+        <rect x="9.5" y="3" width="12" height="17.5" rx="2" />
+      </g>
+      <path d="m15.5 7 3.2 4.7-3.2 4.7-3.2-4.7z" fill="currentColor" />
+    </symbol>
+    <symbol id="historyIcon" viewBox="0 0 24 24">
+      <g stroke="currentColor" stroke-width="1.85" fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v5l3 2" />
+      </g>
+    </symbol>
+    <symbol id="tune" viewBox="0 0 24 24">
+      <g stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round">
+        <path d="M3 7h3m5 0h10M3 17h10m5 0h3" />
+        <circle cx="8.5" cy="7" r="2.5" />
+        <circle cx="15.5" cy="17" r="2.5" />
+      </g>
+    </symbol>
+  </defs>
+</svg>
+<div id="frame">
+  <header>
+    <div class="flex">
+      <svg class="anchor" aria-hidden="true"><use href="#anchor" /></svg>
+      <h1>Стол Капитана</h1>
+      <span class="meta">Холдем · 5 / 10 · 6 мест</span>
+    </div>
+    <div class="toolbar">
+      <button
+        id="unit"
+        class="tool"
+        aria-pressed="false"
+        title="Переключить стеки и банк между фишками и большими блайндами"
+      >
+        GC / ББ
+      </button>
+      <button id="showHands" type="button" class="tool" aria-label="Комбинации" title="Комбинации покера"
+        aria-haspopup="dialog" aria-controls="handGuide" aria-expanded="false">
+        <svg aria-hidden="true"><use href="#handsIcon" /></svg><span class="long">Комбинации</span>
+      </button>
+      <button id="showHistory" class="tool" aria-label="История раздачи">
+        <svg aria-hidden="true"><use href="#historyIcon" /></svg><span class="long">История</span>
+      </button>
+      <button id="pokerSound" class="tool" aria-label="Выключить звук стола" title="Звук стола">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 9h4l5-4v14l-5-4H3Z" />
+          <path id="waves" d="M16 8q4 4 0 8M19 5q7 7 0 14" />
+          <path id="muted" d="m16 9 6 6m0-6-6 6" />
+        </svg>
+      </button>
+      <button id="options" class="tool" aria-label="Настройки стола">
+        <svg aria-hidden="true"><use href="#tune" /></svg>
+      </button>
+    </div>
+  </header>
+  <main id="scene">
+    <div class="ribbon"><i class="dot"></i><span id="phase">Ривер</span></div>
+    <canvas id="cap" aria-hidden="true"></canvas>
+    <div id="flight" aria-hidden="true"></div>
+    <div id="players"></div>
+    <div class="centered" id="pot">
+      <span class="coins" id="coins" aria-hidden="true"></span>
+      <button id="showPot" class="bank" title="Показать историю банка">
+        <span id="bankTitle">Банк</span> <b id="potValue">330</b
+        ><svg aria-hidden="true"><use href="#historyIcon" /></svg>
+      </button>
+    </div>
+    <div class="centered" id="board" aria-label="Общие карты"></div>
+    <div class="centered" id="caption"></div>
+    <div class="centered hand" id="hole" aria-label="Карты игрока"></div>
+    <div class="centered hand" id="villain" aria-label="Карты соперника"></div>
+    <dialog id="handGuide" aria-labelledby="rankTitle" aria-describedby="rankStatus">
+      <div class="rankHead">
+        <svg aria-hidden="true"><use href="#handsIcon" /></svg>
+        <div>
+          <h2 id="rankTitle">Комбинации</h2>
+          <span id="rankStatus">От сильной к слабой</span>
+        </div>
+        <button id="hideHands" type="button" aria-label="Закрыть комбинации">
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M3 3l10 10M13 3 3 13" />
+          </svg>
+        </button>
+      </div>
+      <ol id="rankRows" tabindex="0" aria-label="Комбинации от сильной к слабой"></ol>
+    </dialog>
+  </main>
+  <footer>
+    <div id="playback" class="controls">
+      <div id="report" aria-live="polite">
+        <div id="where"></div>
+        <h2 id="line"></h2>
+      </div>
+      <div class="movieButtons flex">
+        <button id="pause" class="tool">Пауза</button>
+        <button id="speed" class="tool" aria-label="Скорость показа">1×</button>
+        <button id="play" class="action primary">Играть самому</button>
+      </div>
+    </div>
+    <div class="controls" id="controls">
+      <div class="clock">
+        <button id="timer" title="Начать или приостановить отсчёт"><span id="sec">20</span></button>
+        <div class="clocktext">
+          <h2 id="timeTitle">Ваш ход</h2>
+          <div class="fine"><strong id="remaining"></strong></div>
+        </div>
+      </div>
+      <div class="cluster">
+        <button id="fold" class="action">Пас</button>
+        <button id="call" class="action">Уравнять 70</button>
+        <button id="raise" class="action">Повысить…</button>
+      </div>
+    </div>
+    <div class="result" id="result" hidden>
+      <div aria-live="polite">
+        <h2 id="outcome"></h2>
+        <p class="fine" id="resultText"></p>
+      </div>
+      <div class="movieButtons flex">
+        <button id="again" class="tool">Повторить</button
+        ><button id="another" class="action primary">Играть самому</button>
+      </div>
+    </div>
+    <div class="footnote">
+      <span id="terms">Комиссия 7% до 30 GC</span><button id="restart">С начала</button
+      ><input id="seek" aria-label="Позиция показа" type="range" min="0" max="47530" step="1" value="0" /><button
+        id="run"
+      >
+        Запустить таймер</button
+      ><button id="bonus">+10 с</button><span>Без списаний</span>
+    </div>
+  </footer>
+</div>
+<dialog id="history" aria-labelledby="htitle">
+  <div class="flex">
+    <h2 id="htitle">Путь банка<span class="clockRead"></span></h2>
+    <button class="secondary" data-close>Закрыть</button>
+  </div>
+  <ol id="log"></ol>
+  <p>
+    Тренировочные фишки. Баланс GusCoins не меняется. В банке уже учтена последняя ставка. Комиссия Капитана после флопа
+    составляет 7%, не больше 30 GC.
+  </p>
+</dialog>
+<dialog id="optionsDialog" aria-labelledby="otitle">
+  <div class="flex">
+    <h2 id="otitle">Настройки стола<span class="clockRead"></span></h2>
+    <button class="secondary" data-close>Готово</button>
+  </div>
+  <label class="volumeRow"
+    >Звук стола <input type="range" min="0" max="100" step="1" id="soundLevel" aria-label="Громкость стола" /><output
+      id="soundValue"
+      for="soundLevel"
+    ></output
+  ></label>
+  <label>Четыре цвета мастей <input type="checkbox" id="palette" checked /></label>
+  <label>Показывать стеки и банк в ББ <input type="checkbox" id="bb" /></label>
+  <label>Подсказывать название моей руки <input type="checkbox" id="hint" checked /></label>
+  <label>Скрыть мои карты и подсказку <input type="checkbox" id="mask" /></label>
+  <label>Уменьшить движение <input type="checkbox" id="reduce" /></label>
+  <p>1 большой блайнд (ББ) равен 10 GC. На кнопках всегда указана точная сумма в монетах.</p>
+  <p>
+    В тренировке карты заданы заранее. В показе можно перематывать раздачу. В игре таймер включается вручную на каждом
+    ходу. За раздачу доступно одно продление. Когда время истечёт, вы сыграете чек, если он доступен, иначе пас. Риф
+    всегда уравнивает вашу ставку.
+  </p>
+</dialog>
+<dialog id="sizeDialog" aria-labelledby="rtitle">
+  <div class="flex">
+    <h2 id="rtitle"><span id="raiseTitle">Повысить до</span><span class="clockRead"></span></h2>
+    <button class="secondary" data-close>Отмена</button>
+  </div>
+  <div id="previewCards" aria-label="Общие карты и ваши карты"></div>
+  <p class="sizeNote" id="note"></p>
+  <div id="presets"></div>
+  <div class="flex">
+    <button id="minus" class="secondary" aria-label="Уменьшить на 10">−10</button
+    ><input
+      id="betSize"
+      aria-label="Итого за этот круг в монетах"
+      type="number"
+      step="1"
+      min="140"
+      max="870"
+      inputmode="numeric"
+      value="140"
+    /><button id="plus" class="secondary" aria-label="Увеличить на 10">+10</button>
+  </div>
+  <input id="range" min="140" max="870" value="140" step="1" type="range" aria-label="Выбор суммы повышения" />
+  <div id="predict" aria-live="polite"></div>
+  <button id="send" class="action primary">Повысить до суммы</button>
+  <p>Доля банка считается после уравнивания. Кнопки сумм меняют только размер ставки.</p>
+</dialog>
+<dialog id="danger" aria-labelledby="dtitle">
+  <div class="flex">
+    <h2 id="dtitle">Весь стек?<span class="clockRead"></span></h2>
+  </div>
+  <p id="allInfo"></p>
+  <button class="action" id="cancelAll">Вернуться к ставке</button>
+  <button class="action" id="allinYes">Подтвердить олл-ин</button>
+</dialog>

@@ -49,6 +49,8 @@ export interface ServerEconomy extends EconomySettings {
    */
   gamesEnabled: boolean;
   gamesBetMax: number;
+  pokerBuyInMin?: number;
+  pokerBuyInMax?: number;
   gamesDailyLossMax: number;
   gamesFeePercent: number;
   /** Предел пары в играх с выбором за сутки МСК (этап 4, миграция 0163); 0 — без предела. ⚠️ Поле ДОБАВЛЕНО. */
@@ -91,6 +93,8 @@ export function toEconomy(row: EconomyRow): ServerEconomy {
     // 🔴 Каждое поле — вручную: забытая строка молча теряет настройку при каждом сохранении (как `aloneCap`, R317).
     gamesEnabled: row.gamesEnabled,
     gamesBetMax: row.gamesBetMax,
+    pokerBuyInMin: row.pokerBuyInMin,
+    pokerBuyInMax: row.pokerBuyInMax,
     gamesDailyLossMax: row.gamesDailyLossMax,
     gamesFeePercent: row.gamesFeePercent,
     gamesPairDailyMax: row.gamesPairDailyMax,
@@ -118,6 +122,11 @@ export async function economyOf(serverId: string): Promise<ServerEconomy | null>
  */
 export function gamesOpenOnInstance(): boolean {
   return env.gamesOpen === true;
+}
+
+/** Охват покера на инстансе. Права игрока и включение игр проверяются отдельно. */
+export function pokerAvailable(serverId: string): boolean {
+  return env.pokerDevServerId === '*' || env.pokerDevServerId === serverId;
 }
 
 /**

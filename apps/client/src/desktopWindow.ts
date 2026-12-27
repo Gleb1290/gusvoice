@@ -103,13 +103,17 @@ export async function pickFolder(title: string, defaultPath?: string | null): Pr
 
 /**
  * Mirror the downloads folder into the shell so its DownloadStarting handler can read it synchronously.
- * Pass null to clear it (back to "ask on the next download"). The client stays the source of truth —
- * the shell deliberately doesn't persist this.
+ * A missing default asks once. With askEach the shell prompts separately for each operation.
  */
-export function setNativeDownloadDir(dir: string | null): void {
-  core()
-    ?.invoke('gv_set_download_dir', { dir })
-    .catch(() => {});
+export async function setNativeDownloadDir(dir: string | null, askEach = false): Promise<boolean> {
+  const c = core();
+  if (!c) return false;
+  try {
+    await c.invoke('gv_set_download_dir', { dir, askEach });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -119,6 +123,8 @@ export function setNativeDownloadDir(dir: string | null): void {
  * No-op on web, where the browser already renders its own download UI.
  */
 export function onDownloadEvents(handlers: {
+  choosing?: (d: DownloadInfo) => void;
+  cancelled?: (d: DownloadInfo) => void;
   started?: (d: DownloadInfo) => void;
   done?: (d: DownloadInfo) => void;
   failed?: (d: DownloadInfo) => void;
@@ -132,6 +138,8 @@ export function onDownloadEvents(handlers: {
     if (!fn) return;
     void e.listen(event, (ce) => fn(ce.payload as T)).then((u) => (disposed ? u() : uns.push(u)));
   };
+  sub<DownloadInfo>('gv-download-choosing', handlers.choosing);
+  sub<DownloadInfo>('gv-download-cancelled', handlers.cancelled);
   sub<DownloadInfo>('gv-download-started', handlers.started);
   sub<DownloadInfo>('gv-download-done', handlers.done);
   sub<DownloadInfo>('gv-download-failed', handlers.failed);

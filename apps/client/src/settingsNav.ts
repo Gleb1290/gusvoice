@@ -306,7 +306,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
   { id: 'set-g-guest', title: 'Где я гость', section: 'federation', group: 'Гость', keywords: 'гость федерация инстанс чужой' },
   { id: 'set-g-autostart', title: 'Автозапуск', section: 'apps', group: 'Десктоп', keywords: 'Windows запуск вход компьютер' },
   { id: 'set-g-close', title: 'При нажатии на крестик', section: 'apps', group: 'Десктоп', keywords: 'закрыть трей свернуть крестик' },
-  { id: 'set-g-downloads', title: 'Папка загрузок', section: 'apps', group: 'Десктоп', keywords: 'загрузки папка скачивание' },
+  { id: 'set-g-downloads', title: 'Папка загрузок', section: 'apps', group: 'Десктоп', keywords: 'загрузки папка скачивание спрашивать куда сохранить каждый файл' },
   { id: 'set-g-updates', title: 'Обновления', section: 'apps', group: 'Десктоп', keywords: 'обновление версия апдейт' },
   { id: 'set-g-windows', title: 'Приложение для Windows', section: 'apps', group: 'Windows', keywords: 'windows скачать установить десктоп' },
   { id: 'set-g-android', title: 'GusVoice на Android', section: 'apps', group: 'Android', keywords: 'android апк телефон установить f-droid' },

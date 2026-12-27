@@ -17,6 +17,8 @@ const unused = () => assert.fail('незадействованная IO-гран
 function fixture(options: {
   shell?: boolean; native?: boolean; reject?: boolean; mutation?: Mutation; windows?: boolean;
   fetch?: typeof fetch; pickFolder?: () => Promise<string | null>;
+  preferences?: Map<string, string>;
+  mirror?: (dir: string | null, askEach: boolean) => Promise<boolean>;
   openFile?: (path: string) => Promise<'opened' | 'cancelled' | 'missing'>;
 } = {}) {
   const notices: unknown[][] = [], invokes: Array<{ command: string; args: unknown }> = [], mirrored: (string | null)[] = [];
@@ -42,7 +44,11 @@ function fixture(options: {
       document: { body: { appendChild() {} }, createElement: () => ({
         href: '', click() { saves.push(this.href); }, remove() {},
       }) },
-      localStorage: { getItem: () => null, setItem: unused, removeItem: unused },
+      localStorage: options.preferences ? {
+        getItem: (key: string) => options.preferences!.get(key) ?? null,
+        setItem: (key: string, value: string) => options.preferences!.set(key, value),
+        removeItem: (key: string) => options.preferences!.delete(key),
+      } : { getItem: () => null, setItem: unused, removeItem: unused },
       require: (id: string) => { assert.ok(Object.hasOwn(deps, id), `объявленный импорт ${name}: ${id}`); return deps[id]; },
     });
     return module.exports as T;
@@ -72,7 +78,7 @@ function fixture(options: {
   let events: Handlers | undefined;
   const downloads = load<Downloads>('downloads', {
     './desktopWindow': { onDownloadEvents: (handlers: Handlers) => { events = handlers; }, pickFolder: options.pickFolder ?? unused,
-      setNativeDownloadDir: (dir: string | null) => mirrored.push(dir) },
+      setNativeDownloadDir: options.mirror ?? ((dir: string | null) => mirrored.push(dir)) },
     './downloadList': list, './pcDownloads': pc, './toast': toast,
   });
   const add = (key: string, state: import('./downloadList').DownloadState = 'done', href?: string, path?: string, name = 'file.txt') => {
@@ -85,6 +91,69 @@ function fixture(options: {
 const plain = (x: unknown) => JSON.parse(JSON.stringify(x));
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 const path = 'C:/Saved/file.txt';
+
+it('выбор для каждого файла переживает перезапуск, отключение возвращает прежнюю папку', async () => {
+  const preferences = new Map([['gv_download_dir', 'D:/Мои файлы']]);
+  const changes: [string | null, boolean][] = [];
+  const setup = () => {
+    const f = fixture({ preferences, mirror: async (dir, ask) => { changes.push([dir, ask]); return true; } });
+    f.downloads.initDownloads();
+    return f;
+  };
+  const first = setup();
+  assert.equal(first.downloads.askEachDownload(), false);
+  assert.equal(await first.downloads.setAskEachDownload(true), true);
+  const second = setup();
+  assert.equal(second.downloads.askEachDownload(), true);
+  second.events().done!({ url: 'blob:file', name: 'a.txt', path: 'C:/Other/a.txt', dir: 'C:/Other' });
+  assert.equal(second.downloads.getDownloadDir(), 'D:/Мои файлы');
+  assert.equal(await second.downloads.setAskEachDownload(false), true);
+  assert.equal(setup().downloads.askEachDownload(), false);
+  assert.deepEqual(changes, [false, true, true, false, false].map(ask => ['D:/Мои файлы', ask]));
+});
+
+it('отмена выбора для одного файла разрешает повтор и не завершает соседнее сохранение', () => {
+  const f = fixture({ windows: true });
+  f.downloads.initDownloads();
+  const events = f.events();
+  const phases: string[] = [];
+  const info = (url: string) => ({ url, name: 'file.txt', path: '', dir: '' });
+  for (const key of ['a', 'b']) {
+    f.list.beginNativeSave(key, 'blob:' + key, phase => phases.push(key + '-' + phase));
+    events.choosing!(info('blob:' + key));
+  }
+  events.cancelled!(info('blob:a'));
+  assert.equal(f.list.nativeSavePending('a'), false);
+  assert.equal(f.list.nativeSavePending('b'), true);
+  events.started!(info('blob:b'));
+  events.done!({ ...info('blob:b'), dir: 'C:/Saved', path });
+  assert.deepEqual(phases, ['a-folder', 'b-folder', 'a-cancelled', 'b-writing', 'b-saved']);
+  assert.deepEqual(f.saves, []);
+  assert.deepEqual(f.revoked, ['blob:a', 'blob:b']);
+});
+
+it('сбой оболочки сохраняет прежний режим, следующая попытка доступна без папки', async () => {
+  let ready = false;
+  const f = fixture({ preferences: new Map(), mirror: async () => ready });
+  assert.equal(await f.downloads.setAskEachDownload(true), false);
+  assert.equal(f.downloads.askEachDownload(), false);
+  ready = true;
+  assert.equal(await f.downloads.setAskEachDownload(true), true);
+  assert.equal(f.downloads.askEachDownload(), true);
+  assert.equal(f.downloads.getDownloadDir(), null);
+});
+
+it('автосохранение без папки спрашивает один раз для группы файлов и запоминает выбор', async () => {
+  let pickers = 0;
+  const f = fixture({ preferences: new Map(), pickFolder: async () => { pickers++; return 'D:/Downloads'; } });
+  f.downloads.initDownloads();
+  for (const url of ['blob:a', 'blob:b']) f.events().needDir!({ url, name: 'file.txt', lost: false });
+  await settle();
+  assert.equal(pickers, 1);
+  assert.deepEqual(f.saves, ['blob:a', 'blob:b']);
+  assert.equal(f.downloads.getDownloadDir(), 'D:/Downloads');
+  assert.equal(f.downloads.askEachDownload(), false);
+});
 
 const target = { key: 'a', name: 'file.txt', url: 'https://files.invalid/attachment', size: 4 };
 const peer = { ...target, key: 'b' }; // тот же URL и имя, другой ключ вложения

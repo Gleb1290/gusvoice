@@ -1,6 +1,6 @@
 [package]
 name = "gusvoice"
-version = "0.9.103"
+version = "0.9.108"
 description = "GusVoice desktop client"
 license = "AGPL-3.0-only"
 edition = "2021"
@@ -48,8 +48,7 @@ tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.3.1"
 tauri-plugin-notification = "2.3.3"
 # Native folder picker for the downloads directory (Settings → Десктоп, and the first-download ask).
-# Used from JS only (`plugin:dialog|open` with directory:true) — no Rust-side dialog code, so the COM
-# apartment/modal-loop handling stays the plugin's problem, not ours.
+# Per-file prompts use the same plugin off the WebView2 event loop (download_prompt.rs).
 tauri-plugin-dialog = "2.7.2"
 
 # WebView2 mic/camera permission grant (Windows). Pinned to Tauri/wry's transitive version.

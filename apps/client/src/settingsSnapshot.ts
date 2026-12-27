@@ -23,7 +23,7 @@ import { EMOJI_SUGGEST_DEFAULT, emojiSuggestEnabled } from './emojiSuggest';
 import { readSwipeSetting, SWIPE_DEFAULT } from './chatSwipe';
 import { liteModeDefault, liteModeEnabled } from './liteMode';
 import { CLOSE_BEHAVIOR_DEFAULT, getCloseBehavior } from './desktopWindow';
-import { getDownloadDir } from './downloads';
+import { askEachDownload, getDownloadDir } from './downloads';
 import { getHotkeys, HOTKEY_DEFAULTS } from './hotkeys';
 import { COIN_NOTIFY_DEFAULT, coinNotifyLevel, OS_NOTIFY_DEFAULT, osNotifyLevel } from './notifications';
 import { getOverlaySettings, OVERLAY_DEFAULTS } from './overlaySettings';
@@ -67,6 +67,7 @@ export function readSettings(): SettingsSnapshot {
     coinNotify: coinNotifyLevel(),
     closeBehavior: getCloseBehavior(),
     downloadDir: getDownloadDir(),
+    askEachDownload: askEachDownload(),
     autoDownload: getAutoDownload(),
   };
 }
@@ -98,6 +99,7 @@ export function factorySettings(): SettingsSnapshot {
     coinNotify: COIN_NOTIFY_DEFAULT,
     closeBehavior: CLOSE_BEHAVIOR_DEFAULT,
     downloadDir: null,
+    askEachDownload: false,
     autoDownload: AUTO_DOWNLOAD_DEFAULTS,
   };
 }

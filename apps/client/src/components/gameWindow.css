@@ -28,6 +28,41 @@
 .game-floating .game-window-content .sheet-scrim {inset:0;padding:0}
 .game-floating .game-window-content .sheet {width:100%;max-height:100%;border-radius:0}
 .game-floating .game-window-content .sheet.page {height:100%}
+/* У полноэкранного стола одна разметка для обычного окна, телефона и PiP.
+   Высота области игры определена даже при сжатии до мини-окна. */
+.game-panel {
+  display:grid;grid-template-rows:40px minmax(0,1fr);grid-template-columns:minmax(0,1fr);
+  width:min(96%,1680px);height:min(96%,1050px);overflow:hidden;
+  color:#fff1d2;background:#061523;border-radius:18px;box-shadow:0 12px 64px #010410aa;
+}
+.game-panel:focus {outline:none}
+.game-panel-body {min-height:0;min-width:0;overflow:hidden}
+.game-panel-loading {display:grid;place-items:center;height:100%}
+.poker-unavailable {
+  box-sizing:border-box; max-width:440px; padding:24px;
+  display:grid; justify-items:center; gap:14px; text-align:center;
+}
+.poker-unavailable h3 {margin:0;color:#ffcf79}
+.poker-unavailable p {margin:0;color:#dae6f6;line-height:1.5}
+.game-panel-bar {
+  display:flex;align-items:center;gap:4px;padding-inline:4px;
+  background:linear-gradient(180deg,#142c40,#0e2032);border-bottom:1px solid #273f54;
+}
+.game-panel-bar > button {
+  display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  min-width:40px;min-height:40px;padding:0 8px;cursor:pointer;touch-action:manipulation;
+  border:none;border-radius:10px;background:none;color:#dae6f6;font-family:inherit;font-weight:700;font-size:14px;line-height:1;
+}
+.game-panel-bar .game-panel-back {margin-right:auto}
+.game-panel-bar > button:hover, .game-panel-bar > button[aria-pressed=true] {color:#ffd27b;background:#ffd28414}
+.game-panel-bar > button:focus-visible {outline:2px solid #ffcd67;outline-offset:-3px}
+@media (max-width:760px), (max-height:540px) {
+  .game-panel {
+    width:100%;height:100%;border-radius:0;
+    padding:calc(var(--sa-t,0px) + var(--m-callbar-h,0px)) var(--sa-r,0px) var(--sa-b,0px) var(--sa-l,0px);
+  }
+}
+.game-floating .game-panel {width:100%;height:100%;padding:0;border-radius:0}
 .wh-tools {grid-column:1/-1;min-width:0;display:flex;align-items:center;gap:6px;justify-content:flex-end}
 .wh-tools input {width:min(120px,24%);min-width:0;accent-color:var(--accent)}
 .wh-tools output {font-size:12px;width:36px;font-variant-numeric:tabular-nums}

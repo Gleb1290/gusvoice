@@ -3,6 +3,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, lte, or, sql } from 'dr
 import {
   isVoiceAccountIdentity,
   jackpotCentsOf,
+  wheelSpinWaitMs,
   WHEEL_BET_WINDOW_MS,
   WHEEL_SPIN_MS,
   type VoiceParticipant,
@@ -390,6 +391,10 @@ export async function spinWheelNow(serverId: string, userId: string, now = new D
     if (!bet) return { ok: false as const, code: 'no_bet' as const };
     if (round.state !== 'open') return { ok: true as const, roundId: null };
     if (round.lockAt && round.lockAt.getTime() > now.getTime()) {
+      // Под блокировкой той же строки, до изменения lockAt и до рассылки wheel.state.
+      if (wheelSpinWaitMs(round.lockAt.getTime() - now.getTime()) > 0) {
+        return { ok: false as const, code: 'spin_too_early' as const };
+      }
       await tx
         .update(gameRounds)
         .set({ lockAt: now, data: { ...(round.data as unknown as WheelRoundData), closedBy: userId } })

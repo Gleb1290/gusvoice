@@ -8,14 +8,16 @@ import { purgeDeletedOf } from './attachments.js';
 import { forgetTokenGeneration, hashPassword } from './auth.js';
 import { deliverMany, journalForwardedFrom } from './conversations.js';
 import { db } from './db/index.js';
+import { env } from './env.js';
 import {
   announceCancelledDuels,
   announceCancelledPredictions,
   cancelDuelsOf,
   cancelPredictionsOf,
-  refundOpenStakesOf,
+  refundOpenStakesOf as refundRoundStakesOf,
   type CancelledDuel,
   type CancelledPrediction,
+  type GameTx,
 } from './gameMoney.js';
 import { announceUser } from './federation/directoryEvents.js';
 import { revokeAccountEverywhere } from './federation/guestRevocation.js';
@@ -57,6 +59,8 @@ export async function anonymizeAccount(userId: string, opts: { displayName?: str
       console.warn(`[account] отзыв гостевых сессий ${userId} не разослан: ${err instanceof Error ? err.message : err}`);
     });
   }
+  const poker = env.pokerDevServerId ? await import('./gamePoker.js') : undefined;
+  let pokerWallets: { serverId: string; userId: string }[] = [];
   let gifKeys: string[] = [];
   let duels: CancelledDuel[] = [];
   let predictions: CancelledPrediction[] = [];
@@ -71,6 +75,14 @@ export async function anonymizeAccount(userId: string, opts: { displayName?: str
     gifKeys = await savedGifKeysOf(tx, userId);
     // Мини-игры (ГусКоины 2): незакрытые ставки — вернуть ДО обезличивания (оно стирает кошельки), в этой же транзакции.
     // Иначе эскроу повис бы навсегда, а раунд нельзя было бы закрыть честно. Сами ставки и раунды остаются историей.
+    // Столы блокируем до отмены игр. Возврат обоих видов резерва идёт после отмены,
+    // чтобы не захватывать кошельки за столом до блокировки раундов и ставок.
+    const releaseSeats = await poker?.pokerLockAccount(tx, userId);
+    async function refundOpenStakesOf(tx: GameTx, id: string) {
+      await refundRoundStakesOf(tx, id);
+      if (releaseSeats) pokerWallets = await releaseSeats();
+    }
+
     // 🔴 Живые дуэли — СНАЧАЛА (этап 3): возврат ОБОИМ и отмена партии. Иначе ниже вернулась бы только его ставка, а такт
     // заплатил бы сопернику банк, половины которого уже нет.
     duels = await cancelDuelsOf(tx, userId);
@@ -89,6 +101,7 @@ export async function anonymizeAccount(userId: string, opts: { displayName?: str
     return servers;
   });
   forgetTokenGeneration(userId);
+  await poker?.pokerPush(pokerWallets.filter(w => w.userId !== userId));
 
   const results = await Promise.allSettled([
     Promise.resolve().then(() => clearActivity(userId)),

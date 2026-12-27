@@ -7,6 +7,7 @@ import { requireAuth } from '../auth.js';
 import { heavyReadBlock, retryMessage } from '../authGuard.js';
 import { canInspectChannelAccess } from '../channelAccessCheck.js';
 import { db } from '../db/index.js';
+import { env } from '../env.js';
 import { categories, categoryOverwrites, channelOverwrites, channels, users } from '../db/schema.js';
 import { getChannelAudience, getChannelPermissions, getMemberContext, inspectChannelAccess } from '../permissions.js';
 import { publishToChannel, publishToServer } from '../realtime.js';
@@ -326,7 +327,16 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
     // ⚠️ Аудиторию берём ДО удаления: после `DELETE` считать её уже не по чему, а разослать
     // «канал удалён» всем оставшимся значило бы выдать сам факт существования скрытого канала.
     const audience = await getChannelAudience(channelId);
-    await db.delete(channels).where(eq(channels.id, channelId));
+    if (existing?.type === 'voice' && (env.pokerDevServerId === '*' || env.pokerDevServerId === perms.serverId)) {
+      const poker = await import('../gamePoker.js');
+      const refunds = await db.transaction(async tx => {
+        await tx.select({ id: channels.id }).from(channels).where(eq(channels.id, channelId)).for('update');
+        const seats = await poker.pokerCloseChannel(tx, perms.serverId, channelId);
+        await tx.delete(channels).where(eq(channels.id, channelId));
+        return seats;
+      });
+      await poker.pokerPush(refunds);
+    } else await db.delete(channels).where(eq(channels.id, channelId));
     await publishToChannel(
       perms.serverId,
       channelId,

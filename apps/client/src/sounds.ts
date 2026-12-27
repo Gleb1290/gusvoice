@@ -278,8 +278,21 @@ export function getSoundSettings(): SoundSettings {
   return settings;
 }
 
+// Сцены используют тот же выход, что и остальные уведомления. Сцене нельзя
+// закрывать общий контекст при завершении или переносе в отдельное окно.
+export function gameAudioContext() {
+  return audioCtx();
+}
+
+const masterListeners = new Set<() => void>();
+export function watchSoundSettings(listener: () => void): () => void {
+  masterListeners.add(listener);
+  return () => { masterListeners.delete(listener); };
+}
+
 export function setSoundSettings(next: SoundSettings): void {
   settings = next;
+  for (const refresh of masterListeners) refresh();
   for (const refresh of wheelOutputs) refresh();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
