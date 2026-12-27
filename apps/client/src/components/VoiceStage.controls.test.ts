@@ -17,6 +17,7 @@ import * as stageLayoutRules from '../stageLayoutRules';
 import * as voiceRules from '../voiceRules';
 import * as streamPipRules from '../streamPipRules';
 import * as pendingWatchRules from '../pendingWatch';
+import { StreamZoom } from './StreamZoom';
 
 const source = readFileSync(new URL('./VoiceChannelView.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const volumeSource = readFileSync(new URL('./StreamVolumeControl.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -92,6 +93,7 @@ async function fixture(component: 'VoiceChannelView' | 'ScreenViewer' | 'CameraV
     selfMuted: false, selfDeafened: false, leaveVoice: noop };
   const icon = ({ name }: { name: string }) => React.createElement('i', { 'data-icon': name });
   const deps: Record<string, unknown> = {
+    './StreamZoom': { StreamZoom },
     './Activities': { ActivitiesButton: () => null, ActivitiesHost: () => null, DuelCard: () => null },
     react: React, 'react/jsx-runtime': jsx,
     '@livekit/components-react': { useParticipants: () => [peer, companion,

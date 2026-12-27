@@ -8,6 +8,7 @@ import * as ReactDom from 'react-dom';
 import ts from 'typescript';
 import * as rules from '../streamPipRules';
 import * as quality from '../streamQuality';
+import { StreamZoom } from './StreamZoom';
 import { React, environment, mutate } from './R171.phoneHarness';
 
 const source = readFileSync(new URL('./StreamPipView.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -50,6 +51,7 @@ async function fixture(check: (f: {
     const closeMenu = () => { menuCloses++; order.push('close-menu'); };
     const useStore = Object.assign((select: (s: typeof state) => unknown) => select(state), { getState: () => state });
     const dependencies: Record<string, unknown> = {
+      './StreamZoom': { StreamZoom },
       react: React, 'react/jsx-runtime': jsx, 'react-dom': ReactDom,
       '@livekit/components-react': {
         useTracks: (input: { source: string }[], options?: { onlySubscribed?: boolean }) => {

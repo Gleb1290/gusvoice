@@ -25,6 +25,7 @@ import { toast, toastError } from '../toast';
 import { MenuItem, MenuSection } from './ContextMenu';
 import { Icon } from './Icon';
 import { StreamVolumeControl, useStreamVolumePop } from './StreamVolumeControl';
+import { StreamZoom } from './StreamZoom';
 import { returnToVoice } from './VoicePanel';
 
 export { closeStreamPip, removeFromStreamPip };
@@ -295,7 +296,9 @@ function StreamPipTile({
         onFocus();
       }}
     >
-      <VideoTrack trackRef={track} className="screen-video" />
+      <StreamZoom key={sid}>
+        <VideoTrack trackRef={track} className="screen-video" />
+      </StreamZoom>
       <div className="screen-controls" onClick={stop} onDoubleClick={stop}>
         <span className="screen-title">
           <Icon name="screen-share" size={16} /> <span className="screen-title-text">{name}</span>

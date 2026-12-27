@@ -51,6 +51,7 @@ import { useUserMenu, type UserMenuTarget } from './UserContextMenu';
 import { avatarFromMetadata, useLiveSpeaking, useParticipantFlags } from './VoiceParticipants';
 import { useUserAudio } from '../localUserAudio';
 import { StreamTipFeed } from './StreamTipFeed';
+import { StreamZoom } from './StreamZoom';
 import { StreamVolumeControl, useStreamVolumePop } from './StreamVolumeControl';
 import { removeFromStreamPip, StreamPipButton, StreamPipStub } from './StreamPipView';
 import { PENDING_WATCH_TIMEOUT_MS, matchPendingWatch } from '../pendingWatch';
@@ -504,7 +505,9 @@ function ScreenViewer({
       aria-label={`Показ экрана: ${name}`}
       onClick={reveal.onClick}
     >
-      {inPip ? <StreamPipStub id={track.participant.identity} /> : <VideoTrack trackRef={track} className="screen-video" />}
+      <StreamZoom key={watchSid} disabled={inPip || track.participant.isLocal}>
+        {inPip ? <StreamPipStub id={track.participant.identity} /> : <VideoTrack trackRef={track} className="screen-video" />}
+      </StreamZoom>
       {/* Подсказки «кто кого» — иначе при открытом стриме о типах в канале не узнать вовсе. */}
       <StreamTipFeed />
       <div className="screen-controls">

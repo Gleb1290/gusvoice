@@ -75,6 +75,7 @@ function fixture(mobile = true, muted = true, mutation?: Mutation, browser = fal
     require: forbidden('hotkeys import'), localStorage: unused('localStorage'),
   });
   const deps: Record<string, unknown> = {
+    './StreamZoom': unused('StreamZoom'),
     'react/jsx-runtime': { jsx: forbidden('render'), jsxs: forbidden('render') },
     '@gusvoice/shared': { CALL_PING_MS: 1000 },
     'livekit-client': { Room, RoomEvent: Object.fromEntries(events.map(e => [e, e])), Track: { Source: { Camera: 'camera', ScreenShare: 'screen' } },

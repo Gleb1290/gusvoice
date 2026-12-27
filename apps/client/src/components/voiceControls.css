@@ -41,3 +41,45 @@
   background: var(--bg-2);
   box-shadow: var(--sh-3);
 }
+
+.stream-zoom,
+.stream-zoom-frame {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+}
+.stream-zoom-frame > video {
+  display: block;
+}
+.stream-zoom.enlarged {
+  cursor: grab;
+  user-select: none;
+}
+.stream-zoom.enlarged:active {
+  cursor: grabbing;
+}
+.stream-zoom-reset {
+  position: absolute;
+  top: var(--sp-2);
+  left: var(--sp-2);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  min-height: 28px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: rgb(0 0 0 / 65%);
+  color: #fff;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.stream-zoom-reset:hover {
+  background: rgb(0 0 0 / 85%);
+}
+.call-screen .stream-zoom-reset {
+  left: auto;
+  right: var(--sp-2);
+}

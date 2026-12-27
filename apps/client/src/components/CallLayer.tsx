@@ -40,6 +40,7 @@ import { toastError } from '../toast';
 import { Avatar } from './Avatar';
 import { BottomSheet, SheetRow } from './BottomSheet';
 import { Icon } from './Icon';
+import { StreamZoom } from './StreamZoom';
 
 function useCallView(): CallView {
   const call = useCall((s) => s.call);
@@ -721,7 +722,11 @@ export function CallLayer({ overlay: Overlay = InlineCallOverlay }: { overlay?: 
         aria-modal="true"
         aria-label={`Звонок: ${peer.name}`}
       >
-        {remote && <TrackVideo track={remote} className={`call-remote${remoteScreen ? ' fit' : ''}`} />}
+        {remote && (
+          <StreamZoom key={remote.sid} disabled={!remoteScreen}>
+            <TrackVideo track={remote} className={`call-remote${remoteScreen ? ' fit' : ''}`} />
+          </StreamZoom>
+        )}
         {view !== 'incoming' && !ended && (
           <button type="button" className="call-min" title="Свернуть" aria-label="Свернуть" onClick={() => s.setExpanded(false)}>
             <Icon name="chevron-down" size={20} />
