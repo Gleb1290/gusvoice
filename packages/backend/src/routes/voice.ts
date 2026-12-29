@@ -168,7 +168,8 @@ export async function voiceRoutes(app: FastifyInstance): Promise<void> {
       ...(listening ? { botListeningMarker: listening.marker } : {}),
       // Bound the validity of the initial JWT; self-hosted LiveKit does not revoke it on leave.
       // The SFU can refresh the JWT for reconnects. The API itself won't issue a second move token.
-      ...(move ? { ttl: '30s' } : {}),
+      temporary: move,
+      deviceUntil: req.user!.deviceUntil,
     });
 
     if (listening) reply.header('Cache-Control', 'no-store');
@@ -197,7 +198,9 @@ export async function voiceRoutes(app: FastifyInstance): Promise<void> {
 
     const [user] = await db.select().from(users).where(eq(users.id, req.user!.sub)).limit(1);
     const room = roomForChannel(channelId);
-    const token = await createScreenShareToken({ userId: user.id, name: user.displayName, room });
+    const token = await createScreenShareToken({
+      userId: user.id, name: user.displayName, room, deviceUntil: req.user!.deviceUntil,
+    });
 
     const res: VoiceTokenResponse = { url: env.livekit.urlExternal, token, room };
     return res;

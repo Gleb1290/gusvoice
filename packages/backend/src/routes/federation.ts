@@ -19,7 +19,7 @@ import {
   serializeConvGroupsList,
   fedId,
 } from '@gusvoice/shared';
-import { bumpTokenGeneration, requireAuth, requireSuperAdmin } from '../auth.js';
+import { requireAuth, requireSuperAdmin } from '../auth.js';
 import { db } from '../db/index.js';
 import { federationPeerUsers, users } from '../db/schema.js';
 import { eq, inArray } from 'drizzle-orm';
@@ -45,7 +45,7 @@ import { contactsOfPeer } from '../federation/guestAccess.js';
 import { quotaOf, resetQuota, setQuota } from '../federation/guestQuota.js';
 import { acceptIdentity } from '../federation/guestHost.js';
 import { previewForPeer, previewInvite } from '../federation/invitePreview.js';
-import { REVOCATION_PAGE_MAX, revocationsSince } from '../federation/guestRevocation.js';
+import { endGuestAccess, REVOCATION_PAGE_MAX, revocationsSince } from '../federation/guestRevocation.js';
 import { changesForPeer, exportForPeer, groupsForPeer } from '../federation/convChanges.js';
 import { acceptConvOpen } from '../federation/convOpen.js';
 import { guestMembershipsOf, membershipsForPeer } from '../federation/guestMembership.js';
@@ -734,7 +734,7 @@ export async function federationRoutes(app: FastifyInstance): Promise<void> {
     mine.post('/fed/guest-session/end', async (req, reply) => {
       const [me] = await db.select().from(users).where(eq(users.id, req.user!.sub)).limit(1);
       if (!me?.homeInstanceId) return reply.code(403).send({ error: FED_ERRORS.guestForbidden });
-      const gen = await bumpTokenGeneration(me.id);
+      const gen = await endGuestAccess(me.id);
       return { ok: true, gen };
     });
 

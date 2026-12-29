@@ -203,7 +203,8 @@ export async function unreadSummary(userId: string): Promise<UnreadSummary> {
   // Личка: то же правило, что в `GET /dm`, но наружу отдаём только числа — беседы фоновому
   // инстансу не нужны, а их список тянет за собой профили собеседников. С шага 1б — по беседам
   // (`conversations.unreadCounts`): точное «прочитано до», без окна 14 дней.
-  const dmCounts = await unreadCounts(userId, await myConversationIds(userId));
+  // Фоновый значок «Сообщения» совпадает с основным списком на клиенте, без архива.
+  const dmCounts = await unreadCounts(userId, await myConversationIds(userId, true));
   for (const n of dmCounts.values()) {
     if (n <= 0) continue;
     out.dms += 1;

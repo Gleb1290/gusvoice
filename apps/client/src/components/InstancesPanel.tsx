@@ -10,9 +10,55 @@ import {
 import { adoptActiveInstance, switchInstance } from '../instanceSwitch';
 import { confirmAction } from '../confirm';
 import { useStore } from '../store';
+import { unifiedClientEnabled, useConnectionStates } from '../unifiedClient';
+import { accountHome } from '../connectionRules';
+import { GuestPushSettings } from './GuestPushSettings';
 import { Avatar } from './Avatar';
 import { Icon } from './Icon';
 import { AddInstanceModal } from './AddInstanceModal';
+
+/** Формы безопасности говорят только с домом. Переключаем панель явным действием,
+ * после подтверждения личности. Сетевой сбой не мешает настраивать само устройство. */
+export function HomeAccountLink({ entry }: { entry: 'profile' | 'privacy' | 'notif' }) {
+  const states = useConnectionStates();
+  const home = accountHome(readInstances(), activeInstanceId());
+  const status = home && states.get(home.id);
+  const current = home?.id === activeInstanceId();
+  const online = home?.token && status === 'ready';
+  const waiting = !status || status === 'checking';
+  const name = home?.displayName || 'Мой аккаунт';
+  async function signOut() {
+    const confirmed = await confirmAction({
+      title: 'Выйти из аккаунта на этом устройстве?',
+      body: 'Сохранённые подключения этого аккаунта будут удалены. Для нового входа понадобится связь с домашним сервером.',
+      confirmLabel: 'Выйти',
+    });
+    const owner = accountHome(readInstances(), activeInstanceId());
+    if (!confirmed || !owner || owner.id !== home?.id || owner.userId !== home.userId) return;
+    await useStore.getState().logout();
+    location.reload();
+  }
+  async function open() {
+    const owner = accountHome(readInstances(), activeInstanceId());
+    if (!home || home.id !== owner?.id || home.userId !== owner.userId || !owner.token) return;
+    await switchInstance(owner.id);
+    const state = useStore.getState();
+    if (activeInstanceId() === owner.id && state.user?.id === home.userId && !state.user?.homeInstance)
+      state.setSettingsOpen(true, entry);
+  }
+  return (
+    <div className="settings-pane">
+      <div className="settings-group-label">{name} {home && <bdi dir="ltr">· {serverHost(home.apiUrl)}</bdi>}</div>
+      <p className="muted" role="status">{!home || !home.token || status === 'expired' || status === 'denied'
+        ? 'Для изменения данных аккаунта подтвердите вход на домашнем сервере.'
+        : status === 'offline' ? 'Домашний сервер временно недоступен. Настройки аккаунта вернутся после подключения.'
+        : waiting || current ? 'Подключаемся к домашнему серверу…'
+        : 'Эти параметры хранятся на домашнем сервере. Во время перехода голосовая связь сохранится.'}</p>
+      {!current && online && <button type="button" className="primary" onClick={() => void open()}>Открыть настройки аккаунта</button>}
+      {entry === 'profile' && home && <p><button type="button" className="leave" onClick={() => void signOut()}>Выйти из аккаунта</button></p>}
+    </div>
+  );
+}
 
 /**
  * «Мои инстансы» в настройках (раздел «Федерация») — бывший переключатель внизу рейла (#7).
@@ -62,8 +108,8 @@ export function InstancesPanel({ onClose }: { onClose: () => void }) {
       title: `Убрать «${inst.name}» из приложения?`,
       body:
         'Аккаунт на том инстансе останется — вы просто выйдете из него на этом устройстве. Вернуть можно в любой момент ' +
-        'кнопкой «Добавить инстанс».' +
-        (guests > 0 ? ' Гостевые входы через этот аккаунт тоже закроются.' : ''),
+        (unifiedClientEnabled() ? 'кнопкой «Добавить другой аккаунт».' : 'кнопкой «Добавить инстанс».') +
+        (guests > 0 ? ' Сохранённые подключения этого аккаунта тоже удалятся.' : ''),
       confirmLabel: 'Убрать',
     });
     if (!ok) return;
@@ -86,12 +132,12 @@ export function InstancesPanel({ onClose }: { onClose: () => void }) {
   return (
     <div className="settings-pane">
       <div className="settings-group-label" id="set-g-instances">
-        Мои инстансы
+        {unifiedClientEnabled() ? 'Аккаунты на устройстве' : 'Мои инстансы'}
       </div>
       <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
-        Инстанс — отдельный сервер GusVoice со своими аккаунтами: свой у вас, свой может быть у друзей. Если у вас есть
-        аккаунт на другом инстансе, добавьте его сюда — его серверы встанут в левую колонку отдельной группой, и
-        переходить между инстансами можно прямо оттуда, как между серверами. Здесь — добавить, переименовать или убрать.
+        {unifiedClientEnabled()
+          ? 'Для входа по приглашению достаточно текущего аккаунта. При смене аккаунта завершатся голосовой звонок и показ экрана.'
+          : 'Добавьте аккаунт другого инстанса. Его серверы появятся в левой колонке отдельной группой. Здесь можно переключать аккаунты, переименовывать и убирать записи.'}
       </div>
 
       <ul className="inst-list inst-list-settings">
@@ -136,7 +182,7 @@ export function InstancesPanel({ onClose }: { onClose: () => void }) {
               {renaming !== inst.id && (
                 <span className="inst-row-actions">
                   {!here && (
-                    <button type="button" title="Перейти в этот инстанс" onClick={() => void goTo(inst.id)}>
+                    <button type="button" title={unifiedClientEnabled() ? 'Сменить аккаунт' : 'Перейти в этот инстанс'} onClick={() => void goTo(inst.id)}>
                       <Icon name="chevron-right" size={15} />
                     </button>
                   )}
@@ -167,8 +213,9 @@ export function InstancesPanel({ onClose }: { onClose: () => void }) {
 
       <button type="button" className="inst-add" onClick={() => setAdding(true)}>
         <Icon name="plus" size={16} />
-        Добавить инстанс
+        {unifiedClientEnabled() ? 'Добавить другой аккаунт' : 'Добавить инстанс'}
       </button>
+      {!unifiedClientEnabled() && <GuestPushSettings />}
 
       {adding && (
         <AddInstanceModal

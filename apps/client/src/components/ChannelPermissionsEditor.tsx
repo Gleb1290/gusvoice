@@ -13,7 +13,9 @@ import { OverwriteEditor, type OverwriteSource, TEXT_PERMS, VOICE_PERMS } from '
  */
 export function ChannelPermissionsEditor({ channel }: { channel: Channel; onChanged?: () => void }) {
   const roles = useStore((state) => state.bootstrap?.roles);
-  const roleNames = new Map(roles?.map((role) => [role.id, role.isEveryone ? '@everyone' : role.name]));
+  const roleNames = new Map(roles?.map((role) => [
+    role.id, role.isEveryone ? '@everyone' : role.isGuests ? 'Участники с других площадок' : role.name,
+  ]));
   const [revision, setRevision] = useState(0);
   const source: OverwriteSource = {
     serverId: channel.serverId,

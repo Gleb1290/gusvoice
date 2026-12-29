@@ -20,8 +20,7 @@ import { db } from '../db/index.js';
 import { memberChanged } from '../memberEvents.js';
 import { federationReports, instanceBans, serverMembers, users } from '../db/schema.js';
 import { env } from '../env.js';
-import { bumpTokenGeneration } from '../auth.js';
-import { removeFromOtherRooms } from '../livekit.js';
+import { endGuestAccess } from './guestRevocation.js';
 import { publishToUser } from '../realtime.js';
 import { banActive, mergeReportReason } from './guestRules.js';
 import { announceMembership } from './guestMembership.js';
@@ -98,9 +97,7 @@ export async function banInstanceUser(input: {
     .from(serverMembers)
     .where(eq(serverMembers.userId, shadow.id));
 
-  await bumpTokenGeneration(shadow.id);
-  await removeFromOtherRooms(shadow.id, '').catch(() => {});
-  await removeFromOtherRooms(`${shadow.id}#screen`, '').catch(() => {});
+  await endGuestAccess(shadow.id);
 
   /**
    * 🔴 Членства СНИМАЮТСЯ (`removed`), а не закрываются: это не решение про сервер, как в §5.3.1, а

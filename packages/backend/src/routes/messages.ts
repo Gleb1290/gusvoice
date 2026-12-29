@@ -53,6 +53,7 @@ export async function messageRoutes(app: FastifyInstance): Promise<void> {
       .object({
         before: z.string().datetime().optional(),
         beforeId: z.string().min(1).max(64).optional(),
+        clientId: z.guid().optional(),
         limit: z.coerce.number().int().min(1).max(100).default(50),
       })
       .parse(req.query);
@@ -80,11 +81,16 @@ export async function messageRoutes(app: FastifyInstance): Promise<void> {
         ? and(eq(messages.channelId, channelId), lt(messages.createdAt, new Date(query.before)))
         : eq(messages.channelId, channelId);
 
+    // У каждого автора своё пространство ключей. Чужой ключ не подтверждает доставку,
+    // даже если оба участника видят этот канал. Право чтения проверено выше.
+    const filter = query.clientId
+      ? and(where, eq(messages.authorId, req.user!.sub), eq(messages.clientId, query.clientId))
+      : where;
     const rows = await db
       .select({ m: messages, u: users })
       .from(messages)
       .innerJoin(users, eq(messages.authorId, users.id))
-      .where(where)
+      .where(filter)
       .orderBy(desc(messages.createdAt), desc(messages.id))
       .limit(query.limit);
 
@@ -98,15 +104,16 @@ export async function messageRoutes(app: FastifyInstance): Promise<void> {
       list.map((r) => r.m.id),
       req.user!.sub,
     );
-    return list.map((r) =>
-      serializeMessage({
+    return list.map((r) => ({
+      ...serializeMessage({
         ...r.m,
         author: r.u,
         reactions: reactions.get(r.m.id) ?? [],
         replyTo: r.m.replyToId ? (replies.get(r.m.replyToId) ?? null) : null,
         poll: pollMap.get(r.m.id) ?? null,
       }),
-    );
+      ...(r.m.authorId === req.user!.sub && r.m.clientId ? { clientId: r.m.clientId } : {}),
+    }));
   });
 
   // Search messages across the server's channels the user may read. Cursor: ?before=<ISO>.

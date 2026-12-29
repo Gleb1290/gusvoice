@@ -3,7 +3,7 @@ import { MAX_VOLUME, useUserAudio } from '../localUserAudio';
 import { customStatusVisible, effectiveDot } from '../status';
 import { useStore } from '../store';
 import { toastError } from '../toast';
-import { dmBlockText, serverFedDm } from '../dmRules';
+import { dmBlockText, memberAddress, serverFedDm } from '../dmRules';
 import { Avatar } from './Avatar';
 import { AvatarZoom } from './AvatarZoom';
 import { BottomSheet } from './BottomSheet';
@@ -51,9 +51,10 @@ export function MemberProfileSheet({ member, onClose }: { member: ServerMemberIn
   const volFill = audio.muted ? 0 : (audio.volume / MAX_VOLUME) * 100;
   const volTrack = `linear-gradient(90deg, var(--accent) ${volFill}%, var(--bg-3) ${volFill}%)`;
 
-  // Одно правило на все места, где предлагается написать (§5.8): запрет двусторонний, и гостю
-  // нужен СВОЙ текст — он про него самого, а не про собеседника.
-  const dmBlocked = dmBlockText(me?.homeInstance, member.user.homeInstance, useStore((s) => serverFedDm(s.serverFeatures)));
+  const domain = useStore((s) => s.currentSite?.().domain);
+  const blocked = useStore((s) => s.blockedUsers.some((u) => u.id === member.user.id));
+  const fed = useStore((s) => serverFedDm(s.serverFeatures));
+  const dmBlocked = blocked ? 'Сначала разблокируйте участника.' : dmBlockText(me?.homeInstance, member.user.homeInstance, fed, true);
 
   const dm = () => {
     onClose();
@@ -84,7 +85,7 @@ export function MemberProfileSheet({ member, onClose }: { member: ServerMemberIn
           <span className="mps-name">{name}</span>
           {isSelf && <span className="mps-badge">это вы</span>}
         </div>
-        <div className="mps-handle">@{member.user.username}</div>
+        <div className="mps-handle">{memberAddress(member.user, domain)}</div>
         <GuestLine home={member.user.homeInstance} />
         {custom && (
           <div className="mps-custom">

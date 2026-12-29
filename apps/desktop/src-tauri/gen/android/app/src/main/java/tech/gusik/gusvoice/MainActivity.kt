@@ -287,6 +287,17 @@ class MainActivity : TauriActivity() {
     val channelId = intent?.getStringExtra(UnifiedPushReceiver.EXTRA_CHANNEL).orEmpty()
     val serverId = intent?.getStringExtra(UnifiedPushReceiver.EXTRA_SERVER).orEmpty()
     val instanceId = intent?.getStringExtra(UnifiedPushReceiver.EXTRA_INSTANCE).orEmpty()
+    // Уведомление могло остаться в шторке после выхода. Проверяем разрешение и при тапе,
+    // и при выдаче ссылки WebView, чтобы отложенный переход не достался новой учётке.
+    if (intent?.hasExtra(UnifiedPushReceiver.EXTRA_GUEST_DEVICE) == true) {
+      val device = intent.getStringExtra(UnifiedPushReceiver.EXTRA_GUEST_DEVICE).orEmpty()
+      if (dmId.isEmpty() && !intent.hasExtra(CallNotifier.EXTRA_ANSWER) &&
+        GuestPushRoutes.validTap(this, device, instanceId, serverId, channelId)) {
+        getSharedPreferences(UnifiedPushReceiver.PREFS, MODE_PRIVATE).edit()
+          .putString(UnifiedPushReceiver.KEY_DEEPLINK, "guest:$device:$instanceId:$serverId:$channelId").apply()
+      }
+      return
+    }
     // Тап по уведомлению беседы (Р1, G17): уведомление снято (`autoCancel`) — забыть и его историю, иначе следующий пуш
     // покажет уже увиденные сообщения.
     if (dmId.isNotEmpty()) ConversationNotifier.clear(this, dmId)
@@ -730,7 +741,7 @@ class MainActivity : TauriActivity() {
         prefs.edit().putString(PushDistributorService.KEY_TOPIC, topic).apply()
       }
       prefs.edit().putString(PushDistributorService.KEY_NTFY_BASE, base).apply()
-      runOnUiThread { PushDistributorService.start(this@MainActivity) }
+      runOnUiThread { PushDistributorService.refresh(this@MainActivity) }
       return "$base/$topic"
     }
 
@@ -760,12 +771,27 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun disableEmbeddedPush() {
-      runOnUiThread { PushDistributorService.stop(this@MainActivity) }
       getSharedPreferences(UnifiedPushReceiver.PREFS, MODE_PRIVATE).edit()
         .remove(PushDistributorService.KEY_NTFY_BASE)
         .remove(PushDistributorService.KEY_TOPIC)
         .apply()
+      runOnUiThread { PushDistributorService.refresh(this@MainActivity) }
     }
+
+    @JavascriptInterface
+    fun prepareGuestPush(deviceId: String, instanceId: String, ntfyBase: String): String = try {
+      GuestPushRoutes.prepare(applicationContext, deviceId, instanceId, ntfyBase)
+    } catch (_: Exception) { "" }
+
+    @JavascriptInterface
+    fun setGuestPushRoutes(json: String): Boolean = try {
+      GuestPushRoutes.replace(applicationContext, json)
+    } catch (_: Exception) { false }
+
+    @JavascriptInterface
+    fun hasGuestPushRoute(deviceId: String, instanceId: String, until: String): Boolean = try {
+      GuestPushRoutes.confirmed(applicationContext, deviceId, instanceId, until.toLong())
+    } catch (_: Exception) { false }
 
     // Ключи шифрования пуша этого телефона (#213, WebPush): открытый ключ и секрет для регистрации на
     // бэкенде. Закрытый ключ остаётся в `PushCrypto`. "" — не вышло создать ключи (регистрация без них).
@@ -801,6 +827,11 @@ class MainActivity : TauriActivity() {
       val prefs = getSharedPreferences(UnifiedPushReceiver.PREFS, MODE_PRIVATE)
       val link = prefs.getString(UnifiedPushReceiver.KEY_DEEPLINK, "") ?: ""
       if (link.isNotEmpty()) prefs.edit().remove(UnifiedPushReceiver.KEY_DEEPLINK).apply()
+      if (link.startsWith("guest:")) {
+        val parts = link.split(':')
+        if (parts.size != 5 || !GuestPushRoutes.validTap(applicationContext, parts[1], parts[2], parts[3], parts[4])) return ""
+        return "fed:" + parts.drop(2).joinToString(":")
+      }
       return link
     }
   }

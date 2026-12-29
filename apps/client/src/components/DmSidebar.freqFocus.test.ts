@@ -39,7 +39,10 @@ async function scene(phone: boolean, raw = source, alreadyFocused = false) {
     // Строки бесед вне контракта поиска изолированы на границе memo; состояние/refs/эффекты самого Sidebar настоящие.
     react: { ...React, memo: () => nil }, 'react/jsx-runtime': jsx,
     '../store': { useStore }, '../hotkeys': { isMobile: () => phone, isTauri: () => false },
-    '../phoneLayout': { usePhoneLayout: () => phone }, '../peerName': { usePeerName: () => (_id: string, name: string) => name },
+    '../phoneLayout': { usePhoneLayout: () => phone }, '../peerName': {
+      usePeerName: () => (_id: string, name: string) => name,
+      dmPeerLabel: (dm: typeof dms[number]) => dm.otherUser.displayName,
+    },
     '../dmListRules': lists, '../convSyncRules': sync, '../dmListSearchRules': search, '../dmFolderView': folders, '../dmRules': dmRules,
     '../dmCompose': { useDmCompose: () => ({ open: false }), closeDmCompose: noop },
     '../dmFolders': { useDmFolders: (pick: (s: { activeId: null }) => unknown) => pick({ activeId: null }) },

@@ -79,6 +79,13 @@ async function setStatus(status: 'online' | 'away') {
   if (!user || (pending?.id === user.id && pending.epoch === epoch)) return;
   const request = pending = { id: user.id, epoch };
   try {
+    if (user.homeInstance) {
+      const { saveAccountStatus } = await import('./accountProfile');
+      const now = useStore.getState();
+      if (now.instanceEpoch === epoch && now.user?.id === user.id && now.user.status === user.status &&
+          now.user.statusAuto === user.statusAuto) await saveAccountStatus({ status, auto: true });
+      return;
+    }
     const u = await api.setStatus({ status, auto: true });
     // В другом инстансе даже id может совпасть. Более новое self.status также имеет приоритет.
     useStore.setState((s) => s.instanceEpoch === epoch && s.user?.id === user.id &&

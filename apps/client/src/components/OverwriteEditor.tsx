@@ -107,6 +107,9 @@ export function OverwriteEditor({
   });
   const [error, setError] = useState<string | null>(null);
   const everyone = roles.find((r) => r.isEveryone);
+  const memberName = ({ user }: ServerMemberInfo) => user.homeInstance
+    ? `${user.displayName} (@${user.username}) · ${user.homeInstance.domain || 'Площадка не подтверждена'}`
+    : user.displayName;
 
   function updateRow(key: string, row: Row | null) {
     const next = new Map(currentRows.current);
@@ -147,9 +150,10 @@ export function OverwriteEditor({
   const nameFor = (o: Target) => {
     if (o.targetType === 'role') {
       const r = roles.find((x) => x.id === o.targetId);
-      return r?.isEveryone ? '@everyone' : r?.name ?? 'роль';
+      return r?.isEveryone ? '@everyone' : r?.isGuests ? 'Участники с других площадок' : r?.name ?? 'роль';
     }
-    return members.find((m) => m.user.id === o.targetId)?.user.displayName ?? 'участник';
+    const member = members.find((m) => m.user.id === o.targetId);
+    return member ? memberName(member) : 'участник';
   };
 
   function ensureSameSession() {
@@ -322,13 +326,13 @@ export function OverwriteEditor({
           options={[
             ...addableRoles.map((r) => ({
               value: `r:${r.id}`,
-              label: r.isEveryone ? '@everyone' : r.name,
+              label: r.isEveryone ? '@everyone' : r.isGuests ? 'Участники с других площадок' : r.name,
               dot: r.color ? roleHex(r.color) : undefined,
               group: 'Роли',
             })),
             ...addableMembers.map((m) => ({
               value: `m:${m.user.id}`,
-              label: m.user.displayName,
+              label: memberName(m),
               group: 'Участники',
             })),
           ]}

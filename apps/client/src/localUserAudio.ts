@@ -1,8 +1,8 @@
 /**
  * Per-user, client-only audio preferences — persisted across sessions so you never have to
- * re-set someone's volume on each app launch. Keyed by userId (which is the LiveKit participant
- * identity). Two independent knobs:
- *   - volume: 0..2 (1 = 100%, >1 boosts) — applied via RemoteParticipant.setVolume()
+ * re-set someone's volume on each app launch. Keyed by room host and LiveKit participant identity.
+ * Two independent knobs:
+ *   - volume: 0..2 (1 = 100%, >1 boosts) — applied to the microphone track
  *   - muted:  locally silence this user regardless of volume ("заглушить только для себя"),
  *             distinct from a server-side mute (which RowActions/moderation handles).
  * The effective gain handed to LiveKit is 0 when locally muted, else `volume`.
@@ -12,121 +12,20 @@ import type { Participant } from 'livekit-client';
 import { ParticipantEvent, Track } from 'livekit-client';
 import { activeInstanceId } from './config';
 import { scopedGetItem, scopedSetItem } from './instanceScope';
-import { scopedStorageKey } from './instanceScopeRules';
+import { createUserAudioPreferences } from './userAudioPreferences';
+export { MAX_VOLUME } from './userAudioPreferences';
 
-/** Ключ ПО ИНСТАНСУ (F0 #139): здесь id пользователей, а они принадлежат инстансу — `instanceScopeRules.ts`. */
-const KEY = 'gv_user_audio';
-export const MAX_VOLUME = 2;
-
-type Pref = { volume?: number; muted?: boolean };
-type Store = Record<string, Pref>;
-
-let cache: Store | null = null;
-const listeners = new Set<(userId: string) => void>();
-
-function load(): Store {
-  if (cache) return cache;
-  try {
-    cache = JSON.parse(scopedGetItem(KEY) || '{}') as Store;
-  } catch {
-    cache = {};
-  }
-  return cache;
-}
-
-function persist() {
-  try {
-    // drop entries that are back at defaults so the blob doesn't grow unbounded
-    const s = cache ?? {};
-    for (const [id, p] of Object.entries(s)) {
-      if (!p.muted && (p.volume === undefined || p.volume === 1)) delete s[id];
-    }
-    scopedSetItem(KEY, JSON.stringify(s));
-  } catch {
-    /* storage full / unavailable — keep in-memory cache */
-  }
-}
-
-function emit(userId: string) {
-  for (const l of listeners) l(userId);
-}
-
-/**
- * Забыть кеш под ДРУГОЙ инстанс (§5.7): здесь громкости по id людей, а люди принадлежат инстансу.
- * Слушателям говорим пустым id — «изменилось всё», это их же соглашение для общих пересчётов.
- */
-export function reloadUserAudio(): void {
-  cache = null;
-  emit('');
-}
-
-export function getUserVolume(userId: string): number {
-  return load()[userId]?.volume ?? 1;
-}
-
-export function isUserMuted(userId: string): boolean {
-  return !!load()[userId]?.muted;
-}
-
-/** Gain to hand LiveKit: 0 when locally muted, else the stored volume (default 1). */
-export function effectiveGain(userId: string): number {
-  const p = load()[userId];
-  if (!p) return 1;
-  if (p.muted) return 0;
-  return p.volume ?? 1;
-}
-
-export function setUserVolume(userId: string, volume: number) {
-  const s = load();
-  const v = Math.max(0, Math.min(MAX_VOLUME, volume));
-  s[userId] = { ...s[userId], volume: v };
-  persist();
-  emit(userId);
-}
-
-export function setUserMuted(userId: string, muted: boolean) {
-  const s = load();
-  s[userId] = { ...s[userId], muted };
-  persist();
-  emit(userId);
-}
-
-export function toggleUserMuted(userId: string): boolean {
-  const next = !isUserMuted(userId);
-  setUserMuted(userId, next);
-  return next;
-}
-
-export function resetUserVolume(userId: string) {
-  setUserVolume(userId, 1);
-}
-
-export function subscribeUserAudio(fn: (userId: string) => void): () => void {
-  listeners.add(fn);
-  return () => {
-    listeners.delete(fn);
-  };
-}
-
-/**
- * Громкость человека в комнате голоса, который идёт на ДРУГОМ инстансе (01.10: смотрим дом, сидим у соседа). Кеш
- * модуля — про активный инстанс, а люди в комнате — с инстанса голоса: без этого переход подставил бы им чужие
- * громкости, и все приглушённые в живом звонке зазвучали бы на 100 %. Читаем прямо из хранилища, без кеша — их
- * в этот момент никто не правит (ползунки комнаты на экране только у её инстанса).
- */
-function gainOn(instanceId: string, userId: string): number {
-  try {
-    const p = (JSON.parse(localStorage.getItem(scopedStorageKey(KEY, instanceId)) || '{}') as Store)[userId];
-    if (!p) return 1;
-    return p.muted ? 0 : (p.volume ?? 1);
-  } catch {
-    return 1;
-  }
-}
-
-export function userPlaybackGain(userId: string, instanceId?: string | null): number {
-  return instanceId && instanceId !== activeInstanceId() ? gainOn(instanceId, userId) : effectiveGain(userId);
-}
+const preferences = createUserAudioPreferences({ activeInstanceId, scopedGetItem, scopedSetItem });
+export const reloadUserAudio = preferences.reload;
+export const subscribeUserAudio = preferences.subscribe;
+export const getUserVolume = (userId: string, instanceId?: string | null) => preferences.bind(userId, instanceId).volume;
+export const isUserMuted = (userId: string, instanceId?: string | null) => preferences.bind(userId, instanceId).muted;
+export const effectiveGain = (userId: string, instanceId?: string | null) => preferences.bind(userId, instanceId).gain;
+export const userPlaybackGain = effectiveGain;
+export const setUserVolume = (userId: string, v: number, instanceId?: string | null) => preferences.bind(userId, instanceId).setVolume(v);
+export const setUserMuted = (userId: string, muted: boolean, instanceId?: string | null) => preferences.bind(userId, instanceId).setMuted(muted);
+export const toggleUserMuted = (userId: string, instanceId?: string | null) => preferences.bind(userId, instanceId).toggleMuted();
+export const resetUserVolume = (userId: string, instanceId?: string | null) => preferences.bind(userId, instanceId).reset();
 
 /**
  * Push the stored gain onto a live LiveKit participant (no-op for local/unsupported).
@@ -164,38 +63,31 @@ export function applyUserAudio(p: Participant, instanceId?: string | null) {
  * pref changes and when their audio track (re)subscribes — so a volume set before they joined,
  * or before their mic published, still takes effect.
  */
-export function useApplyUserAudio(p: Participant) {
+export function useApplyUserAudio(p: Participant, instanceId?: string | null) {
   useEffect(() => {
     if (p.isLocal) return;
-    const reapply = () => applyUserAudio(p);
+    const reapply = () => applyUserAudio(p, instanceId);
     reapply();
     const unsub = subscribeUserAudio((id) => {
-      if (id === p.identity) reapply();
+      if (!id || id === p.identity) reapply();
     });
     p.on(ParticipantEvent.TrackSubscribed, reapply).on(ParticipantEvent.TrackPublished, reapply);
     return () => {
       unsub();
       p.off(ParticipantEvent.TrackSubscribed, reapply).off(ParticipantEvent.TrackPublished, reapply);
     };
-  }, [p]);
+  }, [p, instanceId]);
 }
 
 /** Reactive view of one user's stored audio prefs, for menu UI. */
-export function useUserAudio(userId: string) {
+export function useUserAudio(userId: string, instanceId?: string | null) {
   const [, tick] = useState(0);
   useEffect(
     () =>
       subscribeUserAudio((id) => {
-        if (id === userId) tick((t) => t + 1);
+        if (!id || id === userId) tick((t) => t + 1);
       }),
     [userId],
   );
-  return {
-    volume: getUserVolume(userId),
-    muted: isUserMuted(userId),
-    setVolume: (v: number) => setUserVolume(userId, v),
-    setMuted: (m: boolean) => setUserMuted(userId, m),
-    toggleMuted: () => toggleUserMuted(userId),
-    reset: () => resetUserVolume(userId),
-  };
+  return preferences.bind(userId, instanceId);
 }

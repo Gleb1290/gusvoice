@@ -1,19 +1,19 @@
 import { CAP_CONV1, FEATURE_CONV2, FEATURE_FEDM1, FEATURE_FEDM4, FEATURE_USERS1, parseRemoteHandle } from '@gusvoice/shared';
 import type { RemoteUserHit, User, UserSearchHit } from '@gusvoice/shared';
 
-/**
- * Кому можно написать в личку, а кому — нет, пока личка не переживает падение инстанса (#141, §5.8).
- *
- * 🔴 **Повод — приёмка 18.09.** Правило «личка с гостями выключена» было на бэкенде и в одном месте
- * интерфейса (пункт меню по ПКМ), а интерфейс обещает написать человеку ещё тремя способами: ЛКМ по
- * строке участника, карточка на телефоне и список «кому написать». Все три доходили до отказа —
- * а гость вдобавок читал на пустом экране личек «нажмите на человека, чтобы написать ему», хотя
- * ему нельзя написать НИКОМУ.
- *
- * ⚠️ Запрет ДВУСТОРОННИЙ (`dm.ts`: `other.homeInstanceId !== null || meRow?.home`): закрыта не
- * «личка с гостями», а личка, в которой хоть один — гость. Гостю поэтому нужен свой текст: он про
- * него самого, а не про собеседника.
- */
+const unsafeDomain = /[\s@/?#\\\p{Cf}]/u;
+
+// Имя площадки меняет её владелец, а отображаемое имя — сам участник.
+// Адрес берём только из учётной записи в подтверждённом ростере.
+export function memberAddress(user: Pick<User, 'username' | 'homeInstance'>, localDomain?: string): string {
+  const domain = user.homeInstance ? user.homeInstance.domain : localDomain;
+  const login = user.username.trim();
+  if (!login || /[\s@\p{Cf}]/u.test(login) ||
+      (user.homeInstance && !domain) || (domain && unsafeDomain.test(domain))) {
+    return 'Адрес не подтверждён';
+  }
+  return '@' + login + (domain ? '@' + domain : '');
+}
 
 /** Дом человека, если он гость: пусто — человек этого инстанса. Форма — как в ростере (`User`). */
 type Home = User['homeInstance'] | null;
@@ -24,7 +24,15 @@ type Home = User['homeInstance'] | null;
  * ⚠️ Возвращает готовую фразу, а не флаг: в трёх местах из четырёх её показывают как есть, и
  * собирать предложение заново в каждом значило бы получить три разных объяснения одному запрету.
  */
-export function dmBlockText(me: Home, target: Home, fedDm = false): string | null {
+export function dmBlockText(me: Home, target: Home, fedDm = false, viaHome = false): string | null {
+  // Разрешаем попытку только там, где вызывается openDmWith. Сервер подтвердит пару,
+  // а собственная площадка — возможность начать переписку.
+  if (viaHome) {
+    if (target && (!target.instanceId || !target.domain || unsafeDomain.test(target.domain))) return 'Адрес участника не подтверждён.';
+    if (me) return me.instanceId ? null : 'Подтвердите вход в свою учётку, чтобы написать.';
+    if (target && !fedDm) return 'ЛС между этими площадками недоступны.';
+    return null;
+  }
   if (me) return 'Вы здесь гость с другого инстанса — личка отсюда пока не работает. Она появится позже.';
   // Э1 (#141, `fedm1`): сервер открывает переписку с человеком связанного инстанса через его дом — отказ скажет он сам.
   if (target) return fedDm ? null : 'Личка с людьми других инстансов появится позже.';
@@ -37,6 +45,35 @@ export function dmBlockText(me: Home, target: Home, fedDm = false): string | nul
  */
 export function dmRemoteQuery(raw: string, fedDm: boolean): string | null {
   return fedDm && parseRemoteHandle(raw) ? raw.trim() : null;
+}
+
+/** У полного адреса нет запасного поиска по созвучному локальному нику. */
+export function directoryLookup(raw: string, domain: string | undefined, fed: boolean) {
+  const handle = parseRemoteHandle(raw);
+  const local = !!handle && handle.domain === domain?.toLowerCase();
+  const username = local ? handle.username : userSearchQuery(raw);
+  const remote = !local && fed && handle ? raw.trim() : null;
+  return { username, remote, exact: !!handle };
+}
+
+/** Старая выдача не должна оставаться кликабельной при изменении адреса.
+ * Если один адрес присвоен разным парам, выбирать по нему небезопасно. */
+export function directoryRecipients(rows: readonly RemoteUserHit[], query: string, domain?: string): RemoteUserHit[] {
+  const handle = parseRemoteHandle(query);
+  const prefix = userSearchQuery(query);
+  const byAddress = new Map<string, RemoteUserHit | null>();
+  for (const row of rows) {
+    if (!row.instanceId || !row.homeUserId || !row.instance?.domain || !row.username) continue;
+    const parsed = parseRemoteHandle(remoteHandle(row));
+    if (!parsed || parsed.domain === domain?.toLowerCase()) continue;
+    if (handle ? parsed.username !== handle.username || parsed.domain !== handle.domain
+      : !prefix || !parsed.username.startsWith(prefix)) continue;
+    const key = parsed.username + '@' + parsed.domain;
+    const prev = byAddress.get(key);
+    if (prev === undefined) byAddress.set(key, row);
+    else if (prev && (prev.instanceId !== row.instanceId || prev.homeUserId !== row.homeUserId)) byAddress.set(key, null);
+  }
+  return [...byAddress.values()].filter((row): row is RemoteUserHit => !!row);
 }
 
 /** Подпись человека связанного инстанса под именем: `@имя@домен`. */
@@ -131,6 +168,8 @@ export function dmComposeCandidates(p: {
     // вместо записи ростера — в ней нет `homeInstance`, и гостю предложили бы закрытую личку (`dmBlockText`).
     seen.add(u.id);
     const label = p.nameOf ? p.nameOf(u.id, u.displayName) : u.displayName;
+    // Полный адрес ищется по каталогу. Подпись контакта или псевдоним в виде чужого адреса здесь не годятся.
+    if (q.includes('@')) return;
     if (q && !u.displayName.toLowerCase().includes(q) && !label.toLowerCase().includes(q) && !u.username.toLowerCase().includes(q)) return;
     out.push(u);
   };

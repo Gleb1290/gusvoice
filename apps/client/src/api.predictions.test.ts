@@ -54,7 +54,7 @@ function predictionSource(raw: string): string {
   const configImport = only(file.statements.filter(ts.isImportDeclaration).filter(node =>
     ts.isStringLiteral(node.moduleSpecifier) && node.moduleSpecifier.text === './config'), 'импорт ./config');
   return [configImport.getText(file), fn('initialToken').getText(file), variable('token').getText(file),
-    variable('epoch').getText(file), ...['switchedAway', 'setToken', 'absorbRefresh', 'parseResponse', 'fetchWithin'].map(name => fn(name).getText(file)),
+    variable('epoch').getText(file), variable('bound').getText(file), ...['endpoint', 'activeRequest', 'switchedAway', 'setToken', 'absorbRefresh', 'parseResponse', 'fetchWithin'].map(name => fn(name).getText(file)),
     subset(transport, transportObject, [request]), subset(factory, returned.expression, methods), variable('api').getText(file)].join('\n');
 }
 

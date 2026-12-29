@@ -93,7 +93,7 @@ it('R230 потеря клика шапки обнаруживается отс�
   // Контрфакт проходит тот же whole-module загрузчик и те же DOM-действия, что оригинал.
   await check(false, 'click');
   await counterfact(async () => {
-    const anchor = 'onClick={() => setSelfProfile(true)}';
+    const anchor = 'onClick={openProfile}';
     assert.equal(source.split(anchor).length - 1, 1);
     await assert.rejects(check(false, 'click', source.replace(anchor, '')), (e: unknown) => e instanceof assert.AssertionError &&
       e.message.startsWith('R230 нажатие шапки открывает собственный профиль') &&

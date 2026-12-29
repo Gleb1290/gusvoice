@@ -48,7 +48,7 @@ export function visibleChanged(before: Set<string>, after: Set<string>): boolean
 
 export interface PresenceSessionDeps {
   /** Разобрать токен. `null` — подпись не сошлась; объект — полезные поля (`typ`). */
-  verifyToken(token: string): { typ?: string } | null;
+  verifyToken(token: string): { typ?: string; deviceUntil?: number; sub?: string; gen?: number } | null;
   /** Спросить бэкенд о видимых каналах — вместе с исходом (`revoked` / `unavailable`). */
   fetchVisible(token: string): Promise<VisibilityFetch>;
   /** Собрать снимок под этот набор видимых каналов. */
@@ -67,14 +67,40 @@ export interface PresenceSession {
   /** Токен сессии или `null`. */
   readonly token: string | null;
   channel(update: ChannelUpdate): void;
+  dispose(): void;
+  revoke(userId: string, generation: number): void;
   identify(token: string): Promise<IdentifyResult>;
   refresh(): Promise<RefreshResult>;
 }
 
 export function createPresenceSocketSession(deps: PresenceSessionDeps): PresenceSession {
   let token: string | null = null;
+  let identity: { sub: string; gen: number } | null = null;
   let visible = new Set<string>();
   let pending: Map<string, ChannelUpdate> | null = null;
+  let disposed = false;
+  let deviceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function dispose() {
+    disposed = true;
+    if (deviceTimer) clearTimeout(deviceTimer);
+    token = null;
+    identity = null;
+    visible = new Set();
+    pending = null;
+  }
+
+  // Даже при недоступности API гостевая сессия с ключом устройства обязана закрыться.
+  // Максимум Node setTimeout меньше 90 суток, поэтому каждый раз сверяемся с часами.
+  function watchDevice(until: number) {
+    if (disposed) return;
+    const left = until * 1000 - Date.now();
+    if (left <= 0) {
+      dispose();
+      return deps.close();
+    }
+    deviceTimer = setTimeout(() => watchDevice(until), Math.min(left, 2_147_483_647));
+  }
 
   // Redis reads for a snapshot take several turns. Keep only the most recent
   // update per visible channel so a late snapshot cannot undo a join or leave.
@@ -100,6 +126,12 @@ export function createPresenceSocketSession(deps: PresenceSessionDeps): Presence
   }
 
   return {
+    dispose,
+    revoke(userId, generation) {
+      if (!identity || identity.sub !== userId || identity.gen >= generation) return;
+      dispose();
+      deps.close();
+    },
     channel(update) {
       if (!visible.has(update.channelId)) return;
       if (pending) pending.set(update.channelId, update);
@@ -113,15 +145,22 @@ export function createPresenceSocketSession(deps: PresenceSessionDeps): Presence
     },
 
     async identify(candidate) {
+      if (disposed) return 'invalid-token';
       const claims = deps.verifyToken(candidate);
       if (!claims) return reject();
       // Токен-вызов второго фактора сессию не открывает (P3-7): он только для /auth/login/totp.
       if (claims.typ === '2fa') return reject();
+      identity = claims.sub ? { sub: claims.sub, gen: claims.gen ?? 0 } : null;
 
       const fetched = await deps.fetchVisible(candidate);
+      if (disposed) return 'invalid-token';
       // Отозванный токен: держать сокет открытым — значит раз в 20 секунд бить бэкенд мёртвым токеном.
       if (fetched.outcome === 'revoked') return reject();
 
+      if (deviceTimer) clearTimeout(deviceTimer);
+      deviceTimer = null;
+      if (claims.deviceUntil !== undefined) watchDevice(claims.deviceUntil);
+      if (disposed) return 'invalid-token';
       token = candidate;
       // Бэкенд недоступен именно в момент подключения — показать нечего в любом случае: сохранять
       // тут нечего, прежней видимости у этого сокета ещё не было. Снимок уйдёт пустой, а первое же
@@ -137,7 +176,9 @@ export function createPresenceSocketSession(deps: PresenceSessionDeps): Presence
      */
     async refresh() {
       if (!token) return 'not-identified';
-      const fetched = await deps.fetchVisible(token);
+      const current = token;
+      const fetched = await deps.fetchVisible(current);
+      if (current !== token) return 'unchanged';
       if (fetched.outcome === 'revoked') {
         deps.close();
         return 'revoked';

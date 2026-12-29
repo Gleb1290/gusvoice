@@ -84,9 +84,25 @@ object PushCrypto {
 
   private fun decryptOrThrow(context: Context, message: ByteArray): ByteArray? {
     val p = prefs(context)
-    val privB64 = p.getString(PREF_PRIV, null) ?: return null
-    val uaPublic = Base64.decode(p.getString(PREF_PUB, null) ?: return null, B64)
-    val authSecret = Base64.decode(p.getString(PREF_AUTH, null) ?: return null, B64)
+    return decryptRecord(
+      p.getString(PREF_PRIV, null) ?: return null,
+      p.getString(PREF_PUB, null) ?: return null,
+      p.getString(PREF_AUTH, null) ?: return null,
+      message,
+    )
+  }
+
+  /** Для гостя берём только ключи его маршрута. Ошибка никогда не ведёт к домашней расшифровке. */
+  internal fun decryptGuest(keys: JSONObject, message: ByteArray): ByteArray? = try {
+    decryptRecord(keys.getString(PREF_PRIV), keys.getString(PREF_PUB), keys.getString(PREF_AUTH), message)
+  } catch (_: Exception) {
+    null
+  }
+
+  private fun decryptRecord(privB64: String, publicB64: String, authB64: String, message: ByteArray): ByteArray? {
+    if (message.size < HEADER_MIN + TAG_LEN || message[21] != 4.toByte()) return null
+    val uaPublic = Base64.decode(publicB64, B64)
+    val authSecret = Base64.decode(authB64, B64)
     val priv = KeyFactory.getInstance("EC")
       .generatePrivate(PKCS8EncodedKeySpec(Base64.decode(privB64, B64))) as ECPrivateKey
 
@@ -130,18 +146,30 @@ object PushCrypto {
   private fun ensureKeys(context: Context) {
     val p = prefs(context)
     if (p.contains(PREF_PRIV) && p.contains(PREF_PUB) && p.contains(PREF_AUTH)) return
+    val keys = newKeyMaterial()
+    // commit, а не apply: ключ обязан лечь ДО того, как открытая часть уйдёт на бэкенд.
+    p.edit()
+      .putString(PREF_PRIV, keys.getString(PREF_PRIV))
+      .putString(PREF_PUB, keys.getString(PREF_PUB))
+      .putString(PREF_AUTH, keys.getString(PREF_AUTH))
+      .commit()
+  }
+
+  /** В мост выдаётся только регистрационный набор. Ключи разных адресатов генерируются независимо. */
+  internal fun registration(keys: JSONObject): JSONObject = JSONObject()
+    .put("p256dh", keys.getString(PREF_PUB))
+    .put("auth", keys.getString(PREF_AUTH))
+
+  internal fun newKeyMaterial(): JSONObject {
     val kp = KeyPairGenerator.getInstance("EC").run {
       initialize(ECGenParameterSpec("secp256r1"))
       generateKeyPair()
     }
     val auth = ByteArray(16).also { SecureRandom().nextBytes(it) }
-    // commit, а не apply: ключ обязан лечь ДО того, как открытая часть уйдёт на бэкенд — иначе пуш,
-    // зашифрованный этим ключом, мог бы прийти в процесс, который закрытой части ещё не видит.
-    p.edit()
-      .putString(PREF_PRIV, Base64.encodeToString(kp.private.encoded, B64))
-      .putString(PREF_PUB, Base64.encodeToString(uncompressed(kp.public as ECPublicKey), B64))
-      .putString(PREF_AUTH, Base64.encodeToString(auth, B64))
-      .commit()
+    return JSONObject()
+      .put(PREF_PRIV, Base64.encodeToString(kp.private.encoded, B64))
+      .put(PREF_PUB, Base64.encodeToString(uncompressed(kp.public as ECPublicKey), B64))
+      .put(PREF_AUTH, Base64.encodeToString(auth, B64))
   }
 
   /** Несжатая точка X9.62: 0x04 · X (32) · Y (32). `BigInteger` бывает короче или с ведущим нулём. */

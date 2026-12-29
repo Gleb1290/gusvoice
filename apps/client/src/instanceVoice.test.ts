@@ -5,7 +5,14 @@ import { describe, it } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { createStore } from 'zustand/vanilla';
+import { FED_CLOSE_REASONS } from '@gusvoice/shared';
 import * as channelRules from './channelRules';
+import * as channelNavigation from './channelNavigation';
+import * as userAudioPreferences from './userAudioPreferences';
+import * as configRules from './configRules';
+import * as connectionRules from './connectionRules';
+import * as gatewaySubs from './gatewaySubs';
+import * as gatewayTransport from './gatewayTransport';
 import { instanceFrom } from './configRules';
 import { savedEntryTargets, withEntryDeadline } from './entryRules';
 import * as convSyncRules from './convSyncRules';
@@ -269,10 +276,12 @@ describe('личная громкость комнаты другого инст
   function fixture() {
     const localStorage = storage();
     const active = 'home';
+    const scoped = scopeRules.createScopedStorage({ activeInstanceId: () => active, ...localStorage });
     const mod = load<typeof import('./localUserAudio')>('localUserAudio.ts', {
       react: {}, 'livekit-client': { Track: { Source: { Microphone: 'mic', ScreenShareAudio: 'screen' } } },
       './config': { activeInstanceId: () => active }, './instanceScopeRules': scopeRules,
-      './instanceScope': { scopedGetItem: (k: string) => localStorage.getItem(`${k}@${active}`), scopedSetItem: (k: string, v: string) => localStorage.setItem(`${k}@${active}`, v) },
+      './userAudioPreferences': userAudioPreferences,
+      './instanceScope': { scopedGetItem: scoped.get, scopedSetItem: scoped.set },
     }, { localStorage });
     const applied: number[] = [];
     const screen: number[] = [];
@@ -334,8 +343,11 @@ function storeFixture(mutate?: (s: string) => string, mobile = false) {
     zustand: { create: createStore }, './api': { api, apiFor: (id: string) => { assert.equal(id, 'guest'); return guestApi; }, getToken: () => token, setToken: (value: string | null) => { token = value; calls.push(`token:${value}`); } },
     './config': { activeInstanceId: () => active, config: { apiUrl: 'https://home.test' }, instances: () => [{ id: 'home', name: ' Дом ', domain: 'home.test', userId: 'u', apiUrl: 'https://home.test' }], logoutFamily: (id: string) => calls.push(`logoutFamily:${id}`) },
     './channelRules': channelRules, './convSyncRules': convSyncRules, './streamAudioRules': streamAudioRules,
+    './channelNavigation': channelNavigation,
+    './pendingOpen': { cancelPendingOpen() {} },
+    './unifiedClient': { unifiedClientEnabled: () => false, forgetConnections() {} },
     './convStore': { createConvActions: () => ({ convReset: () => { calls.push('convReset'); } }) },
-    './convCacheRules': { convCacheKey: (record: { id: string }) => `cache:${record.id}` }, './dmListRules': {},
+    './connectionRules': connectionRules, './convCacheRules': { convCacheKey: (record: { id: string }) => `cache:${record.id}` }, './dmListRules': {},
     './convCache': { markConvCacheWipe: (key: string) => wipes.push(`mark:${key}`), deleteConvCache: async (key: string) => { wipes.push(`delete:${key}`); return true; }, clearConvCacheWipe: (key: string) => wipes.push(`clear:${key}`) },
     './historyPage': {}, './channelPrefs': {}, './lastPlace': { rememberPlace: () => {} }, './tabSync': { publishTabEvent: () => {} },
     './hotkeys': { isMobile: () => mobile }, './sounds': { setChannelSounds: () => {}, setCustomSounds: () => {} },
@@ -421,7 +433,7 @@ describe('голос переживает навигацию между инст
     assert.equal(f.get().voice, v);
     counterfact(() => {
       const mutated = scenario((s) => {
-        const re = /(switchedInstance: \(\) => \{[\s\S]*?set\(\(s\) => \(\{)/;
+        const re = /(switchedInstance: \([^)]*\) => \{[\s\S]*?set\(\(s\) => \(\{)/;
         assert.match(s, re);
         return s.replace(re, '$1\n voice: null,');
       });
@@ -588,7 +600,10 @@ it('фоновый шлюз передаёт перемещение и закр�
     close() { this.readyState = 3; }
   }
   const mod = load<typeof import('./bgGateways')>('bgGateways.ts', {
-    '@gusvoice/shared': { CAP_CONV1: 'conv1', mentionsMe: () => false }, './socketHealth': { PING_MS: 30_000, socketStale: () => false }, './channelRules': channelRules,
+    '@gusvoice/shared': { CAP_CONV1: 'conv1', FED_CLOSE_REASONS, mentionsMe: () => false }, './socketHealth': { PING_MS: 30_000, socketStale: () => false }, './channelRules': channelRules,
+    './configRules': configRules, './connectionRules': connectionRules,
+    './gatewayTransport': gatewayTransport, './gatewaySubs': gatewaySubs,
+    './unifiedClient': { unifiedClientEnabled: () => false, acceptProfile() {}, reportConnection() {} },
     './config': { instances: () => [{ id: 'home', apiUrl: 'https://home.test', token: 'h' }, { id: 'guest', apiUrl: 'https://guest.test', token: 'g' }], rememberInstanceServers: () => {} },
   }, { WebSocket: FakeSocket, fetch: async (url: string) => Response.json(url.endsWith('/unread') ? { servers: {}, dms: 0 } : { username: 'me' }) });
   const events: import('./bgGateways').BgVoiceEvent[] = [];
@@ -636,7 +651,10 @@ async function withBgConv(run: (mod: typeof import('./bgGateways'), socket: Fake
     constructor(url: string) { super(url); sockets.push(this); }
   }
   const mod = load<typeof import('./bgGateways')>('bgGateways.ts', {
-    '@gusvoice/shared': { CAP_CONV1: 'conv1', mentionsMe: () => false },
+    '@gusvoice/shared': { CAP_CONV1: 'conv1', FED_CLOSE_REASONS, mentionsMe: () => false },
+    './configRules': configRules, './connectionRules': connectionRules,
+    './gatewayTransport': gatewayTransport, './gatewaySubs': gatewaySubs,
+    './unifiedClient': { unifiedClientEnabled: () => false, acceptProfile() {}, reportConnection() {} },
     './channelRules': channelRules,
     './socketHealth': { PING_MS: 30_000, socketStale: () => false },
     './config': { instances: () => [{ id: 'background', apiUrl: 'https://background.test', token: 'test-token' }], rememberInstanceServers: () => {} },

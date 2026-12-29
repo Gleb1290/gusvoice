@@ -44,7 +44,8 @@ import { StreamZoom } from './StreamZoom';
 
 function useCallView(): CallView {
   const call = useCall((s) => s.call);
-  const me = useStore((s) => s.user?.id);
+  const home = useCall((s) => s.home);
+  const me = useStore((s) => home?.userId ?? s.user?.id);
   return callViewFor(call, me, CALL_DEVICE);
 }
 
@@ -205,9 +206,9 @@ function useCallMedia(onMicrophone?: ReturnType<typeof useCall.getState>['setMic
   const camera = useCall((s) => s.camera);
   const screen = useCall((s) => s.screen);
   const facing = useCall((s) => s.facing);
-  const [media, setMedia] = useState<{ room: Room; syncMic: () => Promise<void> } | null>(null);
+  const [media, setMedia] = useState<{ room: Room; join: typeof join; syncMic: () => Promise<void> } | null>(null);
   const [ready, setReady] = useState(false);
-  const room = media?.room;
+  const room = media?.join === join ? media?.room : undefined;
 
   useEffect(() => {
     if (!join) return;
@@ -449,7 +450,7 @@ function useCallMedia(onMicrophone?: ReturnType<typeof useCall.getState>['setMic
         }
       }
     })();
-    setMedia({ room: r, syncMic });
+    setMedia({ room: r, join, syncMic });
     return () => {
       gone = true;
       observedTrack?.off(TrackEvent.Ended, updateMic).off(TrackEvent.Restarted, updateMic);
@@ -477,6 +478,7 @@ function useCallMedia(onMicrophone?: ReturnType<typeof useCall.getState>['setMic
     if (!room || !ready) return;
     const lp = room.localParticipant;
     const pickLocal = () => {
+      if (useCall.getState().join !== join) return;
       const t = lp.getTrackPublication(Track.Source.Camera)?.videoTrack as LocalVideoTrack | undefined;
       useCall.getState().setVideoTracks({ localVideo: t && !t.isMuted ? t : null });
     };
@@ -486,21 +488,25 @@ function useCallMedia(onMicrophone?: ReturnType<typeof useCall.getState>['setMic
     }
     const live = lp.getTrackPublication(Track.Source.Camera)?.videoTrack as LocalVideoTrack | undefined;
     if (lp.isCameraEnabled && live) {
-      void live.restartTrack({ facingMode: facing, ...cameraCaptureOptions() }).then(pickLocal, (e) => toastError(e, 'Камера недоступна'));
+      void live.restartTrack({ facingMode: facing, ...cameraCaptureOptions() }).then(pickLocal, (e) => {
+        if (useCall.getState().join === join) toastError(e, 'Камера недоступна');
+      });
       return;
     }
     void lp
       .setCameraEnabled(true, { facingMode: facing, ...cameraCaptureOptions() }, cameraPublishOptions())
       .then(() => {
+        if (useCall.getState().join !== join) return;
         pickLocal();
         const id = useCall.getState().call?.id;
         if (id) void useCall.getState().ping(id, true).catch(() => {});
       })
       .catch((e) => {
+        if (useCall.getState().join !== join) return;
         useCall.getState().setCamera(false);
         toastError(e, 'Камера недоступна');
       });
-  }, [room, ready, camera, facing]);
+  }, [room, ready, camera, facing, join]);
 
   // Показ экрана с ПК (`calls2`): то же качество, что у показа в голосовом канале (`VoiceControls.startShare`), без звука.
   useEffect(() => {
@@ -515,32 +521,33 @@ function useCallMedia(onMicrophone?: ReturnType<typeof useCall.getState>['setMic
     void lp
       .setScreenShareEnabled(true, captureOptions(s), publishOptions(s))
       .then(() => {
+        if (useCall.getState().join !== join) return;
         const id = useCall.getState().call?.id;
         if (id) void useCall.getState().ping(id, true).catch(() => {});
       })
       .catch((e: unknown) => {
+        if (useCall.getState().join !== join) return;
         useCall.getState().setScreen(false);
         const n = (e as DOMException)?.name;
         // Закрыли окно выбора — не ошибка.
         if (n !== 'NotAllowedError' && n !== 'AbortError') toastError(e, 'Не удалось начать показ экрана');
       });
-  }, [room, ready, screen]);
+  }, [room, ready, screen, join]);
 }
 
 /** Знак жизни серверу, пока звонок ведёт это устройство; сервер звонка не знает — кладём трубку у себя. */
 function useCallPing(view: CallView, callId: string | undefined): void {
+  const join = useCall((s) => s.join);
   const on = view === 'outgoing' || view === 'active';
   useEffect(() => {
-    if (!on || !callId) return;
+    if (!on || !callId || !join) return;
     const t = setInterval(() => {
+      if (useCall.getState().join !== join) return;
       const { camera, screen } = useCall.getState();
-      useCall.getState().ping(callId, camera || screen).catch((e: { status?: number }) => {
-        const cur = useCall.getState().call;
-        if (e?.status === 404 && cur?.id === callId) useCall.getState().apply({ ...cur, phase: 'ended', reason: 'disconnect' });
-      });
+      useCall.getState().ping(callId, camera || screen).catch(() => {});
     }, CALL_PING_MS);
     return () => clearInterval(t);
-  }, [on, callId]);
+  }, [on, callId, join]);
 }
 
 // ─── Разметка ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -659,7 +666,8 @@ export function CallLayer({ overlay: Overlay = InlineCallOverlay }: { overlay?: 
   const localVideo = useCall((s) => s.localVideo);
   const remoteVideo = useCall((s) => s.remoteVideo);
   const remoteScreen = useCall((s) => s.remoteScreen);
-  const videoOn = useStore((s) => serverCallVideo(s.serverFeatures));
+  const homeVideo = useCall((s) => s.home ? !!s.homeVideo : undefined);
+  const videoOn = useStore((s) => homeVideo ?? serverCallVideo(s.serverFeatures));
   const inVoice = useStore((s) => !!s.voice);
   const phone = usePhoneLayout();
   const elapsed = useElapsed(view === 'active' ? call?.answeredAt : undefined);

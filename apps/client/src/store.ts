@@ -25,7 +25,8 @@ import type {
 } from '@gusvoice/shared';
 import { create } from 'zustand';
 import { api, apiFor, getToken, setToken, type Api, type BlockedUser, type PushMuteScope } from './api';
-import { activeInstanceId, config, instances, logoutFamily, rememberInstanceServers } from './config';
+import { activeInstanceId, channelOrigin, config, instances, logoutFamily, rememberInstanceServers } from './config';
+import { participantKey, sameAccount, selectedAccount, type SelectedAccount } from './connectionRules';
 import { convCacheKey } from './convCacheRules';
 import { applyUnread, channelForceMuted, clearChannelCounts, historyLoadPlan, isFeedOnScreen, seedReads, seedServerCounts } from './channelRules';
 import { pinOrderStamps } from './dmListRules';
@@ -54,7 +55,10 @@ import type { OutboxItem } from './outboxRules';
 import { clearConvCacheWipe, deleteConvCache, markConvCacheWipe } from './convCache';
 import { hasMoreOlder, mergeLatestPage, mergeOlderPage, olderCursor } from './historyPage';
 import { markChannelSeen } from './channelPrefs';
-import { lastPlace, rememberPlace } from './lastPlace';
+import { lastPlace, rememberedChannel, rememberPlace } from './lastPlace';
+import { clearChannelNavigation, pruneChannelNavigation } from './channelNavigation';
+import { forgetConnections, unifiedClientEnabled } from './unifiedClient';
+import { cancelPendingOpen } from './pendingOpen';
 import { onTabEvent, publishTabEvent } from './tabSync';
 import type { EconomyView } from './economy';
 import type { WheelView } from './wheelRules';
@@ -409,6 +413,10 @@ export interface LiveVoiceState {
 export type AppView = 'server' | 'dm';
 
 interface State extends ConvActions {
+  /** Постоянная учётка. user ниже — проекция для id сообщений и полномочий текущей площадки. */
+  account: SelectedAccount | null;
+  currentSite: () => { id: string | null; domain: string; federationInstanceId?: string };
+  participantScope: (serverId: string) => string | undefined;
   user: User | null;
   servers: Server[];
   currentServerId: string | null;
@@ -417,6 +425,7 @@ interface State extends ConvActions {
   messagesByChannel: Record<string, Message[]>;
   /** Members of the open server (with user info, roles, join date) — cached for the user menu. */
   members: ServerMemberInfo[];
+  membersLoading: boolean;
   presence: PresenceMap;
   onlineUsers: string[]; // userIds with an active gateway connection
   /**
@@ -558,7 +567,7 @@ interface State extends ConvActions {
    */
   switching: boolean;
   /** Явный переход из гостевой записи к перепискам её владельца. Только в этой вкладке. */
-  inboxTarget: { instanceId: string | null; userId?: string } | null;
+  inboxTarget: { instanceId: string | null; userId?: string; recipient?: string | { instanceId: string; homeUserId: string } } | null;
 
   // direct messages
   view: AppView;
@@ -622,7 +631,7 @@ interface State extends ConvActions {
   mobileProfileOpen: boolean;
   /** Whether the user-settings modal is open (lifted to the store so the mobile nav can open it). */
   settingsOpen: boolean;
-  settingsEntry?: 'profile';
+  settingsEntry?: 'profile' | 'privacy' | 'notif' | 'federation';
   /** Приветствие экономики открыто ПО ПРОСЬБЕ (кошелёк, стенд); авто-показ первого раза решает MainLayout. */
   economyWelcomeOpen: boolean;
   /** Whether the admin panel is open (lifted to the store so BOTH the desktop rail button and the
@@ -794,7 +803,7 @@ interface State extends ConvActions {
   openServersTab: (wasActive: boolean) => void;
   setMobileMembersOpen: (open: boolean) => void;
   setMobileProfileOpen: (open: boolean) => void;
-  setSettingsOpen: (open: boolean, entry?: 'profile') => void;
+  setSettingsOpen: (open: boolean, entry?: 'profile' | 'privacy' | 'notif' | 'federation') => void;
   setEconomyWelcomeOpen: (open: boolean) => void;
   setAdminOpen: (open: boolean, instanceId?: string | null) => void;
   setSearchOpen: (open: boolean) => void;
@@ -888,7 +897,7 @@ interface State extends ConvActions {
    * ⚠️ Токен НЕ трогаем, в отличие от `logout`: он принадлежит записи реестра, которую мы просто
    * покинули, и человек в неё вернётся одним кликом по её серверу.
    */
-  switchedInstance: () => void;
+  switchedInstance: (event?: 'navigate' | 'account') => void;
   /** Доступ вернули — снимаем замок, чтобы сервер снова открывался без перезагрузки. */
   clearAccessClosed: (serverId: string) => void;
   clearPendingWatch: () => void;
@@ -928,13 +937,18 @@ function playbackOnNavigation(s: State): Partial<Playback> {
 
 
 const SELF_VOICE_KEY = 'gv_self_voice';
-function loadSelfVoice(): { muted: boolean; deafened: boolean } {
+function loadSelfVoice(instanceId?: string | null): { muted: boolean; deafened: boolean } {
   try {
-    const v = JSON.parse(localStorage.getItem(SELF_VOICE_KEY) || '{}');
+    const v = JSON.parse(scopedGetItem(SELF_VOICE_KEY, instanceId) || '{}');
     return { muted: !!v.muted, deafened: !!v.deafened };
   } catch {
     return { muted: false, deafened: false };
   }
+}
+
+function selfVoiceState(id?: string | null) {
+  const { muted, deafened } = loadSelfVoice(id);
+  return { selfMuted: muted, selfDeafened: deafened };
 }
 
 /** Настоящее окружение действий бесед (`convStore.ConvDeps`): сеть, часы и таймеры окна, `online`. Тесты дают своё. */
@@ -970,6 +984,7 @@ let channelPolicyRevision = 0;
 let serversRequest = 0;
 let openServerRequest = 0;
 let membersRequest = 0;
+let lastServerOpenAt = 0;
 
 // Гостевой вход и загрузка сервера могут завершиться уже после выбора ЛС
 // или другой группы. Оба этапа подчиняются последнему действию навигации.
@@ -988,12 +1003,57 @@ async function fetchBootstrap(serverId: string, isCurrent: () => boolean): Promi
   while (isCurrent()) {
     const revision = channelPolicyRevision;
     const bootstrap = await api.getServer(serverId);
-    if (revision === channelPolicyRevision) return isCurrent() ? bootstrap : null;
+    if (revision === channelPolicyRevision) {
+      if (!isCurrent()) return null;
+      const owner = currentChannelOwner();
+      if (owner) pruneChannelNavigation(owner, serverId, new Set(bootstrap.channels.filter((c) => c.type === 'text').map((c) => c.id)));
+      return bootstrap;
+    }
   }
   return null;
 }
 
+function confirmedAccount(previous: SelectedAccount | null, user: User) {
+  const registry = instances();
+  const routeId = activeInstanceId();
+  const route = registry.find((i) => i.id === routeId);
+  if (!route || (route.userId && route.userId !== user.id)) return null;
+  const account = selectedAccount(registry, routeId);
+  return sameAccount(previous, account) ? previous : account;
+}
+
+function currentChannelOwner() {
+  const user = useStore.getState().user;
+  const host = instances().find((i) => i.id === activeInstanceId());
+  return host && user && host.userId === user.id ? convCacheKey(host, host.apiUrl, user.id) : null;
+}
+
+function historyOwner(channelId: string) {
+  const { instanceEpoch, user, currentServerId } = useStore.getState();
+  const revision = channelPolicyRevision;
+  return () => {
+    const current = useStore.getState();
+    return current.instanceEpoch === instanceEpoch && current.user?.id === user?.id &&
+      current.currentServerId === currentServerId && revision === channelPolicyRevision &&
+      (!current.bootstrap || current.bootstrap.channels.some((c) => c.id === channelId));
+  };
+}
+
 export const useStore = create<State>((set, get) => ({
+  account: null,
+  participantScope: (serverId) => {
+    const { account, bootstrap, user } = get();
+    if (!account || !user || bootstrap?.server.id !== serverId) return;
+    const record = instances().find((i) => i.id === activeInstanceId());
+    if (!record || record.userId !== user.id) return;
+    return participantKey(account, bootstrap.server.originInstanceId || record.federationInstanceId || record.apiUrl, serverId);
+  },
+  currentSite: () => {
+    const id = activeInstanceId();
+    const record = instances().find((i) => i.id === id);
+    if (!record?.userId || record.userId !== get().user?.id) return { id, domain: '' };
+    return { id, domain: channelOrigin(record).split('://')[1]?.split('/')[0] ?? '', federationInstanceId: record?.federationInstanceId };
+  },
   user: null,
   servers: [],
   currentServerId: null,
@@ -1001,6 +1061,7 @@ export const useStore = create<State>((set, get) => ({
   currentChannelId: null,
   messagesByChannel: {},
   members: [],
+  membersLoading: false,
   presence: {},
   onlineUsers: [],
   dmOnlineUsers: [],
@@ -1029,8 +1090,7 @@ export const useStore = create<State>((set, get) => ({
   gameToast: null,
   predictions: {},
   predictionToast: null,
-  selfMuted: loadSelfVoice().muted,
-  selfDeafened: loadSelfVoice().deafened,
+  ...selfVoiceState(),
   voiceState: 'disconnected',
   nativeSharing: false,
   incomingPoke: null,
@@ -1103,6 +1163,7 @@ export const useStore = create<State>((set, get) => ({
   setAuth: (user) =>
     set((state) => ({
       user,
+      account: confirmedAccount(state.account, user),
       // Keep the roster's own entry in sync with the live user so a name/avatar/status edit shows up
       // instantly in the member list, chat author, and user-card — no rejoin / loadMembers refetch.
       // 🔴 `animatedAvatarUrl` в этом списке ЗАБЫЛИ, когда заводили анимацию (фикс 05.09). Все
@@ -1137,7 +1198,6 @@ export const useStore = create<State>((set, get) => ({
     // Clear the persisted auth token + voice session, else App.tsx's boot effect
     // re-authenticates from the stored gv_token on the reload that follows logout()
     // (the button "did nothing" — it reloaded straight back into the app).
-    setToken(null);
     // Записи кеша бесед всей семьи (дом + его гостевые записи) — ДО `logoutFamily`: выход из гостей выходит и из дома,
     // а ключ сессии (`convCacheKey`) у гостя — гостевой, и домашняя переписка осталась бы на диске.
     const cacheKeys = new Set<string>();
@@ -1154,13 +1214,18 @@ export const useStore = create<State>((set, get) => ({
     // «выйти» означает выйти из своего аккаунта, а не только с чужого инстанса. Без этого выход из
     // гостей возвращал человека домой вошедшим — то есть «кнопка не сработала» (найдено 19.09).
     logoutFamily(activeInstanceId());
+    setToken(null);
+    forgetConnections();
     clearVoiceSession(get().voice?.instanceId ?? activeInstanceId());
     setCustomSounds({});
     setChannelSounds({});
     get().convReset();
     // Переписка на диске уходит вместе с выходом: на общем компьютере следующий человек её не увидит. Метка — на случай,
     // если стирание оборвётся перезагрузкой: тогда его доделает следующий запуск (`App.decideConvMode`).
-    for (const k of cacheKeys) markConvCacheWipe(k);
+    for (const k of cacheKeys) {
+      clearChannelNavigation(k);
+      markConvCacheWipe(k);
+    }
     // Метка снимается только после настоящего стирания: не открылась база — дочистит следующий запуск.
     const wiped = Promise.all(
       [...cacheKeys].map((k) =>
@@ -1174,6 +1239,7 @@ export const useStore = create<State>((set, get) => ({
       convActive: false,
       convCacheKey: null,
       user: null,
+      account: null,
       servers: [],
       currentServerId: null,
       bootstrap: null,
@@ -1181,6 +1247,7 @@ export const useStore = create<State>((set, get) => ({
       messagesByChannel: {},
       channelDrafts: {},
       members: [],
+      membersLoading: false,
       presence: {},
       onlineUsers: [],
       dmOnlineUsers: [],
@@ -1493,6 +1560,7 @@ export const useStore = create<State>((set, get) => ({
     const bootstrap = await fetchBootstrap(serverId, isCurrent);
     if (!bootstrap) return;
     const firstText = bootstrap.channels.find((c) => c.type === 'text') ?? null;
+    const roster = ++membersRequest;
     set((s) => {
       // Сервер открыт — его значок в рейле больше не нужен: непрочитанное теперь видно по каналам,
       // и точные числа приходят из `bootstrap.reads` (сервер помнит их между сессиями).
@@ -1503,6 +1571,7 @@ export const useStore = create<State>((set, get) => ({
         bootstrap,
         currentChannelId: null,
         members: [],
+        membersLoading: true,
         view: 'server',
         inboxTarget: null,
         /* Канал закрыт строкой выше — значит, на телефоне перед глазами должен быть СПИСОК каналов (#204). Раньше экран
@@ -1519,13 +1588,28 @@ export const useStore = create<State>((set, get) => ({
     // Запоминаем сервер сразу (#218): на телефоне канал не открывается, и без этого «последний сервер» не переживал бы перезагрузку —
     // вкладка «Серверы» снова вела бы к списку. Канал дописывает `openChannel`.
     const inst0 = activeInstanceId();
+    const ownerId = get().user?.id;
     if (inst0) rememberPlace({ instanceId: inst0, serverId });
     setCustomSounds(bootstrap.sounds);
     setChannelSounds(channelSoundMap(bootstrap.channels));
-    void get().loadMembers(serverId);
+    const now = Date.now();
+    const rapid = now - lastServerOpenAt < 400;
+    lastServerOpenAt = now;
+    if (unifiedClientEnabled() && rapid) {
+      // Первый переход получает участников сразу, при пролистывании запрашиваем
+      // список с ролями только у последнего сервера, в том числе внутри одного хоста.
+      const { instanceEpoch } = get();
+      setTimeout(() => {
+        const state = get();
+        if (roster === membersRequest && state.instanceEpoch === instanceEpoch && state.bootstrap?.server.id === serverId &&
+            state.currentServerId === serverId && !state.members.length) void state.loadMembers(serverId);
+      }, 250);
+    } else void get().loadMembers(serverId);
     // On mobile, land on the channel LIST — don't auto-open the first text channel (that sets
     // mobilePane:'content' and dumps the user into a wall of chat). Desktop opens it (two-pane layout).
-    const target = channelId ? (bootstrap.channels.find((c) => c.id === channelId) ?? null) : null;
+    const previous = unifiedClientEnabled() && !phonePanes() && inst0 && ownerId
+      ? rememberedChannel(inst0, ownerId, serverId) : undefined;
+    const target = bootstrap.channels.find((c) => c.id === channelId || (!channelId && c.type === 'text' && c.id === previous));
     if (target) await get().openChannel(target.id);
     else if (firstText && !phonePanes()) await get().openChannel(firstText.id);
   },
@@ -1549,10 +1633,13 @@ export const useStore = create<State>((set, get) => ({
             statuses[user.id] = { status: user.status, customStatus: user.customStatus };
           }
         }
-        set({ members, userStatuses: statuses });
+        set({ members, membersLoading: false, userStatuses: statuses });
       }
     } catch {
       /* roster is a nicety — never fail the server open over it */
+      const current = get();
+      if (request === membersRequest && current.instanceEpoch === before.instanceEpoch &&
+          current.currentServerId === serverId && current.user?.id === before.user?.id) set({ membersLoading: false });
     }
   },
 
@@ -1655,10 +1742,11 @@ export const useStore = create<State>((set, get) => ({
     }),
 
   loadOlderMessages: async (channelId) => {
+    const current = historyOwner(channelId);
     const cursor = olderCursor(get().messagesByChannel[channelId] ?? []);
     if (!cursor) return false;
     const older = await api.listMessages(channelId, cursor);
-    if (older.length === 0) return false;
+    if (!current() || older.length === 0) return false;
     set((s) => ({
       messagesByChannel: {
         ...s.messagesByChannel,
@@ -1743,9 +1831,11 @@ export const useStore = create<State>((set, get) => ({
   },
 
   openChannel: async (channelId) => {
+    const current = historyOwner(channelId);
     const guard = get().leaveGuard;
     if (guard && !(await guard(channelId))) return;
     const channel = get().bootstrap?.channels.find((c) => c.id === channelId);
+    if (!current() && !get().voice?.temporary) return;
     const voice = get().voice;
     const temporaryVoice = voice?.temporary && voiceIsHere(voice) && voice.channelId === channelId;
     set((s) => {
@@ -1775,15 +1865,16 @@ export const useStore = create<State>((set, get) => ({
       const refetch = api
         .listMessages(channelId)
         // Сливаем с кешем, а не заменяем: подгруженная прокруткой история не пропадает (#212).
-        .then((page) =>
+        .then((page) => {
+          if (!current()) return;
           set((s) => ({
             messagesByChannel: { ...s.messagesByChannel, [channelId]: mergeLatestPage(s.messagesByChannel[channelId], page) },
-          })),
-        )
+          }));
+        })
         .catch(() => {
           // Оффлайн при кеше — остаёмся на нём, следующее открытие догонит. Без кеша — показываем
           // сбой, а не вечные скелетоны (#212, Б5 — у каналов та же дыра, что у ЛС).
-          if (!get().messagesByChannel[channelId]) set((s) => ({ historyFailed: [...s.historyFailed, channelId] }));
+          if (current() && !get().messagesByChannel[channelId]) set((s) => ({ historyFailed: [...s.historyFailed, channelId] }));
         });
       if (plan.blocking) await refetch;
     }
@@ -1806,6 +1897,7 @@ export const useStore = create<State>((set, get) => ({
     const inst = instanceId ? instances().find((i) => i.id === instanceId) : null;
     set({
       ...(previousHere?.channelId === channelId ? {} : freshPlayback(instanceId)),
+      ...(prev && !previousHere ? selfVoiceState(instanceId) : {}),
       voice: {
         channelId,
         url,
@@ -1864,7 +1956,7 @@ export const useStore = create<State>((set, get) => ({
     const v = get().voice;
     if (!keepSession) clearVoiceSession(v ? v.instanceId : activeInstanceId());
     // Окошко показа (#222) без голоса не живёт: его закроет и `StreamPipHost`, но стор чистим сразу.
-    set({ voice: null, liveVoice: {}, voiceState: 'disconnected', pipStreams: [] });
+    set({ voice: null, liveVoice: {}, voiceState: 'disconnected', pipStreams: [], ...selfVoiceState() });
     if (v && !get().voice) set(freshPlayback());
   },
 
@@ -1981,7 +2073,7 @@ export const useStore = create<State>((set, get) => ({
 
   setSelfVoice: ({ muted, deafened }) => {
     try {
-      localStorage.setItem(SELF_VOICE_KEY, JSON.stringify({ muted, deafened }));
+      scopedSetItem(SELF_VOICE_KEY, JSON.stringify({ muted, deafened }), get().voice?.instanceId);
     } catch {
       /* storage unavailable — keep in-memory only */
     }
@@ -1995,6 +2087,7 @@ export const useStore = create<State>((set, get) => ({
       // Прерываем и уже начатое открытие сервера. Его запоздалый bootstrap
       // не должен снова заменить выбранную вкладку.
       ++openServerRequest;
+      if (unifiedClientEnabled()) cancelPendingOpen();
       const id = activeInstanceId();
       const registry = id ? instances() : [];
       const active = registry.find((entry) => entry.id === id);
@@ -2071,6 +2164,7 @@ export const useStore = create<State>((set, get) => ({
 
   openDmRemote: async (who) => {
     if (!get().convActive) return;
+    const isCurrent = beginServerNavigation();
     let id: string;
     try {
       id = await get().convOpenWith(who);
@@ -2078,11 +2172,20 @@ export const useStore = create<State>((set, get) => ({
       if (e && typeof e === 'object') (e as { dmOpen?: boolean }).dmOpen = true;
       throw e;
     }
-    return get().selectDm(id);
+    if (isCurrent()) return get().selectDm(id);
   },
 
   openDmWith: async (userId) => {
-    if (get().user?.homeInstance) return;
+    if (get().blockedUsers?.some((entry) => entry.id === userId)) {
+      throw new Error('Сначала разблокируйте собеседника');
+    }
+    const { user, instanceEpoch } = get();
+    const isCurrent = beginServerNavigation();
+    if (user?.homeInstance) {
+      const { openMemberDirect } = await import('./memberDirect');
+      if (isCurrent()) return openMemberDirect(userId, instanceEpoch);
+      return;
+    }
     if (get().convActive) {
       let id: string;
       try {
@@ -2092,7 +2195,7 @@ export const useStore = create<State>((set, get) => ({
         if (e && typeof e === 'object') (e as { dmOpen?: boolean }).dmOpen = true;
         throw e;
       }
-      return get().selectDm(id);
+      if (isCurrent()) return get().selectDm(id);
     }
     // Сервер без бесед: ведём в раздел ЛС, там заглушка «нужно обновить сервер» (`DmSidebar`, 09.10).
     set({ view: 'dm', currentDmId: null, mobilePane: 'list' });
@@ -2440,13 +2543,16 @@ export const useStore = create<State>((set, get) => ({
   clearPipStreams: () => set((s) => (s.pipStreams.length === 0 ? s : { pipStreams: [] })),
 
   setPendingWatch: (pendingWatch) => set({ pendingWatch }),
-  noteAccessClosed: (n) =>
-    set((s) => ({ closedServers: { ...s.closedServers, [n.serverId]: n }, accessNotice: n })),
+  noteAccessClosed: (n) => {
+    const owner = currentChannelOwner();
+    if (owner) clearChannelNavigation(owner, n.serverId);
+    set((s) => ({ closedServers: { ...s.closedServers, [n.serverId]: n }, accessNotice: n }));
+  },
   clearAccessNotice: () => set((s) => (s.accessNotice === null ? {} : { accessNotice: null })),
   bumpFederationRev: () => set((s) => ({ federationRev: s.federationRev + 1 })),
   bumpGuestLinksRev: () => set((s) => ({ guestLinksRev: s.guestLinksRev + 1 })),
 
-  switchedInstance: () => {
+  switchedInstance: (event = 'account') => {
     // Звуки сервера — ссылки на файлы ПРЕЖНЕГО инстанса: оставь их, и новый сервер зазвучит чужими.
     setCustomSounds({});
     setChannelSounds({});
@@ -2458,7 +2564,9 @@ export const useStore = create<State>((set, get) => ({
       convCacheKey: null,
       // У цели есть вход — человек остаётся на экране до `setAuth` нового инстанса (без экрана загрузки и формы
       // входа, 01.10); входа нет — `null`, впереди экран входа, как раньше.
-      user: getToken() ? s.user : null,
+      user: !unifiedClientEnabled() && getToken() ? s.user : null,
+      account: event === 'navigate' ? s.account : null,
+      ...(!s.voice ? selfVoiceState() : {}),
       servers: [],
       currentServerId: null,
       bootstrap: null,
@@ -2467,6 +2575,7 @@ export const useStore = create<State>((set, get) => ({
       // Черновики каналов прежнего инстанса — чужие каналы: в новом им не место (и id там другие).
       channelDrafts: {},
       members: [],
+      membersLoading: false,
       presence: {},
       onlineUsers: [],
       dmOnlineUsers: [],

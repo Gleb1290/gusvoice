@@ -29,7 +29,7 @@ import { federationRevocations, serverMembers, users } from '../db/schema.js';
 import { env } from '../env.js';
 import { bumpTokenGeneration } from '../auth.js';
 import { removeFromOtherRooms } from '../livekit.js';
-import { publishToUser } from '../realtime.js';
+import { publishToUser, redisPub } from '../realtime.js';
 import { onFedEvent, queueEventTo } from './eventStream.js';
 import { grantHostsOf, hostsOf } from './guestMembership.js';
 import { federation } from './instance.js';
@@ -38,8 +38,8 @@ import { getSignedFromPeer } from './peerClient.js';
 /** Сколько отзывов отдаём одним ответом: больше — уже не «догнать», а выгрузка журнала. */
 export const REVOCATION_PAGE_MAX = 500;
 
-/** Сколько храним записи журнала: хост, не появлявшийся дольше, всё равно пересоберёт гостей заново. */
-export const REVOCATION_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+/** Дольше максимума доверия к устройству (90 суток) с запасом на расхождение часов. */
+export const REVOCATION_KEEP_MS = 91 * 24 * 60 * 60 * 1000;
 
 /**
  * Сколько страниц отзывов забираем за один заход.
@@ -76,9 +76,6 @@ async function announce(input: {
   kind: 'sessions' | 'revoked';
   now?: number;
 }): Promise<string[]> {
-  if (!env.federation.enabled) return [];
-  const at = input.now ?? Date.now();
-
   /**
    * 🔴 Список хостов берётся ДО всего остального: при удалении аккаунта индекс членств чистится
    * каскадом, и собрав его после, мы не сообщили бы никому — гость остался бы жить на хостах до их
@@ -104,6 +101,7 @@ async function announce(input: {
    * тот получал за 30 дней хронологию «кто из наших менял пароль, жал «выйти везде», был удалён» —
    * включая людей, которые у него никогда не гостили. Нет хостов — нет и записи: догонять некому.
    */
+  const at = input.now ?? Date.now();
   if (hosts.length > 0) {
     await db.insert(federationRevocations).values(
       hosts.map((instanceId) => ({
@@ -117,6 +115,9 @@ async function announce(input: {
     );
   }
 
+  // Выключенная федерация запрещает отправку, но после повторного включения
+  // хост обязан узнать о смене пароля, выходе или удалении из адресного журнала.
+  if (!env.federation.enabled) return [];
   const payload = serializeRevocationEvent({ userId: input.userId, gen: input.gen, at });
   const kind = input.kind === 'sessions' ? FED_EVENTS.userSessionsRevoked : FED_EVENTS.userRevoked;
   for (const instanceId of hosts) {
@@ -236,12 +237,30 @@ export async function applyRevocation(input: {
 
   // 🔴 Гасим сессии В ЛЮБОМ случае: и «выйти везде», и «аккаунта нет» означают одно — тем токеном,
   // что сейчас на руках, дальше жить нельзя.
-  await bumpTokenGeneration(shadow.id);
-  await removeFromOtherRooms(shadow.id, '').catch(() => {});
-  await removeFromOtherRooms(`${shadow.id}#screen`, '').catch(() => {});
-  // Открытые сокеты шлюза умрут на ближайшей проверке токена; сообщение ускоряет это для тех, кто в сети.
-  await publishToUser(shadow.id, { t: 'server.invalidate', serverId: '' }).catch(() => {});
+  await endGuestAccess(shadow.id);
   return true;
+}
+
+/** Завершение подтверждено хостом. Не ждём периодической сверки старых сокетов.
+ * Для предыдущей версии шлюза сохраняем личное событие без id сервера. */
+export async function endGuestAccess(userId: string): Promise<number> {
+  const gen = await bumpTokenGeneration(userId);
+  await publishToUser(userId, { t: 'server.invalidate', serverId: '' }).catch(() => {});
+  await Promise.allSettled([
+    redisPub.publish('gv:guest:revoked', JSON.stringify({ userId, gen })),
+    removeFromOtherRooms(userId, ''),
+    removeFromOtherRooms(`${userId}#screen`, ''),
+  ]);
+  return gen;
+}
+
+/** Пауза останавливает сеансы, не изменяя членство, историю или роли. */
+export async function suspendExternalSessions(instanceId?: string) {
+  const people = await db.select({ id: users.id }).from(users)
+    .where(instanceId ? eq(users.homeInstanceId, instanceId) : sql`${users.homeInstanceId} is not null`);
+  for (let offset = 0; offset < people.length; offset += 8) {
+    await Promise.all(people.slice(offset, offset + 8).map((person) => endGuestAccess(person.id)));
+  }
 }
 
 /** Обработчики отзывов от домов наших гостей. */
@@ -348,8 +367,7 @@ export async function fetchRevocations(input: {
 /**
  * Убрать из журнала то, что уже никому не догонять.
  *
- * ⚠️ Хост, не появлявшийся месяц, всё равно начнёт с полной сверки каталога и пересоберёт гостей
- * заново — держать ради него весь журнал значит хранить историю чужих выходов без всякой пользы.
+ * Нельзя забывать отзыв, пока хост может принять подтверждённое ранее устройство.
  */
 export async function pruneRevocations(now: number): Promise<number> {
   const removed = await db

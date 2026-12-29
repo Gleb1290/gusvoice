@@ -25,7 +25,7 @@ import {
 import { db } from '../db/index.js';
 import { memberChanged } from '../memberEvents.js';
 import { channels, federationLinks, serverFederationExclusions, serverMembers, servers, users } from '../db/schema.js';
-import { disconnectUser, removeFromOtherRooms } from '../livekit.js';
+import { disconnectUser } from '../livekit.js';
 import { publishToServer, publishToUser } from '../realtime.js';
 import { announceMembership } from './guestMembership.js';
 import { bumpTokenGeneration } from '../auth.js';
@@ -276,9 +276,8 @@ export async function freezeGuestsOf(instanceId: string): Promise<number> {
   if (guests.length === 0) return 0;
 
   for (const g of guests) {
-    await bumpTokenGeneration(g.id);
-    await removeFromOtherRooms(g.id, '').catch(() => {});
-    await removeFromOtherRooms(`${g.id}#screen`, '').catch(() => {});
+    const { endGuestAccess } = await import('./guestRevocation.js');
+    await endGuestAccess(g.id);
     const frozen = await db
       .update(serverMembers)
       .set({ state: FED_MEMBERSHIP_STATES.closedByHost, closedAt: new Date() })

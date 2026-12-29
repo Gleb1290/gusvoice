@@ -2,6 +2,17 @@ import { canPublishCamera, canPublishScreen, has, Permission } from '@gusvoice/s
 import { TrackSource } from 'livekit-server-sdk';
 
 /**
+ * Первичный допуск LiveKit в канале, звонке и для демонстрации экрана ограничен
+ * сроком доверия к устройству. Секунда запаса учитывает округление JWT.
+ */
+export function voiceAdmissionTtl(until: number | undefined, nowMs: number, temporary = false) {
+  if (until === undefined) return temporary ? '30s' : '4h';
+  const left = until - Math.floor(nowMs / 1000) - 1;
+  if (left <= 0) throw Object.assign(new Error('invalid token'), { statusCode: 401 });
+  return Math.min(temporary ? 30 : 14_400, left) + 's';
+}
+
+/**
  * Чистые правила публикации в LiveKit — БЕЗ env и `RoomServiceClient`.
  *
  * Вынесено из `livekit.ts` по просьбе Codex (2026-07-27): тот модуль на импорте читает env и

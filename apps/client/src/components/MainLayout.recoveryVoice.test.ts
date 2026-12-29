@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { MessagePort } from 'node:worker_threads';
 import { GlobalRegistrator } from '@happy-dom/global-registrator';
 import { act, createElement, type ComponentType, type ReactNode } from 'react';
 import type { Root } from 'react-dom/client';
 import { createServer, type ViteDevServer } from 'vite';
 
 it('голос соседа остаётся смонтированным при A → B → A и снимается при выходе', { timeout: 30000 }, async () => {
+  const handles = () => (process as unknown as { _getActiveHandles(): object[] })._getActiveHandles();
+  const original = new Set(handles());
   GlobalRegistrator.register({
     url: 'https://home.invalid/',
     settings: { disableJavaScriptFileLoading: true, enableImageFileLoading: false },
@@ -16,11 +19,25 @@ it('голос соседа остаётся смонтированным при
     IS_REACT_ACT_ENVIRONMENT?: boolean;
     __gusvoiceRecoveryVoice?: typeof counts;
   };
-  const home = { id: 'a', name: 'Дом', apiUrl: 'https://home.invalid', token: 'fixture-a', order: 0 };
-  const neighbor = { id: 'b', name: 'Сосед', apiUrl: 'https://neighbor.invalid', token: 'fixture-b', order: 1, guestOf: home.id };
+  const session = (sub: string, username: string) => {
+    const claims = { typ: 'auth', sub, username, gen: 1, rememberMe: true, exp: Math.floor(Date.now() / 1000) + 3600 };
+    return 'fixture.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.test';
+  };
+  const home = {
+    id: 'a', name: 'Дом', apiUrl: 'https://home.invalid', order: 0, federationInstanceId: 'site-a',
+    userId: 'profile-a', token: session('profile-a', 'home'),
+  };
+  const neighbor = {
+    id: 'b', name: 'Сосед', apiUrl: 'https://neighbor.invalid', order: 1, federationInstanceId: 'site-b',
+    guestOf: home.id, guestHomeUserId: home.userId, userId: 'profile-b',
+    token: session('profile-b', home.userId + '@' + home.federationInstanceId),
+  };
   const profiles = new Map([
-    [home.id, { id: 'profile-a', username: 'home', displayName: 'Домашний профиль', avatarUrl: null }],
-    [neighbor.id, { id: 'profile-b', username: 'guest', displayName: 'Гостевой профиль', avatarUrl: null }],
+    [home.id, { id: home.userId, username: 'home', displayName: 'Домашний профиль', avatarUrl: null }],
+    [neighbor.id, {
+      id: neighbor.userId, username: 'guest', displayName: 'Гостевой профиль', avatarUrl: null,
+      homeInstance: { domain: 'home.invalid', id: home.federationInstanceId },
+    }],
   ]);
   const active = () => localStorage.getItem('gv_active_instance');
   const room = 'voice-b';
@@ -29,6 +46,7 @@ it('голос соседа остаётся смонтированным при
   let respondHome!: (response: Response) => void;
   const homeResponse = new Promise<Response>((resolve) => { respondHome = resolve; });
 
+  const before = { fetch: globalThis.fetch, WebSocket: globalThis.WebSocket };
   let server: ViteDevServer | undefined;
   let root: Root | undefined;
   try {
@@ -135,6 +153,7 @@ it('голос соседа остаётся смонтированным при
     assert.ok(voice);
     assert.equal(voice.instanceId, neighbor.id);
     assert.equal(voice.channelId, room);
+    assert.equal(voice.selfId, neighbor.userId);
     const mountedVoice = voiceNode();
     assert.ok(mountedVoice);
     assert.deepEqual(counts, { mounts: 1, unmounts: 0 });
@@ -148,7 +167,10 @@ it('голос соседа остаётся смонтированным при
     });
     assert.equal(active(), home.id);
     assert.ok(recoveryRequested);
-    assert.equal(store().user?.id, 'profile-b', 'пока дом отвечает, прежний профиль ещё в сторе');
+    assert.equal(store().user, null, 'до проверки дома прежний профиль и его права недоступны');
+    assert.equal(store().bootstrap, null);
+    assert.equal(store().voiceState, 'connected');
+    assert.equal(store().voice?.selfId, neighbor.userId);
     const status = host.querySelector('[role=status]');
     assert.equal(status?.textContent, 'Подключаем дом', 'MainLayout показывает переданный экран восстановления');
     assert.ok(mountedVoice.contains(status ?? null), 'тот же голосовой хост остаётся родителем экрана');
@@ -179,9 +201,12 @@ it('голос соседа остаётся смонтированным при
       if (root) act(() => root!.unmount());
       await server?.close();
     } finally {
+      Object.assign(globals, before);
       delete globals.IS_REACT_ACT_ENVIRONMENT;
       delete globals.__gusvoiceRecoveryVoice;
       await GlobalRegistrator.unregister();
+      // После закрытия SSR снимаем удержание процесса только у портов этой проверки.
+      for (const handle of handles()) if (!original.has(handle) && handle instanceof MessagePort) handle.unref();
     }
   }
 });

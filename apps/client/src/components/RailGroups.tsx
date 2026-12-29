@@ -39,7 +39,7 @@ export function RailGroups({
   rows?: boolean;
   emptyRows?: React.ReactNode;
   /** Клик по серверу ЖИВОГО инстанса — обычный путь `ServerRail.select` (он же знает про закрытые). */
-  onOpenLive: (serverId: string) => void;
+  onOpenLive: (serverId: string) => void | Promise<void>;
   onMenu: (e: React.MouseEvent, s: Server) => void;
   /**
    * Правый клик / долгое нажатие по заголовку ЧУЖОЙ группы (15.10) — меню «Убрать из списка» (`ServerMenu.GuestGroupMenu`).
@@ -254,6 +254,25 @@ export function RailGroups({
     onGroupMenu(e, group);
   }
 
+  function button(group: RailGroupView, s: RailServerView) {
+    return (
+      <RailButton
+        key={s.id}
+        rows={rows}
+        server={s}
+        full={group.live ? servers.find((x) => x.id === s.id) : null}
+        selected={group.live && view === 'server' && s.id === currentServerId}
+        title={serverTitle(group, s)}
+        meId={meId}
+        muted={group.live && pushMutedServers.includes(s.id)}
+        dim={rows && group.silent}
+        disabled={!group.live && (busy === s.id || s.closed || !group.reachable)}
+        onOpen={() => void open(group, s)}
+        onMenu={onMenu}
+      />
+    );
+  }
+
   if (rows) {
     // Здесь уже собраны и живые, и сохранённые серверы других инстансов.
     if (!switching && emptyRows && !groups.some((group) => group.servers.length)) return <>{emptyRows}</>;
@@ -289,92 +308,7 @@ export function RailGroups({
                   {group.silent && <span className="srv-group-note">не отвечает</span>}
                 </button>
               ))}
-            {group.servers.map((s) => {
-              const full = group.live ? servers.find((x) => x.id === s.id) : null;
-              const open_ = group.live && view === 'server' && s.id === currentServerId;
-              const last = !s.closed ? (full?.lastMessage ?? null) : null;
-              const preview = last ? dmRowPreview({ typing: false, last: { ...last, sortKey: 0 } }) : null;
-              const from =
-                last && preview && (preview.kind === 'attachment' || preview.kind === 'text') ? groupPreviewAuthor(last, meId) : null;
-              const when = last ? dmRowTime(last.createdAt) : null;
-              const line = last ? null : serverRowLine(s);
-              const solo = !last && !line;
-              // С последним сообщением упоминания больше не написаны словами — справа «@» и общее число непрочитанного.
-              const badge = s.closed
-                ? 0
-                : last
-                  ? Math.max(s.unread, s.mentions)
-                  : s.mentions > 0
-                    ? s.mentions
-                    : s.unread;
-              const atMark = !!last && !s.closed && s.mentions > 0;
-              const muted = group.live && pushMutedServers.includes(s.id);
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  className={`dm-row srv-row${solo ? ' srv-solo' : ''}${badge > 0 ? ' unread has-tail' : ''}${s.closed ? ' rail-closed' : ''}${group.silent ? ' off' : ''}`}
-                  aria-current={open_ ? 'true' : undefined}
-                  title={serverTitle(group, s)}
-                  disabled={!group.live && (busy === s.id || s.closed || !group.reachable)}
-                  onClick={() => void open(group, s)}
-                  onContextMenu={(e) => {
-                    if (!full) return;
-                    e.preventDefault();
-                    onMenu(e, full);
-                  }}
-                >
-                  <span className="dm-ava">
-                    <Avatar name={s.name} url={s.iconUrl} size={52} />
-                  </span>
-                  <span className="dm-name">
-                    <span className="dm-name-text">{s.name}</span>
-                    {muted && (
-                      <span className="dm-flag">
-                        <Icon name="bell-off" size={12} stroke={1.75} title="Пуши сервера выключены" />
-                      </span>
-                    )}
-                    {s.closed && (
-                      <span className="dm-flag">
-                        <Icon name="lock" size={12} stroke={1.75} title="Закрыт держателем" />
-                      </span>
-                    )}
-                  </span>
-                  {when && (
-                    <span className="dm-when">
-                      <time className="dm-time" dateTime={when.dateTime}>
-                        {when.label}
-                      </time>
-                    </span>
-                  )}
-                  {preview ? (
-                    <span className="dm-preview">
-                      {from && <span className="dm-from">{from}: </span>}
-                      {preview.kind === 'attachment' && (
-                        <span className="dm-att">
-                          <Icon name={preview.icon} size={14} />
-                        </span>
-                      )}
-                      {preview.kind === 'attachment' ? preview.label : preview.kind === 'text' ? preview.text : ' '}
-                    </span>
-                  ) : (
-                    line && <span className="dm-preview">{line}</span>
-                  )}
-                  {atMark ? (
-                    <span className="dm-marks">
-                      <span className="dm-mark" title="Непрочитанное упоминание">
-                        <Icon name="at" size={12} stroke={2.2} />
-                      </span>
-                      <span className="dm-badge">{badge > 99 ? '99+' : badge}</span>
-                    </span>
-                  ) : (
-                    badge > 0 && (
-                      <span className={`dm-badge${s.mentions > 0 ? '' : ' muted'}`}>{badge > 99 ? '99+' : badge}</span>
-                    )
-                  )}
-                </button>
-              );
-            })}
+            {group.servers.map((s) => button(group, s))}
           </Fragment>
         ))}
       </>
@@ -410,45 +344,144 @@ export function RailGroups({
                 <span>{group.title}</span>
               </button>
             ))}
-          {group.servers.map((s) => {
-            const full = group.live ? servers.find((x) => x.id === s.id) : null;
-            const open_ = group.live && view === 'server' && s.id === currentServerId;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                className={`rail-icon${open_ ? ' active' : ''}${s.closed ? ' rail-closed' : ''}`}
-                title={serverTitle(group, s)}
-                // Живую кнопку не гасим никогда: закрытый сервер должен объяснить себя окном, а не
-                // молча не нажиматься. Чужую — гасим: там объяснять нечем, мы туда даже не ходили.
-                disabled={!group.live && (busy === s.id || s.closed || !group.reachable)}
-                onClick={() => void open(group, s)}
-                onContextMenu={(e) => {
-                  if (!full) return;
-                  e.preventDefault();
-                  onMenu(e, full);
-                }}
-              >
-                {s.iconUrl ? <img className="rail-img" src={s.iconUrl} alt="" loading="lazy" /> : (s.name[0]?.toUpperCase() ?? '?')}
-                {s.closed && (
-                  <span className="rail-lock" aria-label="закрыт держателем">
-                    <Icon name="lock" size={11} />
-                  </span>
-                )}
-                {/* Непрочитанное есть у ЛЮБОЙ группы, с которой открыт шлюз: у активной — из стора,
-                    у остальных — от фонового соединения (§5.7). Закрытому серверу значок не рисуем:
-                    туда всё равно не войти, и звать туда человека нечестно. */}
-                {!s.closed && s.mentions > 0 ? (
-                  <span className="rail-badge">{s.mentions > 99 ? '99+' : s.mentions}</span>
-                ) : !s.closed && s.unread > 0 ? (
-                  <span className="rail-badge muted">{s.unread > 99 ? '99+' : s.unread}</span>
-                ) : null}
-              </button>
-            );
-          })}
+          {group.servers.map((s) => button(group, s))}
           </div>
         </Fragment>
       ))}
     </>
+  );
+}
+
+/** Одинаковая кнопка в старых группах и в общем списке. Данные и права поставляет её площадка. */
+export function RailButton<T extends Pick<Server, 'lastMessage'>>({
+  rows, server: s, full, selected, title, muted, meId, status, dim, disabled, onOpen, onMenu, drag, dropTarget,
+}: {
+  rows?: boolean;
+  server: RailServerView;
+  full: T | null | undefined;
+  selected: boolean;
+  title: string;
+  muted: boolean;
+  meId?: string;
+  status?: string | null;
+  dim?: boolean;
+  disabled?: boolean;
+  dropTarget?: boolean;
+  onOpen: () => void;
+  onMenu: (e: React.MouseEvent, item: T) => void;
+  drag?: Pick<React.ButtonHTMLAttributes<HTMLButtonElement>, 'draggable' | 'onDragStart' | 'onDragOver' | 'onDrop' | 'onDragEnd' | 'onDragLeave' | 'onKeyDown'>;
+}) {
+  if (rows) {
+    const last = !s.closed ? (full?.lastMessage ?? null) : null;
+    const preview = last ? dmRowPreview({ typing: false, last: { ...last, sortKey: 0 } }) : null;
+    const from =
+      last && preview && (preview.kind === 'attachment' || preview.kind === 'text') ? groupPreviewAuthor(last, meId) : null;
+    const when = last ? dmRowTime(last.createdAt) : null;
+    const line = last ? null : status ?? serverRowLine(s);
+    const solo = !last && !line;
+    // С последним сообщением упоминания больше не написаны словами — справа «@» и общее число непрочитанного.
+    const badge = s.closed ? 0
+                  : last ? Math.max(s.unread, s.mentions)
+                  : s.mentions > 0
+                    ? s.mentions
+                    : s.unread;
+    const atMark = !!last && !s.closed && s.mentions > 0;
+    return (
+      <button
+        type="button"
+        className={`dm-row srv-row${solo ? ' srv-solo' : ''}${badge > 0 ? ' unread has-tail' : ''}${s.closed ? ' rail-closed' : ''}${dim ? ' off' : ''}`}
+        aria-current={selected ? 'true' : undefined}
+        title={title}
+        disabled={disabled}
+        onClick={onOpen}
+        onContextMenu={(e) => {
+          if (!full) return;
+          e.preventDefault();
+          onMenu(e, full);
+        }}
+      >
+        <span className="dm-ava">
+          <Avatar name={s.name} url={s.iconUrl} size={52} />
+        </span>
+        <span className="dm-name">
+          <span className="dm-name-text">{s.name}</span>
+          {muted && (
+            <span className="dm-flag">
+              <Icon name="bell-off" size={12} stroke={1.75} title="Пуши сервера выключены" />
+            </span>
+          )}
+          {s.closed && (
+            <span className="dm-flag">
+              <Icon name="lock" size={12} stroke={1.75} title="Закрыт держателем" />
+            </span>
+          )}
+        </span>
+        {when && (
+          <span className="dm-when">
+            <time className="dm-time" dateTime={when.dateTime}>
+              {when.label}
+            </time>
+          </span>
+        )}
+        {preview ? (
+          <span className="dm-preview">
+            {from && <span className="dm-from">{from}: </span>}
+            {preview.kind === 'attachment' && (
+              <span className="dm-att">
+                <Icon name={preview.icon} size={14} />
+              </span>
+            )}
+            {preview.kind === 'attachment' ? preview.label : preview.kind === 'text' ? preview.text : ' '}
+          </span>
+        ) : (
+          line && <span className="dm-preview">{line}</span>
+        )}
+        {atMark ? (
+          <span className="dm-marks">
+            <span className="dm-mark" title="Непрочитанное упоминание">
+              <Icon name="at" size={12} stroke={2.2} />
+            </span>
+            <span className="dm-badge">{badge > 99 ? '99+' : badge}</span>
+          </span>
+        ) : (
+          badge > 0 && (
+            <span className={`dm-badge${s.mentions > 0 ? '' : ' muted'}`}>{badge > 99 ? '99+' : badge}</span>
+          )
+        )}
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className={`rail-icon${dim ? ' rail-dim' : ''}${selected ? ' active' : ''}${s.closed ? ' rail-closed' : ''}`}
+      title={title}
+      aria-label={title}
+      data-move-target={dropTarget || undefined}
+      aria-current={selected ? 'true' : undefined}
+      {...drag}
+      disabled={disabled}
+      onClick={onOpen}
+      onContextMenu={(e) => {
+        if (!full) return;
+        e.preventDefault();
+        onMenu(e, full);
+      }}
+    >
+      {s.iconUrl ? <img className="rail-img" src={s.iconUrl} alt="" loading="lazy" draggable={false} /> : (s.name[0]?.toUpperCase() ?? '?')}
+      {s.closed && (
+        <span className="rail-lock" aria-label="закрыт держателем">
+          <Icon name="lock" size={11} />
+        </span>
+      )}
+      {/* Непрочитанное есть у ЛЮБОЙ группы, с которой открыт шлюз: у активной — из стора,
+          у остальных — от фонового соединения (§5.7). Закрытому серверу значок не рисуем:
+          туда всё равно не войти, и звать туда человека нечестно. */}
+      {!s.closed && s.mentions > 0 ? (
+        <span className="rail-badge">{s.mentions > 99 ? '99+' : s.mentions}</span>
+      ) : !s.closed && s.unread > 0 ? (
+        <span className="rail-badge muted">{s.unread > 99 ? '99+' : s.unread}</span>
+      ) : null}
+    </button>
   );
 }

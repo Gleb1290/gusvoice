@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { create } from 'zustand';
 import * as shared from '@gusvoice/shared';
 import * as callView from './callView';
+import * as callHomeRules from './callHomeRules';
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const source = read('./callStore.ts'), confirmSource = read('./confirm.ts');
@@ -37,7 +38,8 @@ function fixture(raw = source, failure: string | null = shared.CALL_PRIVACY_ERRO
   } });
   const store = load<typeof import('./callStore')>(raw, {
     zustand: { create }, '@gusvoice/shared': shared, './api': { api }, './callView': callView, './confirm': confirm,
-    './callFed': { callApiFor() { unknown.push('callApiFor'); assert.fail('Приватность не обращается к чужому API'); } },
+    './callFed': { currentCallHome: () => undefined, callApiFor() { unknown.push('callApiFor'); assert.fail('Приватность не обращается к чужому API'); } },
+    './callHomeRules': callHomeRules,
     './peerName': { peerNameNow(...args: unknown[]) { names.push(args); return 'Контакт Алиса'; } },
     './store': { useStore: { getState: () => ({ user: { id: 'me' }, voice: null,
       dms: withPeer ? [{ id: 'dm', otherUser: { id: 'peer', displayName: 'Серверная Алиса', avatarUrl: null } }] : [] }) } },

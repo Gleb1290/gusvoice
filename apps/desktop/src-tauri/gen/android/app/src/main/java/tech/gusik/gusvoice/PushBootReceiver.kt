@@ -13,10 +13,6 @@ import android.content.Intent
 class PushBootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-    val base = context
-      .getSharedPreferences(UnifiedPushReceiver.PREFS, Context.MODE_PRIVATE)
-      .getString(PushDistributorService.KEY_NTFY_BASE, "")
-      .orEmpty()
-    if (base.isNotEmpty()) PushDistributorService.start(context)
+    PushDistributorService.refresh(context)
   }
 }

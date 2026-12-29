@@ -178,6 +178,7 @@ export const passwordResets = pgTable('password_resets', {
 
 export const servers = pgTable('servers', {
   id: text('id').primaryKey(),
+  originInstanceId: text('origin_instance_id').default(sql`gv_server_origin()`),
   name: text('name').notNull(),
   iconUrl: text('icon_url'),
   ownerId: text('owner_id')
@@ -453,6 +454,20 @@ export const roles = pgTable('roles', {
    * с членством бота (составной FK на `server_members` с каскадом — только в SQL). У обычных ролей NULL.
    */
   managedBotId: text('managed_bot_id'),
+});
+
+/** Снимки отдельных правил. Не участвуют в проверке прав и не читаются старыми хостами. */
+export const externalPolicyVersions = pgTable('external_policy_versions', {
+  version: bigserial('version', { mode: 'bigint' }).primaryKey(),
+  serverId: text('server_id').notNull().references(() => servers.id, { onDelete: 'cascade' }),
+  recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+  role: jsonb('role').$type<typeof roles.$inferSelect>().notNull(),
+  overrides: jsonb('overrides').$type<{
+    type: 'channel' | 'category';
+    id: string;
+    allow: string;
+    deny: string;
+  }[]>().notNull(),
 });
 
 export const serverMembers = pgTable(

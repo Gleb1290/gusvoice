@@ -72,7 +72,7 @@ function MemberName({ member }: { member: ServerMemberInfo }) {
       <Avatar name={nameOf(member)} url={member.user.avatarUrl} size={28} />
       <span>
         <strong>{nameOf(member)}</strong>
-        <small>@{member.user.username}{member.user.bot ? ' · Бот' : ''}{member.user.homeInstance ? ' · Гость' : ''}</small>
+        <small>@{member.user.username}{member.user.bot ? ' · Бот' : ''}{member.user.homeInstance ? ' · ' + (member.user.homeInstance.domain || 'Площадка не подтверждена') : ''}</small>
       </span>
     </span>
   );
@@ -307,7 +307,7 @@ function MemberRoleChoices({ member, actor, onClose, changes, ...props }: Member
     const blocked = blockedChange(change, access);
     if (!had && automatic) return [];
     if (!had && !access.manager && !access.ids.includes(role.id)) return [];
-    return [{ change, label: role.name, selected: draft.get(role.id) ?? had, blocked,
+    return [{ change, label: role.isGuests ? 'Участники с других площадок' : role.name, selected: draft.get(role.id) ?? had, blocked,
       detail: had ? 'Назначена' : '' }];
   });
   const pending = choices.filter(({ change, selected, blocked }) => !blocked && selected === change.add);
@@ -388,7 +388,7 @@ function PeopleDirectory(props: PeopleProps & { canKick: boolean }) {
     try {
       const ok = await confirmAction({
         title: `Исключить ${nameOf(member)} с сервера?`,
-        body: 'Сообщения останутся. Вернуться можно по новому приглашению.',
+        body: `@${member.user.username}${member.user.homeInstance ? ' · ' + (member.user.homeInstance.domain || 'Площадка не подтверждена') : ''}. Сообщения останутся. Вернуться можно по новому приглашению.`,
         tone: 'danger',
         confirmLabel: 'Исключить',
       });
@@ -434,7 +434,7 @@ function PeopleDirectory(props: PeopleProps & { canKick: boolean }) {
               <MemberName member={member} />
               <span className="role-people__chips">
                 {memberRoles.filter((role) => !role.isEveryone).sort((a, b) => b.position - a.position)
-                  .map((role) => <span key={role.id}>{role.name}</span>)}
+                  .map((role) => <span key={role.id}>{role.isGuests ? 'Участники с других площадок' : role.name}</span>)}
               </span>
               <div className="role-people__actions">
                 <button type="button" className="role-people__button" disabled={kicking || changes.busy}

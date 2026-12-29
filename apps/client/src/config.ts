@@ -13,12 +13,17 @@ import {
 import { isTauri } from './hotkeys';
 import { endGuestSessions as endGuestSessionsWith, logoutFamilyCore } from './logoutFamilyRules';
 import { deleteConvCache, deleteConvCacheForInstance } from './convCache';
-import { cacheWipeOnRemove } from './convCacheRules';
+import { forgetDevice } from './guestDeviceStore';
+import { bindPlaceOwner, lastPlace, rememberPlace, forgetUserPlaces } from './lastPlace';
+import { clearChannelNavigation } from './channelNavigation';
+import { cacheWipeOnRemove, convCacheKey as navigationOwner } from './convCacheRules';
+import { bindSavedGuests, sessionInfo } from './connectionRules';
 
 // Чистые правила (нормализация адреса, переход реестра) — в `configRules.ts`, там же и типы.
 // Реэкспорт, чтобы компоненты продолжали импортировать их из `./config`.
 export type { Instance, InstanceServer, ServerConfig } from './configRules';
 export { normalizeServerInput, serverHost } from './configRules';
+export { pushDestination, accountHome } from './connectionRules';
 
 declare global {
   interface Window {
@@ -30,6 +35,9 @@ const SERVER_KEY = 'gv_server'; // legacy single-server (pre-#7)
 const TOKEN_KEY = 'gv_token'; // legacy single-token (pre-#7)
 const INSTANCES_KEY = 'gv_instances';
 const ACTIVE_KEY = 'gv_active_instance';
+// У другого окна свой маршрут. Из общего реестра берём начальный выбор только
+// при загрузке, иначе клик во второй вкладке заменит адрес живого транспорта.
+let windowRoute: string | null | undefined;
 
 /** Public "picker" clients (desktop .exe/.msi + Android APK) are published here. Used as the download
  *  FALLBACK on instances without their own signed build feed (turnkey → /download/windows 503s): the
@@ -52,6 +60,15 @@ const injected: RuntimeConfig = window.__GUSVOICE_CONFIG__ ?? {};
  * вызова. Типы такого не ловят, и сборка тоже — только запуск.
  */
 let resolvedCache: ResolvedConfig | null = null;
+const registryListeners = new Set<() => void>();
+/** Для привязок устройства. Уведомляем сразу после смены адреса, сессии или аккаунта. */
+export function onRegistryChange(fn: () => void) {
+  registryListeners.add(fn);
+  return () => { registryListeners.delete(fn); };
+}
+function registryChanged() {
+  for (const fn of registryListeners) fn();
+}
 
 /** Сбросить посчитанный конфиг — зовётся из любой записи в реестр. */
 export function invalidateConfig(): void {
@@ -79,24 +96,28 @@ function writeInstances(list: Instance[]): void {
   invalidateConfig();
   try {
     localStorage.setItem(INSTANCES_KEY, JSON.stringify(list));
+    registryChanged();
   } catch {
     /* storage unavailable */
   }
 }
 
 function readActiveId(): string | null {
+  if (windowRoute !== undefined) return windowRoute;
   try {
-    return localStorage.getItem(ACTIVE_KEY);
+    return windowRoute = localStorage.getItem(ACTIVE_KEY);
   } catch {
     return null;
   }
 }
 
 function writeActiveId(id: string | null): void {
+  windowRoute = id;
   invalidateConfig();
   try {
     if (id) localStorage.setItem(ACTIVE_KEY, id);
     else localStorage.removeItem(ACTIVE_KEY);
+    registryChanged();
   } catch {
     /* storage unavailable */
   }
@@ -154,7 +175,24 @@ function migrate(): void {
     newId: makeId,
   });
 
-  if (JSON.stringify(next.instances) !== JSON.stringify(before)) writeInstances(next.instances);
+  const bound = bindSavedGuests(next.instances);
+  if (JSON.stringify(bound) !== JSON.stringify(before)) writeInstances(bound);
+  try {
+    // Маркер ставится последним. Не удаляем прежние ключи, чтобы прежний клиент мог прочитать их при откате.
+    if (!localStorage.getItem('gv_connections_schema')) {
+      // Последнее посещённое место могло остаться у соседа, хотя выбрана домашняя запись.
+      // Присваиваем его только владельцу того же подтверждённого входа.
+      for (const current of bound) {
+        if (!current.userId || sessionInfo(current.token)?.sub !== current.userId ||
+            (current.guestOf && !current.guestHomeUserId)) continue;
+        const old = lastPlace(current.id);
+        if (!old) continue;
+        if (!lastPlace(current.id, current.userId)) rememberPlace(old, current.userId);
+        break;
+      }
+      localStorage.setItem('gv_connections_schema', '2');
+    }
+  } catch { /* повтор при следующем запуске */ }
   if (next.activeId !== readActiveId()) writeActiveId(next.activeId);
 
   // Legacy gv_server is fully superseded; gv_token is kept mirrored by setToken() for safety.
@@ -167,6 +205,7 @@ function migrate(): void {
   }
 }
 migrate();
+bindPlaceOwner((id) => readInstances().find((i) => i.id === id)?.userId);
 
 // ---- Registry accessors (#7) ---------------------------------------------------------------------
 
@@ -179,11 +218,20 @@ export function instances(): Instance[] {
 export function activeInstance(): Instance | null {
   const id = readActiveId();
   const list = readInstances();
-  return list.find((i) => i.id === id) || list[0] || null;
+  return (id ? list.find((i) => i.id === id) : list[0]) ?? null;
 }
 
 export function activeInstanceId(): string | null {
   return activeInstance()?.id ?? null;
+}
+
+/** У окна Tauri и открытого сайта адрес может не совпадать с адресом выбранного сервера. */
+export function channelOrigin(host = activeInstance()): string {
+  const api = host?.apiUrl || config.apiUrl;
+  if (!isTauri() && stripSlash(envBase()?.apiUrl) === stripSlash(api)) return window.location.origin;
+  if (host?.clientOrigin) return normalizeServerInput(host.clientOrigin);
+  if (host?.domain) return normalizeServerInput((api.startsWith('http://') ? 'http://' : 'https://') + host.domain);
+  try { return new URL(api).protocol + '//' + serverHost(api); } catch { return ''; }
 }
 
 /** Mark an instance active. Caller restarts the app so all config re-resolves from it. */
@@ -195,7 +243,13 @@ export function updateInstance(id: string, patch: Partial<Instance>): void {
   const list = readInstances();
   const idx = list.findIndex((i) => i.id === id);
   if (idx < 0) return;
-  list[idx] = { ...list[idx], ...patch };
+  const prev = list[idx];
+  if (prev.guestOf && (patch.token === null || (patch.apiUrl && patch.apiUrl !== prev.apiUrl) ||
+      (patch.federationInstanceId && patch.federationInstanceId !== prev.federationInstanceId))) forgetDevice(id);
+  if (patch.userId && prev.userId && prev.userId !== patch.userId) {
+    clearLocalProfile(prev);
+    list[idx] = { ...prev, servers: [], hiddenGuests: {}, superAdmin: false, avatarUrl: undefined, ...patch };
+  } else list[idx] = { ...prev, ...patch };
   writeInstances(list);
 }
 
@@ -227,6 +281,21 @@ export function addInstance(cfg: ServerConfig, opts?: { name?: string; activate?
   return inst;
 }
 
+/** Восстановление старого подключения после явного подтверждения. Сохраняем
+ * место в списке, но не привязываем снимок прежних прав к новой сессии. */
+export function replaceEndedGuest(previous: Instance, cfg: ServerConfig, patch: Partial<Instance>): Instance | null {
+  const list = readInstances();
+  const index = list.findIndex((i) => i.id === previous.id);
+  const old = list[index];
+  if (!old?.guestOf || old.guestOf !== previous.guestOf || old.guestHomeUserId || old.token !== previous.token ||
+      old.apiUrl !== previous.apiUrl || (old.token && old.userId !== patch.userId)) return null;
+  clearLocalProfile(old);
+  forgetDevice(old.id);
+  list[index] = { ...instanceFrom(cfg, null, old.order, old.id), ...patch, guestOf: old.guestOf };
+  writeInstances(list);
+  return readInstances().find((i) => i.id === old.id && i.token === patch.token) ?? null;
+}
+
 /**
  * Forget an instance (drops its token too). If it was active, activate the first remaining one.
  *
@@ -234,8 +303,25 @@ export function addInstance(cfg: ServerConfig, opts?: { name?: string; activate?
  * живыми токенами, и фоновые шлюзы продолжали к ним подключаться от имени аккаунта, которого у
  * человека здесь больше нет. Хостам при этом сообщаем «завершить сессию» — как при выходе.
  */
+function clearLocalProfile(inst: Instance) {
+  if (!inst.userId) return;
+  clearChannelNavigation(navigationOwner(inst, inst.apiUrl, inst.userId));
+  forgetUserPlaces(inst.id, inst.userId);
+  try {
+    localStorage.removeItem('gv_voice_session:' + inst.id);
+    for (let i = localStorage.length - 1; i >= 0; --i) {
+      const key = localStorage.key(i);
+      if (key?.startsWith('gv_') && key.endsWith('@' + inst.id)) localStorage.removeItem(key);
+    }
+  } catch { /* недоступно */ }
+}
+
 export function removeInstance(id: string): void {
   const all = readInstances();
+  for (const entry of all) if (entry.id === id || entry.guestOf === id) {
+    clearLocalProfile(entry);
+    if (entry.guestOf && entry.id === id) forgetDevice(entry.id);
+  }
   endGuestSessions(all.filter((i) => i.guestOf === id));
   const list = all.filter((i) => i.id !== id && i.guestOf !== id);
   // Кеш бесед этого инстанса и его гостевых записей (ЛС этап 2, `convCache.ts`) уходит вместе с записью реестра — но не
@@ -257,6 +343,7 @@ export function removeInstance(id: string): void {
  * без окна его может не быть, и это не повод ломать выход.
  */
 function endGuestSessions(guests: Instance[]): void {
+  for (const guest of guests) forgetDevice(guest.id);
   endGuestSessionsWith(guests, (url, init) => fetch(url, init));
 }
 
@@ -274,7 +361,10 @@ function endGuestSessions(guests: Instance[]): void {
 export function rememberInstanceServers(id: string, servers: InstanceServer[]): void {
   const cur = readInstances().find((i) => i.id === id);
   if (!cur) return;
-  const next = servers.map((s) => ({ id: s.id, name: s.name, iconUrl: s.iconUrl ?? null }));
+  const next = servers.map((s) => ({
+    id: s.id, name: s.name, iconUrl: s.iconUrl ?? null,
+    ...(s.originInstanceId && { originInstanceId: s.originInstanceId }),
+  }));
   if (JSON.stringify(cur.servers ?? []) === JSON.stringify(next)) return;
   updateInstance(id, { servers: next });
 }
@@ -295,8 +385,15 @@ export function rememberInstanceServers(id: string, servers: InstanceServer[]): 
  * возвращённого списка. Записи нет — в хранилище не пишем вовсе.
  */
 export function logoutFamily(id: string | null): void {
-  const next = logoutFamilyCore(readInstances(), id, endGuestSessions);
-  if (next) writeInstances(next);
+  const all = readInstances();
+  const self = all.find((entry) => entry.id === id);
+  const home = self?.guestOf ?? self?.id;
+  const next = logoutFamilyCore(all, id, endGuestSessions);
+  if (home && next) writeInstances(next.map((entry) => {
+    if (entry.id !== home && entry.guestOf !== home) return entry;
+    clearLocalProfile(entry);
+    return { ...entry, servers: [], superAdmin: false };
+  }));
 }
 
 export function renameInstance(id: string, name: string): void {
@@ -428,6 +525,7 @@ export async function fetchDiscovery(rawInput: string): Promise<ServerConfig> {
   if (!d || typeof d.apiUrl !== 'string' || !d.apiUrl) throw new Error('not a GusVoice instance (no apiUrl)');
   return {
     apiUrl: stripSlash(d.apiUrl),
+    clientOrigin: base,
     presenceWs: stripSlash(d.presenceWs),
     pushGateway: stripSlash(d.pushGateway),
     ntfyServer: stripSlash(d.ntfyServer),

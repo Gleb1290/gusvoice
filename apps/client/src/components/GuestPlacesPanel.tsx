@@ -1,5 +1,7 @@
 import type { GuestPlacesView } from '@gusvoice/shared';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import { accountHome, activeInstanceId, instances, onRegistryChange, serverHost } from '../config';
+import { belongsToAccount, connectionKey } from '../connectionRules';
 import { createPortal } from 'react-dom';
 import { dismissGuestGroup, endGuestSession, fetchGuestPlaces, GuestJoinError, hostSilent, leaveAllOn, prepareGuestAccess } from '../guestJoin';
 import type { PreparedGuestAccess } from '../guestPreparationRules';
@@ -9,8 +11,39 @@ import { toast, toastError } from '../toast';
 import { confirmAction } from '../confirm';
 import { Icon } from './Icon';
 import { JoinServerModal } from './ServerActionModals';
+import { guestEntryFor } from '../guestJoin';
+import { useDeviceStatus } from '../guestDevice';
+import { unifiedClientEnabled, useConnectionStates } from '../unifiedClient';
 
 type Place = GuestPlacesView['places'][number];
+
+function ownerScope() {
+  const owner = accountHome(instances(), activeInstanceId());
+  return owner ? connectionKey(owner) : owner;
+}
+
+function participating(place: Place) {
+  return place.servers.filter((s) => s.state !== 'removed');
+}
+
+function DeviceStatus({ place }: { place: Place }) {
+  const entry = guestEntryFor(place.instanceId, place.domain);
+  const state = useDeviceStatus(entry?.id);
+  const connections = useConnectionStates();
+  const connection = entry && connections.get(entry.id);
+  const reason = !entry ? 'На этом устройстве вход ещё не подтверждён.'
+    : !entry.token ? 'Сеанс на этом устройстве завершён.'
+    : connection === 'denied' || state === 'denied' ? 'Доступ устройства не подтверждён. Нужен новый вход через домашнюю площадку.'
+    : state === 'expired' || connection === 'expired' ? 'Срок входа истёк. Для подтверждения нужна домашняя площадка.'
+    : typeof state === 'number' ? 'Вход без связи с домашней площадкой доступен до ' + new Date(state).toLocaleDateString('ru-RU') + '.'
+    : state === 'not-remembered' ? 'Чтобы восстановить вход после окончания сеанса, войдите дома с опцией «Запомнить меня».'
+    : state === 'legacy' ? 'Без связи с домом вход доступен до конца текущего сеанса.'
+    : state === 'unavailable' ? 'Не удалось сохранить вход на устройстве. Текущий сеанс действует.'
+    : connection === 'ready' ? 'Устройство подключено.'
+    : 'Проверяем вход…';
+  return <div className="muted" role="status">{connection === 'offline'
+    ? 'Нет связи с площадкой. Повторим подключение автоматически.' : reason}</div>;
+}
 
 /**
  * «Где я гость» (#139, F4, план §5.7) — вкладка настроек профиля.
@@ -28,6 +61,16 @@ type Place = GuestPlacesView['places'][number];
  * серверы у соседей.
  */
 export function GuestPlacesPanel() {
+  // Ответ на предыдущую проверку и старое подтверждение никогда не применяем к другой учётке.
+  const owner = useSyncExternalStore(onRegistryChange, ownerScope);
+  if (owner === null) return <p className="muted">Подтвердите вход в свой аккаунт.</p>;
+  return <ServerAccess key={owner} owner={owner} />;
+}
+
+function ServerAccess({ owner }: { owner: string | undefined }) {
+  const unified = unifiedClientEnabled();
+  const connections = useConnectionStates();
+  const current = () => ownerScope() === owner;
   const [view, setView] = useState<GuestPlacesView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -53,7 +96,7 @@ export function GuestPlacesPanel() {
         setView(v);
         setError(null);
       })
-      .catch((e: Error) => alive && setError(e.message));
+      .catch(() => alive && setError('Не удалось получить список серверов с домашней площадки.'));
     return () => {
       alive = false;
     };
@@ -69,34 +112,47 @@ export function GuestPlacesPanel() {
       toastError(e);
       return;
     }
+    await forgetHere(place, true);
+  }
+
+  async function forgetHere(place: Place, silent = false) {
+    if (!current()) return;
     const ok = await confirmAction({
-      title: `«${label(place)}» не отвечает`,
-      body:
-        'Убрать его серверы из списка на этом устройстве? Сессия там закончится сама по сроку, членства останутся — ' +
-        'вернуться можно по ссылке-приглашению.',
+      title: `Забыть «${label(place)}» на этом устройстве?`,
+      body: (silent ? 'Площадка не ответила. Изменения на ней не подтверждены. ' : '') +
+        'Удалим сохранённый вход и скроем серверы этой площадки только здесь. Сеансы на других устройствах и участие в серверах сохранятся.',
+      items: participating(place).map((s) => s.name || 'Сервер'),
       tone: 'danger',
-      confirmLabel: 'Убрать из списка',
+      confirmLabel: 'Забыть на этом устройстве',
     });
-    if (!ok) return;
-    await dismissGuestGroup({ instanceId: null, place });
-    setDroppedIds((l) => [...l, place.instanceId]);
-    forgetPreparation(place.instanceId);
-    toast('info', 'Убрано с этого устройства');
+    if (!ok || !current()) return;
+    setBusy(place.instanceId);
+    try {
+      await dismissGuestGroup({ instanceId: null, place });
+      setDroppedIds((l) => [...l, place.instanceId]);
+      forgetPreparation(place.instanceId);
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(null);
+    }
   }
 
   async function leaveAll(place: Place) {
+    const servers = participating(place);
+    if (!servers.length) return;
     const ok = await confirmAction({
-      title: `Выйти со всех серверов инстанса «${label(place)}»?`,
-      body: 'Сообщения останутся там, где были. Вернуться можно по новому приглашению.',
+      title: `Покинуть все серверы на «${label(place)}»?`,
+      body: 'Вы потеряете доступ ко всем каналам этих серверов. Сообщения останутся. Чтобы вернуться, понадобится новое приглашение.',
       // Серверы списком: человек должен видеть, с чего именно уходит, а не считать их в строке.
-      items: place.servers.map((s) => s.name || 'Сервер'),
+      items: servers.map((s) => s.name || 'Сервер'),
       tone: 'danger',
-      confirmLabel: 'Выйти со всех',
+      confirmLabel: 'Покинуть все серверы',
     });
-    if (!ok) return;
+    if (!ok || !current()) return;
     setBusy(place.instanceId);
     try {
-      await leaveAllOn(place, place.servers.map((s) => s.serverId));
+      await leaveAllOn(place, servers.map((s) => s.serverId));
       setLeftIds((l) => [...l, place.instanceId]);
       forgetPreparation(place.instanceId);
       toast('info', 'Вы вышли со всех серверов этого инстанса');
@@ -109,17 +165,19 @@ export function GuestPlacesPanel() {
 
   async function endSession(place: Place) {
     const ok = await confirmAction({
-      title: `Завершить сессию на «${label(place)}»?`,
-      body: 'Вы выйдете там на всех устройствах. Членства останутся — войти снова можно по ссылке.',
-      confirmLabel: 'Завершить сессию',
+      title: `Завершить сеанс на «${label(place)}»?`,
+      body: 'Вы выйдете на всех устройствах только с этой площадки. Вы останетесь участником серверов. При следующем входе понадобится подтверждение.',
+      items: participating(place).map((s) => s.name || 'Сервер'),
+      tone: 'danger',
+      confirmLabel: 'Завершить сеанс',
     });
-    if (!ok) return;
+    if (!ok || !current()) return;
     setBusy(place.instanceId);
     try {
       await endGuestSession(place);
       setEndedIds((l) => [...l, place.instanceId]);
       forgetPreparation(place.instanceId);
-      toast('info', 'Сессия на этом инстансе завершена');
+      toast('info', 'Сеанс завершён на всех устройствах');
     } catch (e) {
       await offerDrop(place, e);
     } finally {
@@ -141,11 +199,11 @@ export function GuestPlacesPanel() {
 
   async function prepare(place: Place, server: Place['servers'][number]) {
     const ok = await confirmAction({
-      title: `Подготовить доступ к «${server.name || 'Сервер'}»?`,
-      body: 'Приложение сохранит гостевую сессию на этом устройстве и проверит доступ у хоста. Сделайте это, пока домашний инстанс доступен.',
-      confirmLabel: 'Подготовить доступ',
+      title: `Подтвердить вход на «${server.name || 'Сервер'}»?`,
+      body: `Домашняя площадка подтвердит вашу учётную запись для ${place.domain}. Вход сохранится на этом устройстве.`,
+      confirmLabel: 'Подтвердить вход',
     });
-    if (!ok) return;
+    if (!ok || !current()) return;
     setBusy(place.instanceId);
     forgetPreparation(place.instanceId);
     try {
@@ -164,37 +222,53 @@ export function GuestPlacesPanel() {
 
   return (
     <div className="settings-pane">
-      <div className="gp-actions">
-        <button type="button" disabled={!!busy} onClick={() => setBackupInviteOpen(true)}>
-          Подключить запасной сервер
-        </button>
-      </div>
-      <div className="muted" style={{ fontSize: 13 }}>
-        Подготовьте гостевой доступ, пока ваш инстанс отвечает. Если он станет недоступен, на запасной сервер можно
-        будет зайти с этого устройства, пока хост принимает гостевую сессию.
-      </div>
-      {backupInviteOpen && createPortal(
-        <JoinServerModal
-          onClose={() => {
-            setBackupInviteOpen(false);
-            // Вступление могло пройти, даже если следующая проверка хоста оборвалась.
-            setViewRevision((revision) => revision + 1);
-          }}
-          onPrepared={recordPreparation}
-        />,
-        document.body,
+      {unified ? (
+        <div className="muted">
+          Чтобы вступить на сервер, нажмите «+» в списке серверов и вставьте приглашение.
+          Здесь можно проверить вход на этом устройстве и управлять доступом на других площадках.
+        </div>
+      ) : (
+        <>
+          <div className="gp-actions">
+            <button type="button" disabled={!!busy} onClick={() => setBackupInviteOpen(true)}>
+              Войти по приглашению
+            </button>
+          </div>
+          <div className="muted" style={{ fontSize: 13 }}>
+            Пока домашняя площадка доступна, можно подтвердить вход на этом устройстве.
+          </div>
+          {backupInviteOpen && createPortal(
+            <JoinServerModal
+              onClose={() => {
+                setBackupInviteOpen(false);
+                // Вступление могло пройти, даже если следующая проверка хоста оборвалась.
+                setViewRevision((revision) => revision + 1);
+              }}
+              onPrepared={recordPreparation}
+            />,
+            document.body,
+          )}
+        </>
       )}
       {prepared && <PreparedAccessNotice access={prepared} />}
-      {error && <div className="error">Не удалось спросить свой инстанс: {error}</div>}
+      {error && <div className="gp-trouble" role="status">{error}{' '}
+        <button type="button" className="link" disabled={!!busy}
+          onClick={() => { setError(null); setViewRevision((n) => n + 1); }}>Повторить</button>
+      </div>}
+      {unified && !view && error && <SavedConnections />}
       {!error && !view && <div className="muted">Загружаем…</div>}
-      {!prepared && view?.places.length === 0 && <div className="muted">Вы пока не ходили в гости.</div>}
+      {!prepared && view?.places.length === 0 && <div className="muted">Других площадок пока нет.</div>}
       {view?.places.map((place) => {
         const left = leftIds.includes(place.instanceId);
         const ended = endedIds.includes(place.instanceId);
         const dropped = droppedIds.includes(place.instanceId);
         const trouble = linkTrouble(place.linkState);
         const denied = banned(place);
-        const canPrepare = !left && !dropped && !denied && place.linkState === 'active';
+        const servers = participating(place);
+        const entry = guestEntryFor(place.instanceId, place.domain);
+        const connection = entry && connections.get(entry.id);
+        const canPrepare = !left && !denied && place.linkState === 'active';
+        const needsLogin = !entry?.token || ended || dropped || connection === 'denied' || connection === 'expired';
         return (
           <div key={place.instanceId} className="gp-place">
             <div className="gp-head">
@@ -205,68 +279,64 @@ export function GuestPlacesPanel() {
               {place.domain && label(place) !== place.domain && <span className="gp-domain">{place.domain}</span>}
             </div>
             {trouble && <div className="gp-trouble">{trouble}</div>}
+            {unified && canPrepare && !ended && !dropped && <DeviceStatus place={place} />}
             {/* 🔴 Запрет на весь инстанс (§5.11) человек иначе не узнаёт НИКАК: окно уходит в шлюз
                 хоста, а запретить могут, пока он стоит дома — тогда серверы просто исчезают, и
                 объяснения нет нигде. Эта строка и есть то место, где он его прочтёт. */}
             {denied && (
               <div className="gp-trouble">
-                Вход на этот инстанс вам закрыт его держателем. Серверы оттуда больше не доступны;
-                снимут запрет — входить заново по ссылке-приглашению, прежние членства не вернутся.
+                Администратор запретил вход на площадку. Если запрет снимут, для вступления понадобятся новые приглашения.
               </div>
             )}
             {left ? (
               <div className="gp-done">Вы вышли со всех серверов этого инстанса.</div>
             ) : (
               <ul className="gp-servers">
-                {place.servers
-                  .filter((s) => s.state !== 'removed')
-                  .map((s) => (
+                {servers.map((s) => (
                   <li key={s.serverId}>
                     <span className="gp-srv-name">{s.name || 'Сервер'}</span>
                     {s.state === 'closed_by_host' && <span className="gp-srv-closed">закрыт держателем</span>}
-                    {canPrepare && s.state === 'active' && (
+                    {canPrepare && (!unified || needsLogin) && s.state === 'active' && (
                       <button
                         type="button"
                         className="link"
                         disabled={!!busy || backupInviteOpen}
-                        aria-label={`Подготовить доступ к ${s.name || 'серверу'} на этом устройстве`}
+                        aria-label={`Подтвердить вход на ${s.name || 'сервер'} на этом устройстве`}
                         onClick={() => void prepare(place, s)}
                       >
-                        Подготовить доступ
+                        Подтвердить вход
                       </button>
                     )}
                   </li>
                 ))}
               </ul>
             )}
-            {ended && <div className="gp-done">Сессия завершена. Войти снова можно по ссылке-приглашению.</div>}
+            {ended && <div className="gp-done">Сеанс завершён. Чтобы вернуться, подтвердите вход.</div>}
             {preparationError?.instanceId === place.instanceId && (
               <div className="gp-trouble" role="alert">{preparationError.message}</div>
             )}
             {dropped && (
-              <div className="gp-done">Убрано с этого устройства. Членства там остались — вернуться можно по ссылке.</div>
+              <div className="gp-done">Вход забыт на этом устройстве. Для возвращения подтвердите вход.</div>
             )}
             {/* Обе кнопки — про то, что там ещё есть: выйти с серверов и погасить сессию. После
                 запрета нет ни того, ни другого, и кнопка, которая ничего не делает, только сбивает. */}
-            {!denied && (
             <div className="gp-actions">
-              <button
-                type="button"
-                className="link danger"
-                disabled={!!busy || backupInviteOpen || left || place.servers.length === 0}
-                onClick={() => void leaveAll(place)}
-              >
-                Выйти со всех серверов
-              </button>
-              <button
-                type="button"
-                className="link"
-                disabled={!!busy || backupInviteOpen || ended}
-                onClick={() => void endSession(place)}
-              >
-                Завершить сессию на этом инстансе
-              </button>
+              {unified && !dropped && (entry || canPrepare) && (
+                <button type="button" className="link" disabled={!!busy}
+                  onClick={() => void forgetHere(place)}>Забыть на этом устройстве</button>
+              )}
+              {canPrepare && !ended && (
+                <button type="button" className="link" disabled={!!busy || backupInviteOpen}
+                  onClick={() => void endSession(place)}>Завершить сеанс</button>
+              )}
             </div>
+            {canPrepare && servers.length > 0 && (
+              <details>
+                <summary>Управление участием</summary>
+                <p className="muted">Чтобы покинуть один сервер, откройте его меню в списке серверов.</p>
+                <button type="button" className="link danger" disabled={!!busy || backupInviteOpen}
+                  onClick={() => void leaveAll(place)}>Покинуть все серверы на этой площадке ({servers.length})</button>
+              </details>
             )}
           </div>
         );
@@ -276,6 +346,26 @@ export function GuestPlacesPanel() {
 }
 
 const accessTime = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
+
+/** Локальный список для случая, когда домашняя площадка недоступна.
+ * Он ничего не разрешает и не раскрывает записи самостоятельных аккаунтов. */
+function SavedConnections() {
+  const list = instances();
+  const home = accountHome(list, activeInstanceId());
+  const states = useConnectionStates();
+  if (!home) return null;
+  return <>
+    {list.filter((i) => i.guestOf && belongsToAccount(i, home)).map((entry) => (
+      <div className="gp-place" key={entry.id}>
+        <bdi dir="ltr">{entry.domain || serverHost(entry.apiUrl)}</bdi>
+        <div className="muted">
+          {states.get(entry.id) === 'ready' ? 'Доступна на этом устройстве'
+            : states.get(entry.id) === 'offline' ? 'Нет связи с площадкой' : 'Вход не подтверждён'}
+        </div>
+      </div>
+    ))}
+  </>;
+}
 
 function PreparedAccessNotice({ access }: { access: PreparedGuestAccess }) {
   const [now, setNow] = useState(Date.now);
@@ -291,12 +381,12 @@ function PreparedAccessNotice({ access }: { access: PreparedGuestAccess }) {
   return (
     <div className="gp-done">
       <span role="status">
-        Хост подтвердил доступ к «{access.serverName}» на этом устройстве {accessTime.format(access.verifiedAt)}.{' '}
+        Вход на «{access.serverName}» подтверждён {accessTime.format(access.verifiedAt)}.{' '}
         {expiresAt === null
-          ? 'Срок гостевой сессии неизвестен. Хост может отозвать её.'
+          ? 'Площадка не сообщила срок сеанса.'
           : expiresAt <= now
-            ? `Срок проверенной сессии истёк ${accessTime.format(expiresAt)}.`
-            : `Срок проверенной сессии до ${accessTime.format(expiresAt)}. Хост может отозвать её раньше.`}
+            ? `Сеанс истёк ${accessTime.format(expiresAt)}.`
+            : `Сеанс действует до ${accessTime.format(expiresAt)}. Площадка может отозвать его раньше.`}
       </span>{' '}
       <WebBackupStatus />
     </div>

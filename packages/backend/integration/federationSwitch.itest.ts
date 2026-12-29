@@ -88,6 +88,7 @@ function switchModule(source = switchSource): SwitchModule {
     'node:crypto': crypto, 'drizzle-orm': orm,
     '../db/index.js': { db: t.db }, '../db/schema.js': schema,
     '../env.js': { env }, './instance.js': instance,
+    './serverOrigin.js': { bindServerOrigin: async () => {} },
   });
 }
 

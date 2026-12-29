@@ -1,7 +1,6 @@
-import { api, deviceTimeZone, getToken } from './api';
-import { activeInstanceId, config, instances } from './config';
+import { api, apiFor, deviceTimeZone, getToken } from './api';
+import { activeInstanceId, config, instances, pushDestination, accountHome } from './config';
 import { switchInstance } from './instanceSwitch';
-import { setPendingOpen } from './pendingOpen';
 import { parsePushKeys } from './pushKeys';
 import { isAndroid } from './hotkeys';
 import { subscribeToServer } from './sockets';
@@ -59,6 +58,9 @@ interface GusVoicePushBridge {
   storePushStart?(): void;
   storePushEndpoint?(): string;
   storePushStop?(): void;
+  prepareGuestPush?(deviceId: string, instanceId: string, ntfyBase: string): string;
+  setGuestPushRoutes?(routes: string): boolean;
+  hasGuestPushRoute?(id: string, instance: string, until: string): boolean;
 }
 
 function bridge(): GusVoicePushBridge | null {
@@ -88,9 +90,10 @@ function notifCaps(b: GusVoicePushBridge): string[] | undefined {
 export function syncNotifAuth(): void {
   const b = bridge();
   if (!b || typeof b.setNotifAuth !== 'function') return;
-  const active = activeInstanceId();
-  const list = instances()
-    .filter((i) => i.token && i.apiUrl)
+  const registry = instances();
+  const active = registry.length ? accountHome(registry, activeInstanceId())?.id : null;
+  const list = registry
+    .filter((i) => i.token && i.apiUrl && i.id === active)
     .map((i) => ({ apiUrl: i.apiUrl, token: i.token, userId: i.userId ?? '', active: i.id === active }));
   try {
     b.setNotifAuth(JSON.stringify(list));
@@ -121,6 +124,37 @@ function deviceId(): string {
 
 let inFlight = false;
 let registered = false;
+let registration = 0;
+let ownerKey = '';
+type PushEvent = 'stop' | 'endpoint';
+const pushListeners = new Set<(event: PushEvent) => void>();
+export function onPushChange(fn: (event: PushEvent) => void) {
+  pushListeners.add(fn);
+  return () => { pushListeners.delete(fn); };
+}
+
+function registrationTarget() {
+  const registry = instances();
+  if (!registry.length) return getToken() ? { key: 'single', client: api, gateway: config.pushGateway } : null;
+  const owner = accountHome(registry, activeInstanceId());
+  if (!owner?.token) return null;
+  return {
+    key: JSON.stringify([owner.id, owner.userId, owner.apiUrl]),
+    client: apiFor(owner.id),
+    gateway: owner.pushGateway,
+  };
+}
+
+function sendEndpoint(b: GusVoicePushBridge, endpoint: string, generation: number) {
+  const target = registrationTarget();
+  if (!target || target.key !== ownerKey || generation !== registration) return false;
+  registered = true;
+  for (const fn of pushListeners) fn('endpoint');
+  void target.client.registerPush(endpoint, deviceId(), pushKeys(b), notifCaps(b), deviceTimeZone()).catch(() => {
+    if (generation === registration) registered = false;
+  });
+  return true;
+}
 
 /** Пуш магазина (Google FCM, #247) есть: сборка Google Play и Google Play services на устройстве. Сбой моста — нет. */
 function storeAvailable(b: GusVoicePushBridge): boolean {
@@ -133,7 +167,7 @@ function storeAvailable(b: GusVoicePushBridge): boolean {
 }
 
 /** Путь пуша этого устройства — правило `choosePushPath` (`pushPathRules.ts`) над ответами моста. */
-function pushPath(b: GusVoicePushBridge) {
+function pushPath(b: GusVoicePushBridge, pushGateway: string | undefined) {
   let embeddedAllowed = true;
   try {
     embeddedAllowed = b.embeddedPushAllowed?.() ?? true;
@@ -144,8 +178,39 @@ function pushPath(b: GusVoicePushBridge) {
     storeAvailable: storeAvailable(b),
     embeddedBridge: typeof b.enableEmbeddedPush === 'function',
     embeddedAllowed,
-    pushGateway: config.pushGateway,
+    pushGateway,
   });
+}
+
+/** У гостя отдельная пара ключей даже при общем адресе FCM или внешнего распространителя. */
+export function guestPushBridge() {
+  const b = bridge();
+  if (!b || typeof b.prepareGuestPush !== 'function' || typeof b.setGuestPushRoutes !== 'function') return null;
+  return {
+    path: (base?: string) => pushPath(b, base),
+    prepare(id: string, host: string, base: string | undefined) {
+      const path = pushPath(b, base);
+      const endpoint = path === 'store' ? b.storePushEndpoint?.() : path === 'external' ? b.getPushEndpoint() : '';
+      if (path !== 'embedded' && !endpoint) return null;
+      const raw = b.prepareGuestPush!(id, host, path === 'embedded' ? base! : '');
+      if (!raw) return null;
+      const result = JSON.parse(raw);
+      if (result?.rotate === true) return 'rotate' as const;
+      if (typeof result?.endpoint !== 'string' || (endpoint && endpoint !== result.endpoint)) return null;
+      const url = new URL(result.endpoint);
+      if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null;
+      if (path === 'embedded' && url.origin !== new URL(base!).origin) return null;
+      const keys = parsePushKeys(JSON.stringify(result.keys));
+      return keys ? { endpoint: result.endpoint as string, keys } : null;
+    },
+    apply(routes: { deviceId: string; instanceId: string; until: number }[]) {
+      try { return b.setGuestPushRoutes!(JSON.stringify(routes)) === true; } catch { return false; }
+    },
+    confirmed(route: { deviceId: string; instanceId: string; until: number }) {
+      try { return b.hasGuestPushRoute?.(route.deviceId, route.instanceId, String(route.until)) === true; }
+      catch { return false; }
+    },
+  };
 }
 
 /**
@@ -162,8 +227,10 @@ export function storePushActive(): boolean {
  * появился — регистрация на бэкенде. Не дождались — до следующего возврата в приложение (адрес стабилен).
  */
 function pollEndpoint(b: GusVoicePushBridge, read: () => string): void {
+  const generation = registration;
   let tries = 0;
   const iv = window.setInterval(() => {
+    if (generation !== registration) return window.clearInterval(iv);
     tries += 1;
     let endpoint = '';
     try {
@@ -171,14 +238,9 @@ function pollEndpoint(b: GusVoicePushBridge, read: () => string): void {
     } catch {
       /* ignore */
     }
-    if (endpoint && getToken()) {
+    if (endpoint && sendEndpoint(b, endpoint, generation)) {
       window.clearInterval(iv);
       inFlight = false;
-      registered = true;
-      void api.registerPush(endpoint, deviceId(), pushKeys(b), notifCaps(b), deviceTimeZone()).catch((e) => {
-        registered = false; // let a later foreground/boot retry
-        console.warn('[push] backend register failed', e);
-      });
     } else if (tries >= 20) {
       window.clearInterval(iv); // give up until next foreground/boot — the endpoint is stable once set
       inFlight = false;
@@ -193,9 +255,15 @@ function pollEndpoint(b: GusVoicePushBridge, read: () => string): void {
  */
 export function startPushRegistration(): void {
   const b = bridge();
-  if (b && getToken()) syncNotifAuth();
-  if (!b || registered || inFlight || !getToken()) return;
-  const path = pushPath(b);
+  if (!b) return;
+  const target = registrationTarget();
+  if (!target) return;
+  syncNotifAuth();
+  if (ownerKey === target.key && (registered || inFlight)) return;
+  ownerKey = target.key;
+  registration++;
+  registered = false;
+  const path = pushPath(b, target.gateway);
 
   // Первым — пуш магазина (Google FCM, сборка Google Play, #247): токен приходит асинхронно, адрес — опросом.
   if (path === 'store') {
@@ -212,26 +280,24 @@ export function startPushRegistration(): void {
   // Preferred: EMBEDDED distributor (no second app). Needs the instance's ntfy address from discovery
   // (config.pushGateway). enableEmbeddedPush starts our foreground socket and returns the endpoint
   // synchronously — no polling needed. Absent on older APKs → fall through to the external path below.
-  if (path === 'embedded' && b.enableEmbeddedPush && config.pushGateway) {
+  if (path === 'embedded' && b.enableEmbeddedPush && target.gateway) {
     inFlight = true;
     let endpoint = '';
     try {
-      endpoint = b.enableEmbeddedPush(config.pushGateway);
+      endpoint = b.enableEmbeddedPush(target.gateway);
     } catch (e) {
       console.warn('[push] enableEmbeddedPush failed', e);
     }
     inFlight = false;
-    if (endpoint && getToken()) {
-      registered = true;
-      void api.registerPush(endpoint, deviceId(), pushKeys(b), notifCaps(b), deviceTimeZone()).catch((e) => {
-        registered = false; // let a later foreground/boot retry
-        console.warn('[push] backend register failed', e);
-      });
-    }
+    if (endpoint) sendEndpoint(b, endpoint, registration);
     return;
   }
 
   // Fallback: EXTERNAL UnifiedPush distributor (a separate ntfy app).
+  // На чистом Android вызов registerAppWithDialog при каждом возврате
+  // перекрывает приложение предложением установки и перехватывает «Назад».
+  // Гид установки остаётся в настройках. Старый мост без проверки работает как раньше.
+  if (typeof b.hasPushDistributor === 'function' && !hasPushDistributor()) return;
   inFlight = true;
   try {
     b.registerForPush();
@@ -244,22 +310,21 @@ export function startPushRegistration(): void {
 
 /** Unregister this device from push (on logout) so a previous account stops waking this phone. */
 export function stopPushRegistration(): void {
+  for (const fn of pushListeners) fn('stop');
+  const previousKey = ownerKey;
+  registration++;
+  ownerKey = '';
+  queuedTap = null;
   registered = false;
   inFlight = false;
   const b = bridge();
   if (!b) return;
   // Tell the backend first (we still hold the token), then drop the distributor registration.
-  void api.unregisterPush(deviceId()).catch(() => {});
-  // Ответ из шторки (Р1) — без токена вышедшего инстанса: запись активного выпадает, остальные остаются.
+  const target = registrationTarget();
+  if (target && (!previousKey || previousKey === target.key)) void target.client.unregisterPush(deviceId()).catch(() => {});
+  // Новый аккаунт установит свой контекст при регистрации. Между входами отвечать некому.
   try {
-    const active = activeInstanceId();
-    b.setNotifAuth?.(
-      JSON.stringify(
-        instances()
-          .filter((i) => i.token && i.apiUrl && i.id !== active)
-          .map((i) => ({ apiUrl: i.apiUrl, token: i.token, userId: i.userId ?? '', active: false })),
-      ),
-    );
+    b.setNotifAuth?.('[]');
   } catch {
     /* ignore */
   }
@@ -292,6 +357,7 @@ export function hasPushDistributor(): boolean {
 }
 
 let navigating = false;
+let queuedTap: { link: string; key: string } | null = null;
 
 /**
  * Navigate to a deep-link target from a notification tap: "dm:<id>", "ch:<serverId>:<channelId>" или
@@ -303,7 +369,16 @@ let navigating = false;
  * соседа в рейле.
  */
 async function navigateDeepLink(link: string): Promise<void> {
-  const s = useStore.getState();
+  const start = useStore.getState();
+  const current = () => useStore.getState().instanceEpoch === start.instanceEpoch &&
+    useStore.getState().user?.id === start.user?.id;
+  const s = {
+    ...start,
+    loadDms: async () => {
+      await start.loadDms();
+      if (!current()) throw new Error('Переход отменён');
+    },
+  };
   if (link.startsWith('invite:')) {
     // Ссылка-приглашение (#139, F4): открываем ОКНО ПРОВЕРКИ, а не вступаем. Решение о входе
     // принимает человек, увидев карточку сервера, — ссылка из мессенджера этого права не даёт.
@@ -320,8 +395,10 @@ async function navigateDeepLink(link: string): Promise<void> {
     if (!callId || !dmId) return;
     await s.loadDms();
     await s.selectDm(dmId);
+    if (!current()) return;
     const call = useCall.getState();
     if (call.call?.id !== callId) await call.resync();
+    if (!current()) return;
     const now = useCall.getState().call;
     if (now?.id === callId && now.phase === 'ringing') await useCall.getState().answer();
     return;
@@ -332,39 +409,20 @@ async function navigateDeepLink(link: string): Promise<void> {
     // MainLayout renders the DM from the `dms` list — make sure the conversation is present first.
     await s.loadDms();
     await s.selectDm(dmId);
-  } else if (link.startsWith('fed:')) {
-    const [instanceId, serverId, channelId] = link.slice(4).split(':');
-    if (!instanceId || !channelId) return;
-    const entry = instances().find((i) => i.federationInstanceId === instanceId);
-    /**
-     * ⚠️ Записи нет — человек убрал инстанс из реестра или зашёл с другого устройства. Молчим: вести
-     * его на экран входа чужого инстанса, где ему нечего ввести, хуже, чем не сделать ничего.
-     */
-    if (!entry) return;
-    if (entry.id === activeInstanceId()) {
-      if (serverId && s.currentServerId !== serverId) {
-        await s.openServer(serverId);
-        subscribeToServer(serverId);
-      }
-      s.setView('server');
-      await s.openChannel(channelId);
-      return;
-    }
-    // Намерение «открыть именно этот канал» переживает переход: его подхватит загрузка нового инстанса.
-    setPendingOpen({ instanceId: entry.id, serverId: serverId || '', channelId });
-    await switchInstance(entry.id);
-  } else if (link.startsWith('ch:')) {
-    const rest = link.slice(3);
+  } else if (link.startsWith('ch:') || link.startsWith('fed:')) {
+    const rest = link.startsWith('ch:') ? link.slice(3) : link.split(':').slice(2).join(':');
     const sep = rest.indexOf(':');
     const serverId = sep >= 0 ? rest.slice(0, sep) : '';
     const channelId = sep >= 0 ? rest.slice(sep + 1) : rest;
     if (!channelId) return;
     if (serverId && s.currentServerId !== serverId) {
-      await s.openServer(serverId);
+      await s.openServer(serverId, channelId);
+      if (!current() || useStore.getState().currentServerId !== serverId) return;
       subscribeToServer(serverId);
     }
+    if (!useStore.getState().bootstrap?.channels.some((channel) => channel.id === channelId)) return;
     s.setView('server');
-    await s.openChannel(channelId);
+    if (useStore.getState().currentChannelId !== channelId) await s.openChannel(channelId);
   }
 }
 
@@ -378,16 +436,37 @@ async function navigateDeepLink(link: string): Promise<void> {
  * поверх неё. Приглашение только показывает окно проверки и никуда не ведёт — для него `false`, иначе после закрытия
  * окна человек остался бы на пустом экране.
  */
-export function consumeDeepLink(): boolean {
+export function consumeDeepLink(preparing = false): boolean {
   const b = bridge();
-  if (!b || navigating || !getToken() || typeof b.consumePendingDeepLink !== 'function') return false;
+  if (!b || navigating || typeof b.consumePendingDeepLink !== 'function') return false;
+  const registry = instances();
+  const active = activeInstanceId();
+  if (!getToken() && !accountHome(registry, active)?.token) return false;
   let link = '';
   try {
     link = b.consumePendingDeepLink();
   } catch {
     /* older APK without the method */
   }
+  const saved = queuedTap;
+  queuedTap = null;
+  const fresh = !!link;
+  if (!link) link = saved?.link ?? '';
   if (!link) return false;
+  const invite = link.startsWith('invite:');
+  const destination = pushDestination(registry, active, link);
+  if (!invite && registry.length && !destination) return false;
+  const key = destination?.key ?? 'local';
+  if (!fresh && (key !== saved?.key || (destination && destination.id !== active))) return false;
+  if (destination && destination.id !== active) {
+    queuedTap = { link, key };
+    void switchInstance(destination.id);
+    return true;
+  }
+  if (preparing || !useStore.getState().user) {
+    queuedTap = { link, key };
+    return false;
+  }
   navigating = true;
   void navigateDeepLink(link)
     .catch((e) => console.warn('[push] deep-link navigation failed', e))

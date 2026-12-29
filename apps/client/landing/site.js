@@ -49,7 +49,8 @@ function setupInvite() {
 
 function renderInviteStatus() {
   const messages = {
-    unknown: ['Приглашение не найдено. Проверь ссылку у отправителя.', 'Invitation not found. Check the link with the sender.'],
+    unknown: ['Приглашение недоступно. Если ты уже на сервере, открой ссылку в приложении.',
+      'Invitation unavailable. If you already belong to this server, open the link in the app.'],
     unavailable: ['Не удалось проверить приглашение. Можно попробовать открыть его в приложении или браузере.',
       'Could not verify the invitation. You can try opening it in the app or browser.'],
   };
@@ -200,7 +201,14 @@ function renderPeers(peers) {
     const link = document.createElement('a');
     link.href = origin + '/join?invite=' + encodeURIComponent(inviteLink);
     link.rel = 'noreferrer';
-    link.textContent = peer.name;
+    const host = new URL(origin).host;
+    const name = document.createElement('bdi');
+    name.textContent = peer.name.trim();
+    const address = document.createElement('bdi');
+    address.dir = 'ltr';
+    address.textContent = host;
+    if (name.textContent !== host) link.append(name, ' · ');
+    link.append(address);
     const item = document.createElement('li');
     item.append(link);
     list.append(item);

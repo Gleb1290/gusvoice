@@ -55,7 +55,7 @@ export async function callRoutes(app: FastifyInstance): Promise<void> {
     if (res.kind === 'busy') return reply.code(409).send({ error: CALL_BUSY_ERROR });
     // Э6: собеседник с другого инстанса — отказ его дома (занят, «кто может звонить», нет `dmcall1`, недоступен) как есть.
     if (res.kind === 'refused') return reply.code(res.status).send({ error: res.error });
-    return reply.code(res.answered ? 200 : 201).send(await callJoin(res.call, me));
+    return reply.code(res.answered ? 200 : 201).send(await callJoin(res.call, me, req.user!.deviceUntil));
   });
 
   app.post('/calls/:id/answer', async (req, reply) => {
@@ -64,7 +64,7 @@ export async function callRoutes(app: FastifyInstance): Promise<void> {
     const res = await act(req.user!.sub, id, 'answer', device);
     if (res.kind === 'gone') return reply.code(404).send({ error: 'call ended' });
     if (res.kind === 'forbidden') return reply.code(409).send({ error: 'cannot answer' });
-    return callJoin(res.call, req.user!.sub);
+    return callJoin(res.call, req.user!.sub, req.user!.deviceUntil);
   });
 
   for (const action of ['decline', 'hangup'] as const) {

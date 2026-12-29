@@ -44,6 +44,8 @@ export interface RuntimeConfig {
  */
 export interface ServerConfig {
   apiUrl: string;
+  /** Публичный адрес клиента, по которому мы получили config.json. */
+  clientOrigin?: string;
   presenceWs: string;
   pushGateway?: string;
   ntfyServer?: string;
@@ -83,6 +85,8 @@ export interface Instance extends ServerConfig {
    * экран входа показывать нельзя: человеку там нечего вводить.
    */
   guestOf?: string;
+  /** Пользователь дома, получивший эту сессию. При смене логина сам id записи дома не меняется. */
+  guestHomeUserId?: string;
   /** Домен хоста — им подписан значок инстанса в рейле и по нему человек узнаёт, куда попал. */
   domain?: string;
   /**
@@ -122,6 +126,7 @@ export interface Instance extends ServerConfig {
 /** Строка снимка серверов инстанса: ровно то, что нужно нарисовать кнопку в рейле. */
 export interface InstanceServer {
   id: string;
+  originInstanceId?: string;
   name: string;
   iconUrl?: string | null;
 }
@@ -216,6 +221,7 @@ export function instanceFrom(src: ServerConfig, token: string | null, order: num
   return {
     id,
     name: serverHost(src.apiUrl),
+    ...(src.clientOrigin ? { clientOrigin: normalizeServerInput(src.clientOrigin) } : {}),
     apiUrl: stripSlash(src.apiUrl),
     presenceWs: stripSlash(src.presenceWs),
     pushGateway: stripSlash(src.pushGateway),

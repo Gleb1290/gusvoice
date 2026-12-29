@@ -15,6 +15,7 @@ import { clientIp, rateHit, retryMessage } from '../authGuard.js';
 import { db } from '../db/index.js';
 import { instanceSettings, invites, serverFederationExclusions, servers, users } from '../db/schema.js';
 import { env } from '../env.js';
+import { isInviteSpent } from '../inviteRules.js';
 import { federation } from '../federation/instance.js';
 import { listLinks } from '../federation/links.js';
 import { linkDisplayNames } from '../federation/linkRules.js';
@@ -107,6 +108,7 @@ export async function setupRoutes(app: FastifyInstance): Promise<void> {
    * доступом. Иначе любой прохожий узнавал бы, с кем мы связаны, открыв `/i/` со случайным кодом.
    */
   app.get('/invites/:code/open', async (req, reply): Promise<{ known: boolean; peers: { name: string; clientOrigin: string }[] } | undefined> => {
+    reply.header('Cache-Control', 'no-store');
     const { code } = req.params as { code: string };
     /**
      * 🔴 Под счётчиком по адресу (аудит 19.09, F-18): маршрут публичный и отвечает «код существует», а
@@ -120,9 +122,11 @@ export async function setupRoutes(app: FastifyInstance): Promise<void> {
       return;
     }
     const [invite] = await db.select().from(invites).where(eq(invites.code, code)).limit(1);
-    if (!invite) return { known: false, peers: [] };
+    if (!invite || isInviteSpent(invite, Date.now())) return { known: false, peers: [] };
     const [server] = await db.select().from(servers).where(eq(servers.id, invite.serverId)).limit(1);
-    if (!server?.federatedAccess || !env.federation.enabled) return { known: true, peers: [] };
+    if (!server?.federatedAccess || !env.federation.enabled || !invite.expiresAt) return { known: true, peers: [] };
+    const meta = await readInstanceMeta();
+    if (meta.paused) return { known: true, peers: [] };
     const excluded = new Set(
       (
         await db
@@ -133,7 +137,7 @@ export async function setupRoutes(app: FastifyInstance): Promise<void> {
     );
     const links = await listLinks();
     // Имена — через защиту от одноимённых (F-11): сосед, назвавшийся как другой, показывается с доменом.
-    const names = linkDisplayNames(links, (await readInstanceMeta()).name);
+    const names = linkDisplayNames(links, meta.name);
     return {
       known: true,
       peers: links

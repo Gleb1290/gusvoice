@@ -1,0 +1,83 @@
+.rail-icon.rail-dim {
+  opacity: .58;
+}
+.rail-icon.rail-dim:hover,
+.rail-icon.rail-dim:focus-visible {
+  opacity: .88;
+}
+.rail-icon[data-move-target] {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.rail-icon[draggable="true"] > .rail-img,
+.rail-icon[draggable="true"] > .rail-badge,
+.rail-icon[draggable="true"] > .rail-lock {
+  pointer-events: none;
+}
+.rail-host-detail {
+  display: grid;
+  gap: var(--sp-1);
+  padding: var(--sp-3);
+  overflow-wrap: anywhere;
+}
+.rail-host-detail > span {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.modal.server-choice { width: min(410px, calc(100vw - 32px)); gap: var(--sp-3); padding: var(--sp-5); }
+.sheet-body > .server-choice { display: grid; gap: var(--sp-3); padding: var(--sp-2) var(--sp-4) var(--sp-4); }
+.server-choice .admin-head { margin-bottom: var(--sp-1); }
+.server-choice .admin-head h2 { font-size: 20px; }
+.server-choice .server-choice-item {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) 18px;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 14px;
+  border-radius: var(--r-3);
+  border: 1px solid var(--border);
+  background: var(--bg-3);
+  color: var(--text);
+  font-weight: 600;
+  text-align: left;
+  transition: border-color var(--t-base), background var(--t-base);
+}
+.server-choice-item svg:first-child {
+  box-sizing: content-box;
+  color: var(--accent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  padding: 8px;
+  border-radius: 50%;
+}
+.server-choice-item:last-child svg:first-child { color: var(--green); }
+.server-choice-item svg:last-child, .server-choice-item:disabled svg { color: var(--muted); }
+.server-choice-item small {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.server-choice-item:enabled:is(:hover, :focus-visible) { border-color: var(--accent); }
+.server-choice .server-choice-item:disabled { opacity: 1; cursor: default; color: var(--muted); }
+.server-choice-item:disabled svg:last-child { visibility: hidden; }
+
+/* Между хостами оставляем ширину боковых панелей. Данные прежнего сервера уже сняты. */
+@media (min-width: 761px) {
+  .app.has-members > .connection-pane[aria-busy="true"] {
+    background: linear-gradient(to right, var(--bg-2) var(--list-space), var(--bg) var(--list-space),
+      var(--bg) calc(100% - 220px), var(--bg-2) calc(100% - 220px));
+  }
+}
+.roster-wait { display: grid; gap: 14px; padding: 30px 6px 0; color: var(--muted); opacity: .14; }
+.roster-wait i { display: flex; align-items: center; gap: 10px; }
+.roster-wait i::before, .roster-wait i::after { content: ''; background: currentColor; }
+.roster-wait i::before { width: 30px; height: 30px; border-radius: 50%; }
+.roster-wait i::after { width: 54%; height: 9px; border-radius: 6px; }
+.roster-wait i:nth-child(even)::after { width: 38%; }
+@media (prefers-reduced-motion: no-preference) {
+  .app > .members-panel .mp-list { animation: roster-in 140ms ease-out; }
+  .roster-wait, .connection-pane .connection-skeleton { animation: roster-in 120ms 90ms backwards; }
+  @keyframes roster-in { from { opacity: 0; } }
+}

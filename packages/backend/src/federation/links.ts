@@ -328,6 +328,10 @@ export const linkService = createLinkService({
       // связались снова, и люди внутри с историей (F3, §5.6.2).
       await freezeGuestsOf(instanceId);
     }
+    if (state === 'paused') {
+      const { suspendExternalSessions } = await import('./guestRevocation.js');
+      await suspendExternalSessions(instanceId);
+    }
     notifyLinksChanged();
     void announceGuestLinks(instanceId);
   },

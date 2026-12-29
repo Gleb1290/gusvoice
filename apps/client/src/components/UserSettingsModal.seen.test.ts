@@ -83,6 +83,7 @@ async function settings(t: TestContext, unread: string[]) {
     '../hotkeys': { isDesktop: () => false, isTauri: () => false, isAndroid: () => false },
     '../phoneLayout': { usePhoneUi: () => false },
     '../federationClient': { useFederationEnabled: () => false },
+    '../unifiedClient': { unifiedClientEnabled: () => true },
     '../config': { multiInstanceEnabled: () => false },
     '../store': { useStore: (select: (state: object) => unknown) => select({}) },
     '../dialogChrome': { useDialogChrome: () => React.useRef(null) },

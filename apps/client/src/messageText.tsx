@@ -1,4 +1,4 @@
-import { BROADCAST_MENTIONS, MENTION_LEFT_GUARD, MENTION_NAME_SRC, roleMentionPatternSrc } from '@gusvoice/shared';
+import { BROADCAST_MENTIONS, MENTION_HANDLE_SRC, MENTION_LEFT_GUARD, roleMentionPatternSrc } from '@gusvoice/shared';
 import { useState } from 'react';
 
 /**
@@ -19,12 +19,8 @@ import { useState } from 'react';
  * приходит звук и пуш. Раньше здесь был свой, более широкий набор символов (`\p{L}\p{N}`), и
  * подсветка врала: `@Маша` выглядел упоминанием, хотя имён с кириллицей не бывает и никого он не
  * пингует, а кусок чужой почты `user@super.dev` подсвечивался целиком.
+ * Адрес гостя с портом подсвечивается одним фрагментом.
  */
-/**
- * ⚠️ Хвост `@домен` — для гостей (#139, F4, §5.5): `@vasya@voice.friend.org` это ОДНО обращение, и
- * подсветить только `@vasya` значило бы разорвать его пополам прямо в тексте.
- */
-const MENTION_TEST = new RegExp(`^@${MENTION_NAME_SRC}(?:@${MENTION_NAME_SRC})?$`);
 /** `@everyone`/`@here` без домена — общее обращение (`BROADCAST_MENTIONS`). */
 const BROADCAST_RE = new RegExp(`^@(?:${BROADCAST_MENTIONS.join('|')})$`, 'i');
 
@@ -51,7 +47,7 @@ function buildInline(roleSrc: string | null): RegExp {
     '((?<![\\p{L}\\p{N}])_[^_\\n]+_(?![\\p{L}\\p{N}]))',
     '(https?://[^\\s<>"]+)', // 9 link
     `(${roleSrc ?? '(?!)'})`, // 10 роль по названию (#76)
-    `${MENTION_LEFT_GUARD}(@${MENTION_NAME_SRC}(?:@${MENTION_NAME_SRC})?)`, // 11 mention (+ @домен у гостя)
+    `${MENTION_LEFT_GUARD}(${MENTION_HANDLE_SRC})`, // 11 mention (+ @домен[:порт] у гостя)
     // 12 кастомное эмодзи сервера `:name:` (#18). Перед двоеточием обязан идти НЕ буквенно-цифровой
     // символ и не двоеточие — иначе `10:30:00` превращается в эмодзи `:30:`, а `host:8080:` в `:8080:`.
     '((?<![\\p{L}\\p{N}_:]):[a-z0-9_]{2,32}:)',
@@ -166,7 +162,7 @@ function inline(
     } else if (mention && plainBroadcast && BROADCAST_RE.test(mention)) {
       // Автору не хватило права «Упоминать @everyone, @here и все роли» (#76): никого не позвало — обычный текст, как у Discord.
       out.push(mention);
-    } else if (mention && MENTION_TEST.test(mention)) {
+    } else if (mention) {
       out.push(
         <span className="mention" key={k}>
           {mention}

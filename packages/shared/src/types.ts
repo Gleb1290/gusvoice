@@ -59,12 +59,9 @@ export interface User {
    */
   animatedAvatarUrl: string | null;
   /**
-   * Откуда человек, если он ГОСТЬ с другого инстанса (#139, F4, §5.7). `null`/нет поля — свой.
-   *
-   * 🔴 Значок инстанса нужен ВЕЗДЕ, где видно человека: в списке участников, в шапке сообщения, в
-   * списке голосового канала. Иначе гость неотличим от своего — а отличие принципиальное: его
-   * профиль, ник и аватар живут на другом инстансе, ЛС с ним пока нет, и однажды он может исчезнуть
-   * вместе со связкой.
+   * Дом учётки для участника с другой площадки. Старое поле остаётся в протоколе.
+   * В профиле, при выборе адресата, при совпадении имён и в модерации показываем
+   * адрес. В обычной переписке и голосе одного имени достаточно.
    *
    * ⚠️ Едет в РОСТЕРЕ (`ServerMemberInfo`), а не в каждом сообщении: все поверхности читают человека
    * оттуда — тем же приёмом, что и анимированный аватар.
@@ -299,6 +296,8 @@ export interface AdminServer {
 }
 
 export interface Server {
+  /** Площадка создания. Не меняется при смене адреса обслуживания. */
+  originInstanceId?: string;
   id: string;
   name: string;
   iconUrl: string | null;
@@ -413,6 +412,23 @@ export const CHANNEL_ICONS = [
 ] as const;
 export type ChannelIcon = (typeof CHANNEL_ICONS)[number];
 
+/** Сравнение для владельца. Отдельная строка для нового участника даже на пустом сервере. */
+export interface ExternalPolicyPreview {
+  revision: string;
+  separate: boolean;
+  source: 'current' | 'archive' | 'current-safe' | 'everyone';
+  memberCount: number;
+  overrides: { type: 'channel' | 'category'; name: string; allow: string; deny: string }[];
+  changes: {
+    newcomer: boolean;
+    userIds: string[];
+    roleIds: string[];
+    before: string;
+    after: string;
+    channels: { id: string; name: string; before: string; after: string }[];
+  }[];
+}
+
 export interface Role {
   id: string;
   serverId: string;
@@ -423,14 +439,9 @@ export interface Role {
   position: number;
   hoist: boolean;
   isEveryone: boolean;
-  /**
-   * Системная роль «Гости» (#139, §5.9): базовые права людей С ДРУГИХ инстансов, у гостя она
-   * заменяет `@everyone`.
-   *
-   * 🔴 Руками не выдаётся и не снимается: гость получает её ПО ПРИЗНАКУ гостя, а не строкой в
-   * `member_roles`. Интерфейс обязан убрать её из списка выдачи — выданная местному, она добавила
-   * бы ему прав поверх `@everyone` вместо того, чтобы кого-то ограничить.
-   */
+  /** Только на @everyone в редакторе поддерживающего сервера и только для владельца. */
+  canSetExternalPolicy?: true;
+  /** Системная замена базовых прав участников с других площадок. Никогда не выдаётся вручную. */
   isGuests?: boolean;
   /**
    * Управляемая роль бота (#231): id бота-владельца роли. Руками не выдаётся, не снимается и не удаляется — уходит вместе
@@ -868,6 +879,8 @@ export interface MessageGameEmoji {
 export interface Message {
   id: string;
   channelId: string;
+  /** Для сверки отправки в канале. Хост возвращает ключ только автору при чтении истории. */
+  clientId?: string | null;
   /** `bot` — автор бот (#234; поле добавлением, у людей и вебхуков его нет). */
   author: Pick<User, 'id' | 'username' | 'displayName' | 'avatarUrl' | 'bot'>;
   content: string;

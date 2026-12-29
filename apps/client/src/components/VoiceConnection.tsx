@@ -119,9 +119,7 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (diagDecision(askDiagEnabled, getDiagConsent()) === 'ask') setAskDiag(true);
   }, [askDiagEnabled]);
-  // Mic-mute / deafen are GLOBAL intent in the store (persisted) — they survive channel switches,
-  // reconnects and app restarts, drive the always-visible bar, and are applied to the live room by the
-  // "apply self voice" effect below. The toggles live in voiceSelf.ts so any surface can flip them.
+  // Общая панель отражает состояние именно живой комнаты, в том числе при просмотре другого хоста.
   const selfMuted = useStore((s) => s.selfMuted);
   const selfDeafened = useStore((s) => s.selfDeafened);
   // Live profile — pushed onto our LiveKit participant so voice tiles refresh on a name/avatar edit.
@@ -683,13 +681,17 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
     if (state !== 'connected') return;
     const lp = room.localParticipant;
     void lp.setAttributes({ deafened: selfDeafened ? '1' : '' }).catch(() => {});
+    let revision = 0;
     const applyOpenMic = () => {
+      const request = ++revision;
       const micOn = !selfMuted && !selfDeafened;
       lp.setMicrophoneEnabled(micOn).catch((e) => {
-        if (micOn) {
-          micFailToast(e);
-          setSelfMuted(true);
-        }
+        // Запоздалый отказ предыдущей комнаты не должен заглушить микрофон в новой.
+        if (!micOn || request !== revision) return;
+        const live = useStore.getState().voice;
+        if (!live || live.instanceId !== voice.instanceId || live.channelId !== voice.channelId || live.selfId !== voice.selfId) return;
+        micFailToast(e);
+        setSelfMuted(true);
       });
     };
     /**
@@ -713,16 +715,18 @@ export function VoiceConnection({ children }: { children: React.ReactNode }) {
     let ptt = getAudioSettings().pushToTalk;
     if (!ptt) applyOpenMic(); // в режиме рации микрофоном распоряжается клавиша, а не мы
     else if (isAndroid()) void armMutedMic().catch((e) => console.warn('[voice] muted mic for PTT failed:', e));
-    return subscribeAudioSettings(() => {
+    const unsubscribe = subscribeAudioSettings(() => {
       const next = getAudioSettings().pushToTalk;
       if (next === ptt) return;
       ptt = next;
+      revision++;
       // Включили рацию — закрываем микрофон: дальше его открывает только клавиша. Клавишу в этот
       // момент никто не держит (человек в настройках), так что речь оборвать нечем.
       if (next) void lp.setMicrophoneEnabled(false).catch(() => {});
       else applyOpenMic();
     });
-  }, [room, state, selfMuted, selfDeafened]);
+    return () => { revision++; unsubscribe(); };
+  }, [room, state, selfMuted, selfDeafened, voice.instanceId, voice.channelId, voice.selfId]);
 
   // Broadcast whether we're in push-to-talk mode. A PTT user's mic is off most of the time (open only
   // while the key is held) — that is NOT a "muted" state, so peers must NOT show the mute badge for it.

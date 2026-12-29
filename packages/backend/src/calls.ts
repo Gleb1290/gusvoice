@@ -160,12 +160,13 @@ async function publish(call: DmCall, home?: string): Promise<void> {
  * Пропуск в комнату звонка: микрофон, камера и показ экрана (`calls2` — `canPublishSources` через те же биты, что у голосового
  * канала: `VIDEO` → камера, `SHARE_SCREEN` → показ и его звук); из других комнат — вон (одна линия, Р-9).
  */
-export async function callJoin(call: DmCall, userId: string): Promise<CallJoinResponse> {
+export async function callJoin(call: DmCall, userId: string, deviceUntil?: number): Promise<CallJoinResponse> {
   const [u] = await db.select({ displayName: users.displayName, avatarUrl: users.avatarUrl }).from(users).where(eq(users.id, userId)).limit(1);
   const room = callRoomName(call.id);
   await removeFromOtherRooms(userId, room);
   const token = await createVoiceToken({
     identity: userId,
+    deviceUntil,
     name: u?.displayName ?? '',
     room,
     permissions: Permission.CONNECT | Permission.SPEAK | Permission.VIDEO | Permission.SHARE_SCREEN,

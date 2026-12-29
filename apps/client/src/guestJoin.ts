@@ -5,10 +5,13 @@ import {
   activeInstance,
   fetchDiscovery,
   instances,
+  replaceEndedGuest,
   updateInstance,
   type Instance,
 } from './config';
 import { findGuestEntry, guestEntryRebound, homeEntry, usableGuestEntry } from './configRules';
+import { belongsToAccount, connectionKey, sessionInfo, unboundGuest } from './connectionRules';
+import { reportConnection, unifiedClientEnabled } from './unifiedClient';
 import { switchInstance } from './instanceSwitch';
 import { guestTokenExpiry, verifiedGuestServer, type PreparedGuestAccess } from './guestPreparationRules';
 import { useStore } from './store';
@@ -63,6 +66,7 @@ async function requestHost(
   init: RequestInit & { token?: string },
 ): Promise<{ data: unknown; refreshToken: string | null }> {
   const res = await fetch(`${apiUrl}/api${path}`, {
+    redirect: 'error', credentials: 'omit',
     ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
       ? { signal: AbortSignal.timeout(HOST_FETCH_TIMEOUT_MS) }
       : {}),
@@ -102,7 +106,7 @@ export async function fetchGuestPlaces(): Promise<GuestPlacesView> {
   const active = activeInstance();
   if (!active?.guestOf) return api.fedMyGuest();
   const home = homeInstance();
-  if (!home?.token) return api.fedMyGuest();
+  if (!home?.token || !belongsToAccount(active, home)) throw new GuestJoinError('no-home');
   return (await hostFetch(home.apiUrl, '/fed/my-guest', { method: 'GET', token: home.token })) as GuestPlacesView;
 }
 
@@ -168,7 +172,7 @@ export function guestEntryFor(federationInstanceId: string, domain?: string): In
   const current = activeInstance();
   // Старые дубли той же пары: приоритет у активной записи, затем у последней, как в рейле.
   const guests = instances()
-    .filter((entry) => entry.guestOf === home.id)
+    .filter((entry) => entry.guestOf === home.id && (!unifiedClientEnabled() || belongsToAccount(entry, home)))
     .reverse();
   if (current?.guestOf === home.id) {
     const index = guests.findIndex((entry) => entry.id === current.id);
@@ -211,6 +215,13 @@ function isStaleToken(code: string): boolean {
   return code === 'invalid token' || code === FED_ERRORS.identityInvalid || code === 'HTTP 401';
 }
 
+function restoreVisiblePlace(entry: Instance, origin: string) {
+  const home = homeInstance();
+  if (!home?.hiddenGuests?.[origin] || !belongsToAccount(entry, home)) return;
+  const { [origin]: _old, ...rest } = home.hiddenGuests;
+  updateInstance(home.id, { hiddenGuests: rest });
+}
+
 export async function joinAsGuest(view: InvitePreviewView, clientOrigin = ''): Promise<GuestJoinResult> {
   const peer = view.instance;
   if (!peer) throw new GuestJoinError('bad-invite');
@@ -242,6 +253,8 @@ export async function joinAsGuest(view: InvitePreviewView, clientOrigin = ''): P
     boot = await acceptInvite(hostToken);
   }
 
+  if (!boot.server?.id || (view.server && boot.server.id !== view.server.serverId)) throw new GuestJoinError('bad-invite');
+  restoreVisiblePlace(entry, peer.instanceId);
   return {
     instanceId: entry.id,
     serverId: boot.server?.id ?? '',
@@ -258,7 +271,7 @@ export async function joinAsGuest(view: InvitePreviewView, clientOrigin = ''): P
  * ⚠️ Перезапуска здесь больше нет: переход мягкий, вся разборка и сборка — в `instanceSwitch.ts`.
  */
 export async function openInstance(localId: string): Promise<void> {
-  await switchInstance(localId);
+  await switchInstance(localId, 'navigate');
 }
 
 /**
@@ -270,7 +283,22 @@ export async function openInstance(localId: string): Promise<void> {
  */
 type GuestHost = Pick<GuestPlacesView['places'][number], 'instanceId' | 'name' | 'domain' | 'clientOrigin'>;
 
+// Фоновая подготовка и клик могут начаться одновременно. Выдаём ровно одну сессию
+// для этого пользователя и назначения, не смешивая повторный вход с прошлым.
+const preparing = new Map<string, Promise<{ entry: Instance; token: string }>>();
+
 export async function ensureGuestSession(place: GuestHost): Promise<{ entry: Instance; token: string }> {
+  const owner = homeInstance();
+  if (!owner) throw new GuestJoinError('no-home');
+  const key = JSON.stringify([connectionKey(owner), place.instanceId, place.domain]);
+  const existing = preparing.get(key);
+  if (existing) return existing;
+  const request = resolveGuestSession(place);
+  preparing.set(key, request);
+  try { return await request; } finally { preparing.delete(key); }
+}
+
+async function resolveGuestSession(place: GuestHost): Promise<{ entry: Instance; token: string }> {
   const home = homeInstance();
   if (!home) throw new GuestJoinError('no-home');
 
@@ -279,12 +307,24 @@ export async function ensureGuestSession(place: GuestHost): Promise<{ entry: Ins
     const origin = place.clientOrigin || `https://${place.domain}`;
     const cfg = await discoverHost(origin, place.instanceId);
     const currentHome = homeInstance();
-    if (currentHome?.id !== home.id || currentHome.userId !== home.userId) throw new GuestJoinError('no-home');
+    if (!currentHome || connectionKey(currentHome) !== connectionKey(home)) throw new GuestJoinError('no-home');
     if (cfg.apiUrl === home.apiUrl) throw new GuestJoinError('wrong-host');
     entry = guestEntryFor(place.instanceId, place.domain);
     if (!entry) {
+      const old = unifiedClientEnabled() && unboundGuest(instances(), home, place.instanceId, place.domain);
+      if (old) {
+        const session = await requestGuestSession(cfg.apiUrl, place.instanceId, home);
+        if (!session.user_id) throw new GuestJoinError('bad-session');
+        const saved = replaceEndedGuest(old, cfg, {
+          name: place.name?.trim() || place.domain, domain: place.domain, federationInstanceId: place.instanceId,
+          guestHomeUserId: home.userId, userId: session.user_id, token: session.token,
+        });
+        if (!saved) throw new GuestJoinError('guest-not-saved');
+        if (activeInstance()?.id === saved.id) setToken(session.token);
+        return { entry: saved, token: session.token };
+      }
       const added = addInstance(cfg, { name: place.name?.trim() || place.domain });
-      updateInstance(added.id, { federationInstanceId: place.instanceId, guestOf: home.id, domain: place.domain });
+      updateInstance(added.id, { federationInstanceId: place.instanceId, guestOf: home.id, guestHomeUserId: home.userId, domain: place.domain });
       entry = instances().find((i) => i.id === added.id) ?? null;
       if (!entry || entry.guestOf !== home.id) throw new GuestJoinError('guest-not-saved');
     }
@@ -298,6 +338,7 @@ export async function ensureGuestSession(place: GuestHost): Promise<{ entry: Ins
       federationInstanceId: place.instanceId,
       domain: place.domain,
       guestOf: home.id,
+      guestHomeUserId: home.userId,
       ...(rebound ? { token: null } : {}),
     });
     const updated = instances().find((i) => i.id === entry!.id);
@@ -308,23 +349,49 @@ export async function ensureGuestSession(place: GuestHost): Promise<{ entry: Ins
   }
   if (entry.token) return { entry, token: entry.token };
 
-  return { entry, token: await mintGuestSession(entry, place.instanceId) };
+  const token = await mintGuestSession(entry, place.instanceId);
+  const saved = instances().find((i) => i.id === entry?.id);
+  if (!saved || saved.token !== token) throw new GuestJoinError('guest-not-saved');
+  return { entry: saved, token };
 }
 
-async function mintGuestSession(entry: Instance, instanceId: string): Promise<string> {
-  const home = homeInstance();
-  if (!home || entry.guestOf !== home.id) throw new GuestJoinError('no-home');
+async function requestGuestSession(apiUrl: string, instanceId: string, home: Instance) {
   const identity = await homeIdentityToken(instanceId);
-  const session = (await hostFetch(entry.apiUrl, '/fed/v1/session', {
+  const session = (await hostFetch(apiUrl, '/fed/v1/session', {
     method: 'POST',
     body: JSON.stringify({ token: identity.token }),
   })) as { user_id?: string; token?: string };
   if (typeof session?.token !== 'string' || !session.token) throw new GuestJoinError('bad-session');
   const currentHome = homeInstance();
-  if (currentHome?.id !== home.id || currentHome.userId !== home.userId) throw new GuestJoinError('no-home');
-  updateInstance(entry.id, { token: session.token, userId: session.user_id });
+  if (!currentHome || connectionKey(currentHome) !== connectionKey(home)) throw new GuestJoinError('no-home');
+  return { token: session.token, user_id: session.user_id };
+}
+
+async function mintGuestSession(entry: Instance, instanceId: string): Promise<string> {
+  const home = homeInstance();
+  if (!home || entry.guestOf !== home.id) throw new GuestJoinError('no-home');
+  const session = await requestGuestSession(entry.apiUrl, instanceId, home);
+  const currentHome = homeInstance();
+  if (!currentHome || connectionKey(currentHome) !== connectionKey(home)) throw new GuestJoinError('no-home');
+  const currentEntry = instances().find((i) => i.id === entry.id);
+  if (currentEntry?.guestOf !== home.id || currentEntry.apiUrl !== entry.apiUrl ||
+      currentEntry.federationInstanceId !== instanceId || currentEntry.token !== entry.token ||
+      (home.token && !currentHome.token)) throw new GuestJoinError('guest-not-saved');
+  if (entry.userId && entry.token && entry.userId !== session.user_id) throw new GuestJoinError('bad-session');
+  updateInstance(entry.id, { token: session.token, userId: session.user_id, guestHomeUserId: home.userId });
+  if (activeInstance()?.id === entry.id) setToken(session.token);
   if (instances().find((i) => i.id === entry.id)?.token !== session.token) throw new GuestJoinError('guest-not-saved');
   return session.token;
+}
+
+/** Уже известный дому сервер. Явно погашенную или отклонённую хостом действующую
+ * сессию автоматически не создаём. После возвращения дома снова используем обычный вход. */
+export async function renewKnownGuest(entry: Instance): Promise<boolean> {
+  const claims = sessionInfo(entry.token);
+  if (!entry.federationInstanceId || !claims?.expires ||
+      (claims.expires > Date.now() && !claims.deviceUntil)) return false;
+  await mintGuestSession(entry, entry.federationInstanceId);
+  return true;
 }
 
 /** После явного согласия проверяем доступ к конкретному серверу непосредственно у хоста. */
@@ -383,6 +450,7 @@ export async function prepareGuestAccess(
   if (saved?.token !== checkedToken || !saved.servers?.some((s) => s.id === serverId)) {
     throw new GuestJoinError('guest-not-saved');
   }
+  restoreVisiblePlace(saved, place.instanceId);
   useStore.getState().bumpGuestLinksRev();
   return { instanceId: place.instanceId, serverName: server.name, verifiedAt, expiresAt };
 }
@@ -390,21 +458,24 @@ export async function prepareGuestAccess(
 /**
  * «Выйти со всех серверов этого инстанса» (§5.7).
  *
- * ⚠️ Уходим ПО ОДНОМУ и молча пропускаем отказы: членства могло уже не быть (кикнули, пока окно
- * было открыто), и падать на этом значило бы не дать человеку выйти с остальных серверов.
- * Владельцем сервера гость быть не может (§5.8), так что гарда «владельцу уходить некуда» здесь
- * не встретится.
+ * Уход идемпотентен только при подтверждённом отсутствии членства. Сетевой
+ * сбой или смена учётки прерывает операцию, не скрывая оставшиеся серверы.
  */
 export async function leaveAllOn(
   place: { instanceId: string; name: string | null; domain: string; clientOrigin: string },
   serverIds: string[],
 ): Promise<void> {
   const { entry, token } = await ensureGuestSession(place);
-  for (const serverId of serverIds) {
+  const scope = connectionKey(entry);
+  for (const serverId of new Set(serverIds)) {
+    const now = instances().find((r) => r.id === entry.id);
+    if (!now || connectionKey(now) !== scope || !belongsToAccount(now, homeInstance() ?? now)) {
+      throw new GuestJoinError('guest-not-saved');
+    }
     try {
       await hostFetch(entry.apiUrl, `/servers/${encodeURIComponent(serverId)}/leave`, { method: 'POST', token });
-    } catch {
-      /* уже не участник — считаем, что цель достигнута */
+    } catch (error) {
+      if (!(error instanceof GuestJoinError) || error.code !== 'not a member') throw error;
     }
   }
 }
@@ -425,5 +496,9 @@ export async function endGuestSession(place: {
 }): Promise<void> {
   const { entry, token } = await ensureGuestSession(place);
   await hostFetch(entry.apiUrl, '/fed/guest-session/end', { method: 'POST', token });
-  updateInstance(entry.id, { token: null });
+  const live = instances().find((i) => i.id === entry.id);
+  if (!live || connectionKey(live) !== connectionKey(entry)) return;
+  if (activeInstance()?.id === entry.id) setToken(null);
+  else updateInstance(entry.id, { token: null });
+  if (unifiedClientEnabled()) reportConnection(entry.id, 'denied');
 }

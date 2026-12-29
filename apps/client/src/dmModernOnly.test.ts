@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { createStore } from 'zustand/vanilla';
 import * as convSyncRules from './convSyncRules';
+import * as channelNavigation from './channelNavigation';
 import * as streamAudioRules from './streamAudioRules';
 
 const source = (name: string) => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
@@ -145,7 +146,10 @@ function storeFixture(mutate?: (s: string) => string) {
     zustand: { create: createStore }, './api': { api, apiFor: () => api, getToken: () => null },
     './config': { activeInstanceId: () => null, config: { apiUrl: 'https://example.test' } },
     './convSyncRules': convSyncRules, './streamAudioRules': streamAudioRules,
-    './convStore': { createConvActions: () => ({}) }, './convCacheRules': {}, './dmListRules': {},
+    './channelNavigation': channelNavigation,
+    './pendingOpen': { cancelPendingOpen() {} },
+    './unifiedClient': { unifiedClientEnabled: () => false },
+    './convStore': { createConvActions: () => ({}) }, './connectionRules': {}, './convCacheRules': {}, './dmListRules': {},
     './convCache': {}, './channelRules': {}, './historyPage': {}, './channelPrefs': {}, './lastPlace': {},
     './tabSync': {}, './hotkeys': { isMobile: () => false }, './sounds': {}, './nativeUnifiedPush': {},
     './tipHints': {}, './toastRules': {}, './profilePatch': {}, './voiceCueRules': {}, './voiceSession': {},

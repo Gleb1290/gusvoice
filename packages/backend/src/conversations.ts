@@ -4139,7 +4139,7 @@ export async function journalForwardedFrom(userId: string): Promise<Delivery[]> 
  * Мои беседы (без вышедших и без ещё не показанных мне — `hiddenFromMe`, 05.10) — id, для сводки непрочитанного
  * (`unread.ts`): пустая беседа, открытая другим, до первого сообщения не считается.
  */
-export async function myConversationIds(me: string): Promise<string[]> {
+export async function myConversationIds(me: string, inboxOnly = false): Promise<string[]> {
   const rows = await db
     .select({ id: conversationMembers.conversationId })
     .from(conversationMembers)
@@ -4148,6 +4148,7 @@ export async function myConversationIds(me: string): Promise<string[]> {
       and(
         eq(conversationMembers.userId, me),
         isNull(conversationMembers.leftAt),
+        inboxOnly ? isNull(conversationMembers.archivedAt) : undefined,
         sql`NOT ${hiddenFromMe(me, sql`${conversationMembers.pending}`, sql`${conversationMembers.conversationId}`)}`,
         sql`NOT ${clearedFromMe(me, sql`${conversationMembers.hiddenKey}`, sql`${conversationMembers.conversationId}`)}`,
       ),

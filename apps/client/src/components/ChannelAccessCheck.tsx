@@ -98,7 +98,8 @@ export function ChannelAccessCheck({ channelId, serverId, revision, roleNames }:
           <Select value={memberId} disabled={pending} ariaLabel="Участник для проверки доступа"
             placeholder="Выберите участника" searchPlaceholder="Имя или @логин"
             options={members.map(({ user, nickname }) => ({
-              value: user.id, label: `${nickname || user.displayName} (@${user.username})`,
+              value: user.id, label: `${nickname || user.displayName} (@${user.username})` +
+                (user.homeInstance ? ' · ' + (user.homeInstance.domain || 'Площадка не подтверждена') : ''),
             }))}
             onChange={(id) => {
               setMemberId(id);

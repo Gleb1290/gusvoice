@@ -242,21 +242,14 @@ it('R181 человек с существующей беседой один на
   await searchScene(true, false, false, source, 'Бес');
 });
 for (const [name, anchor, replacement, phone, users, query, target] of [
-  ['телефонный блок и на ПК', '{phone && q && !chipsOn && sv.dm && !kindHits && dms.length > 0 && <DmGlobalPeople', '{q && !chipsOn && sv.dm && !kindHits && dms.length > 0 && <DmGlobalPeople', false, false, 'dmtest', 'люди ростера только'],
+  ['телефонный блок и на ПК', '{phone && q && !chipsOn && sv.dm && !kindHits && <DmGlobalPeople', '{q && !chipsOn && sv.dm && !kindHits && <DmGlobalPeople', false, false, 'dmtest', 'люди ростера только'],
   ['дублирование существующего собеседника', '.filter((u) => !peers.has(u.id))', '.filter(() => true)', true, false, 'Бес', 'существующий собеседник'],
-  ['поиск без users1', 'const searchQuery = searchOn ? userSearchQuery(q) : null;', 'const searchQuery = userSearchQuery(q);', true, false, 'dmtest', 'API только'],
+  ['поиск без users1', "directoryLookup(searchOn ? q : '', domain, fedDm)", 'directoryLookup(q, domain, fedDm)', true, false, 'dmtest', 'API только'],
 ] as const) it(`R181 мутант «${name}» отвергается настоящим поиском`, async () => {
   // Целый модуль, original-first и целевая проверка отделяют регрессию от сбоя VM.
   await searchScene(phone, users, false, source, query);
   await counterfact(async () => {
-    // В этом модуле два поисковых компонента имеют одну строку: уникален полный контекст глобального блока.
-    const unique = anchor.startsWith('const searchQuery')
-      ? '  const searchQuery = searchOn ? userSearchQuery(q) : null;\n  useEffect(() => {\n    const mine = ++round.current;'
-      : anchor;
-    const change = anchor.startsWith('const searchQuery')
-      ? '  const searchQuery = userSearchQuery(q);\n  useEffect(() => {\n    const mine = ++round.current;'
-      : replacement;
-    await assert.rejects(searchScene(phone, users, false, replaceOnce(unique, change), query),
+    await assert.rejects(searchScene(phone, users, false, replaceOnce(anchor, replacement), query),
       e => e instanceof assert.AssertionError && e.message.includes(target));
   });
 });

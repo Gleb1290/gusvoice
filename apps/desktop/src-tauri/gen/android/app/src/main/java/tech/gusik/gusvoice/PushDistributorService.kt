@@ -37,103 +37,134 @@ import java.util.concurrent.TimeUnit
  * installs nothing extra. Scope: Android only (desktop stays connected via its gateway WS while open).
  */
 class PushDistributorService : Service() {
-  private var ws: WebSocket? = null
-  private var client: OkHttpClient? = null
-  private var closed = false
-  private var backoffMs = 1_000L
+  // Владение сокетами и повторными попытками — у главной очереди. Меняем только затронутую тему.
   private val main = Handler(Looper.getMainLooper())
+  private val sockets = mutableMapOf<String, Topic>()
+  private var closed = false
+  private val client by lazy {
+    OkHttpClient.Builder()
+      .pingInterval(45, TimeUnit.SECONDS)
+      .retryOnConnectionFailure(true)
+      .build()
+  }
+  private val guestClient by lazy {
+    client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+  }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val ntfyBase = prefs().getString(KEY_NTFY_BASE, "").orEmpty()
-    val topic = prefs().getString(KEY_TOPIC, "").orEmpty()
-    if (ntfyBase.isEmpty() || topic.isEmpty()) {
-      stopSelf()
-      return START_NOT_STICKY
-    }
     try {
       startForegroundNotice()
     } catch (e: Exception) {
-      // Android 12+: when the system restarts this STICKY service while the app is
-      // background-restricted (battery saver / OEM policies), startForeground() throws
-      // ForegroundServiceStartNotAllowedException. Uncaught, that crash-loops the app in the
-      // BACKGROUND — repeated system "GusVoice произошел сбой" dialogs with the app untouched.
-      // Give up quietly instead; push resumes on the next app open / device boot.
-      Log.w(TAG, "startForeground denied (${e.javaClass.simpleName}: ${e.message}) — stopping quietly")
+      // Android 12+ может отказать фоновой службе. Не перезапускаем её в цикле.
+      Log.w(TAG, "push foreground unavailable: " + e.javaClass.simpleName)
       stopSelf()
       return START_NOT_STICKY
     }
-    connect(ntfyBase, topic)
-    // STICKY: if the OS kills us, restart to keep receiving pushes (that's the whole point). The
-    // prefs still hold ntfyBase+topic, so a null-intent restart reconnects fine.
-    return START_STICKY
+    running = this
+    return if (sync()) START_STICKY else START_NOT_STICKY
   }
 
-  private fun connect(ntfyBase: String, topic: String) {
-    if (closed) return
-    // https://host -> wss://host ; http://host -> ws://host
-    val wsUrl = ntfyBase.replaceFirst("http", "ws").trimEnd('/') + "/" + topic + "/ws"
-    val c = client ?: OkHttpClient.Builder()
-      .pingInterval(45, TimeUnit.SECONDS) // keepalive through NAT / doze idle
-      .retryOnConnectionFailure(true)
-      .build()
-      .also { client = it }
-    Log.i(TAG, "connecting embedded push ws")
-    ws = c.newWebSocket(
-      Request.Builder().url(wsUrl).build(),
-      object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-          backoffMs = 1_000L
-          Log.i(TAG, "embedded push ws open")
-        }
-
-        override fun onMessage(webSocket: WebSocket, text: String) {
-          handleFrame(text)
-        }
-
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-          Log.w(TAG, "embedded push ws failure: ${t.message}")
-          scheduleReconnect(ntfyBase, topic)
-        }
-
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-          scheduleReconnect(ntfyBase, topic)
-        }
-      },
-    )
-  }
-
-  private fun handleFrame(text: String) {
-    // ntfy WS envelope: {id,time,event,topic,message,...}. Only "message" events carry a publish;
-    // other events (open/keepalive) are ignored. Our backend publishes the wake JSON as the body.
-    val env = try {
-      JSONObject(text)
-    } catch (_: Exception) {
-      return
+  private fun sync(): Boolean {
+    if (closed) return false
+    val desired = GuestPushRoutes.embedded(this).toMutableMap()
+    val base = prefs().getString(KEY_NTFY_BASE, "").orEmpty()
+    val topic = prefs().getString(KEY_TOPIC, "").orEmpty()
+    if (base.isNotEmpty() && topic.isNotEmpty()) desired[HOME] = base.trimEnd('/') + "/" + topic
+    for ((id, socket) in sockets.toMap()) {
+      if (socket.url != desired[id]) {
+        sockets.remove(id)
+        socket.cancel()
+      }
     }
-    if (env.optString("event") != "message") return
-    val body = env.optString("message")
-    if (body.isEmpty()) return
-    // Шифр WebPush (#213) двоичный: бэкенд шлёт его с `X-UnifiedPush: 1`, и ntfy кладёт тело base64 с
-    // `encoding: "base64"`. Приложение ntfy раскодирует само; встроенный распространитель — здесь.
-    val bytes = if (env.optString("encoding") == "base64") {
-      try {
-        android.util.Base64.decode(body, android.util.Base64.DEFAULT)
+    for ((id, url) in desired) {
+      if (id in sockets) continue
+      val socket = Topic(id, url)
+      sockets[id] = socket
+      socket.connect()
+    }
+    if (sockets.isEmpty()) {
+      if (running === this) running = null
+      stopSelf()
+    }
+    return sockets.isNotEmpty()
+  }
+
+  private inner class Topic(val id: String, val url: String) {
+    @Volatile private var ws: WebSocket? = null
+    private var delay = 1_000L
+    private val retry = Runnable { connect() }
+    private fun active(): Boolean = !closed && sockets[id] === this
+
+    fun connect() {
+      if (!active() || ws != null) return
+      if (id != HOME && GuestPushRoutes.embedded(this@PushDistributorService)[id] != url) {
+        sync()
+        return
+      }
+      val request = try {
+        Request.Builder().url(url.replaceFirst("http", "ws") + "/ws").build()
       } catch (_: IllegalArgumentException) {
         return
       }
-    } else {
-      body.toByteArray(Charsets.UTF_8)
-    }
-    PushNotifier.show(this, bytes)
-  }
+      ws = (if (id == HOME) client else guestClient).newWebSocket(request, object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+          // Быстрое чередование открытий и обрывов не должно сбрасывать задержку гостя.
+          main.postDelayed({ if (active() && ws === webSocket) delay = 1_000L }, if (id == HOME) 0L else 30_000L)
+        }
 
-  private fun scheduleReconnect(ntfyBase: String, topic: String) {
-    if (closed) return
-    val delay = backoffMs
-    backoffMs = (backoffMs * 2).coerceAtMost(60_000L)
-    main.postDelayed({ connect(ntfyBase, topic) }, delay)
+        override fun onMessage(webSocket: WebSocket, text: String) {
+          if (id != HOME && text.length > 8192) return
+          // Расшифровка и построение уведомления остаются в рабочем потоке OkHttp.
+          if (ws === webSocket) receive(text)
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = retryLater(webSocket)
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+          webSocket.close(1000, null)
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = retryLater(webSocket)
+      })
+    }
+
+    private fun receive(text: String) {
+      val env = try { JSONObject(text) } catch (_: Exception) { return }
+      if (env.optString("event") != "message") return
+      val encoded = env.optString("encoding") == "base64"
+      if (id != HOME && (!encoded || env.optString("topic") != url.substringAfterLast('/'))) return
+      val body = env.optString("message")
+      if (body.isEmpty()) return
+      val bytes = if (encoded) {
+        try {
+          android.util.Base64.decode(body, android.util.Base64.DEFAULT)
+        } catch (_: IllegalArgumentException) { return }
+      } else body.toByteArray(Charsets.UTF_8)
+      if (id == HOME) {
+        PushNotifier.show(this@PushDistributorService, bytes, url, embeddedHome = true)
+      } else {
+        PushNotifier.showGuest(this@PushDistributorService, bytes, id, url)
+      }
+    }
+
+    private fun retryLater(webSocket: WebSocket) {
+      main.post {
+        if (active() && ws === webSocket) {
+          ws = null
+          main.postDelayed(retry, delay)
+          delay = (delay * 2).coerceAtMost(60_000L)
+        }
+      }
+    }
+
+    fun cancel() {
+      main.removeCallbacks(retry)
+      val previous = ws
+      ws = null
+      previous?.cancel()
+    }
   }
 
   private fun startForegroundNotice() {
@@ -192,28 +223,47 @@ class PushDistributorService : Service() {
 
   override fun onDestroy() {
     closed = true
+    if (running === this) running = null
     main.removeCallbacksAndMessages(null)
-    ws?.close(1000, null)
-    ws = null
+    sockets.values.forEach { it.cancel() }
+    sockets.clear()
     super.onDestroy()
   }
 
   private fun prefs() = getSharedPreferences(UnifiedPushReceiver.PREFS, Context.MODE_PRIVATE)
 
   companion object {
+    @Volatile private var running: PushDistributorService? = null
+    private const val HOME = ""
     private const val CHANNEL_ID = "gusvoice_push_bg"
     private const val NOTIF_ID = 4211
     private const val TAG = "GusVoicePush"
     const val KEY_NTFY_BASE = "emb_ntfy_base"
     const val KEY_TOPIC = "emb_topic"
 
-    fun start(ctx: Context) {
-      val i = Intent(ctx, PushDistributorService::class.java)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
-    }
-
-    fun stop(ctx: Context) {
-      ctx.stopService(Intent(ctx, PushDistributorService::class.java))
+    fun refresh(ctx: Context): Boolean {
+      if (!StorePush.EMBEDDED_DISTRIBUTOR) return true
+      val service = running
+      if (service != null) {
+        // Запущенную службу не стартуем повторно при переподтверждении подписки в фоне.
+        // Android может запретить такой запуск. Действующий домашний сокет остаётся на месте.
+        val app = ctx.applicationContext
+        return service.main.post {
+          if (running === service) service.sync() else refresh(app)
+        }
+      }
+      return try {
+        val i = Intent(ctx, PushDistributorService::class.java)
+        val prefs = ctx.getSharedPreferences(UnifiedPushReceiver.PREFS, Context.MODE_PRIVATE)
+        val home = !prefs.getString(KEY_NTFY_BASE, "").isNullOrEmpty() &&
+          !prefs.getString(KEY_TOPIC, "").isNullOrEmpty()
+        if (!home && GuestPushRoutes.embedded(ctx).isEmpty()) ctx.stopService(i)
+        else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
+        else ctx.startService(i)
+        true
+      } catch (_: Exception) {
+        false
+      }
     }
   }
 }

@@ -30,7 +30,7 @@ async function fixture(check: (host: HTMLElement, calls: string[]) => Promise<vo
     loadDms: async () => { calls.push('load'); }, ...initial };
   const module = { exports: {} as { MobileNav: React.FC } };
   const deps: Record<string, unknown> = { 'react/jsx-runtime': jsx, '../store': { useStore: (select: (s: State) => unknown) => select(state) },
-    '../dmArchiveRules': archive, './Icon': { Icon } };
+    '../homeBadge': { useHomeBadge: (n: number) => n }, '../dmArchiveRules': archive, './Icon': { Icon } };
   try {
     runInNewContext(ts.transpileModule(raw, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText,
       { module, exports: module.exports, require: testVmImports(new URL('./MobileNav.tsx', import.meta.url), deps) });

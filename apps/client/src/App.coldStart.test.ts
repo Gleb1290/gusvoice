@@ -11,8 +11,14 @@ const homeId = 'local-home';
 const neighborId = 'local-neighbor';
 const homeHost = 'home.invalid';
 const neighborHost = 'neighbor.invalid';
-const homeToken = 'fixture-home';
-const neighborToken = 'fixture-neighbor';
+// Старый реестр без guestHomeUserId. Связь восстанавливается из пары субъектов,
+// после чего каждый хост по-прежнему должен подтвердить свой профиль.
+function fixtureToken(sub: string, username: string) {
+  const body = Buffer.from(JSON.stringify({ typ: 'auth', sub, username, exp: Math.floor(Date.now() / 1000) + 3600 }));
+  return 'fixture.' + body.toString('base64url') + '.fixture';
+}
+const homeToken = fixtureToken('home-profile', 'home');
+const neighborToken = fixtureToken('guest-profile', 'home-profile@' + homeHost);
 const savedServer = { id: 'saved-neighbor-server', name: 'Гостиная соседа', iconUrl: null };
 const voiceRoom = 'guest-voice';
 const readySetup = { needsSetup: false, tokenConfigured: false, wizardPending: false };
@@ -116,13 +122,13 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
     settings: { disableJavaScriptFileLoading: true, enableImageFileLoading: false },
   });
   try {
-    const home = entry(homeId, homeHost, 'Дом', homeToken, 0);
-    const entries = [home];
+    const home = { ...entry(homeId, homeHost, 'Дом', homeToken, 0), userId: ownProfile.id };
+    const entries: Instance[] = [home];
     if (options.neighbor) {
       entries.push({
         ...entry(neighborId, neighborHost, 'Сосед', options.neighbor === 'saved' ? neighborToken : null, 1),
         guestOf: homeId,
-        userId: 'cached-guest',
+        userId: guestProfile.id,
         displayName: 'Устаревший профиль из кеша',
         servers: [savedServer],
       });
@@ -165,7 +171,7 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
       if (host === homeHost && active !== homeId) {
         return Response.json({ error: 'Unauthorized' }, { status: 401 });
       }
-      if (pathname === '/api/unread') return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      if (pathname === '/api/unread') return Response.json({ servers: {}, dms: 0 });
       if (method === 'GET' && host === homeHost) {
         if (pathname === '/api/auth/me') {
           const outcome = ++homeProfiles > 1 && options.holdHomeMeAfterFirst ? 'hang' : options.homeMe;
@@ -221,8 +227,9 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
           if (id !== '\0cold-start-layout') return;
           // Тяжёлые панели за границей запуска. Профиль и открытый сервер выводим из настоящего стора.
           return `
-            import { createElement, useEffect } from 'react';
+            import { createElement, Fragment, useEffect } from 'react';
             import { useStore } from '/src/store.ts';
+            import { ServerRail } from '/src/components/ServerRail.tsx';
             export function MainLayout({ connectionScreen } = {}) {
               const user = useStore(s => s.user);
               const boot = useStore(s => s.bootstrap);
@@ -231,8 +238,9 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
                 layout.mounts++;
                 return () => { layout.unmounts++; };
               }, []);
-              return createElement('main', { 'data-cold-start': '' },
-                connectionScreen ?? [user?.displayName, boot?.server.name].filter(Boolean).join(' / '));
+              return createElement(Fragment, null, createElement(ServerRail),
+                createElement('main', { 'data-cold-start': '' },
+                  connectionScreen ?? [user?.displayName, boot?.server.name].filter(Boolean).join(' / ')));
             }
           `;
         },
@@ -245,7 +253,7 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
     assert.equal(store.getState().user, null, 'до монтирования загружен только реестр');
     assert.equal(store.getState().currentServerId, null);
     const seenUsers = new Set<string>();
-    const unsubscribe = store.subscribe(({ user }) => { if (user) seenUsers.add(user.id); });
+    const unsubscribe = store.subscribe(({ user }) => { if (user) seenUsers.add(user.displayName); });
     try {
       const host = document.createElement('div');
       document.body.append(host);
@@ -257,7 +265,7 @@ async function coldStart(options: Boot, verify: (scene: Scene) => Promise<void>)
         selectNeighbor: () => switchInstance(neighborId),
         selectHome: () => switchInstance(homeId),
       });
-      assert.ok(!seenUsers.has('cached-guest'), 'профиль из кеша не становится авторизованным');
+      assert.ok(!seenUsers.has('Устаревший профиль из кеша'), 'профиль из кеша не становится авторизованным');
       assert.ok(!calls.some(({ method, path }) => method === 'POST' && path === '/api/auth/login'),
         'холодный запуск не отправляет форму входа');
     } finally {
@@ -312,7 +320,8 @@ it('приглашение с ПК переживает выбор инстан�
   await coldStart({ desktop: { take }, homeMe: 'ok' }, async ({ calls, takeInvite }) => {
     await waitFor(() => main() && reads > 0, 'после входа клиент забирает ссылку');
     assert.equal(reads, 1);
-    assert.equal(takeInvite(), link);
+    await waitFor(() => [...document.querySelectorAll('input')].some((i) => i.value === link),
+      'панель передала сохранённую ссылку в окно проверки');
     assert.equal(takeInvite(), null);
     assert.ok(!calls.some(({ host, path }) => host === neighborHost || path.includes('/invites/')));
   });
@@ -326,8 +335,8 @@ function mainText() {
   return main()?.textContent;
 }
 
-function findButton(text: RegExp) {
-  return [...document.querySelectorAll('button')].find((button) => text.test(button.textContent ?? ''));
+function neighborButton() {
+  return [...document.querySelectorAll<HTMLButtonElement>('.rail button')].find((button) => button.title.includes(savedServer.name));
 }
 
 function assertNeighbor(scene: Scene) {
@@ -357,7 +366,7 @@ for (const scenario of [
         assert.ok(scene.calls.some((call) => call.host === homeHost && call.path === '/api/setup/status'),
           'поздний статус относится к запросу, отправленному на дом');
       }
-      const choose = findButton(/перейти в .*neighbor\.invalid/i);
+      const choose = neighborButton();
       assert.ok(choose, 'сохранённый B доступен для выбора до ответа дома');
       await flush(() => choose.click());
       await waitFor(() => mainText()?.includes(savedServer.name), 'сервер соседа должен открыться до ответа дома');
@@ -397,14 +406,16 @@ for (const neighbor of [undefined, 'without-token'] as const) {
   it(neighbor ? 'снимок соседа без доступа не подменяет вход' : 'без соседа отказ дома объяснён и домашняя сессия сохранена',
     { timeout: 25000 }, async () => {
       await coldStart({ neighbor, homeMe: 'offline', homeSetup: 'hang' }, async ({ calls, store }) => {
-        const retry = () => [...document.querySelectorAll('button')].find((button) => /попробовать снова/i.test(button.textContent ?? ''));
+        const retry = () => [...document.querySelectorAll('button')].find((button) => /повторить/i.test(button.textContent ?? ''));
         await waitFor(retry, 'при отказе без доступа приложение предлагает повторить запуск');
         assert.match(document.body.textContent ?? '', /не отвеча|недоступ/i);
         assert.equal(activeId(), homeId);
         assert.equal(registry().find((item) => item.id === homeId)?.token, homeToken);
         assert.equal(store.getState().user, null);
         assert.equal(store.getState().currentServerId, null);
-        assert.equal(mainText(), undefined);
+        assert.ok(main()?.contains(retry()!), 'повтор доступен внутри панели, остальная оболочка работает');
+        assert.ok(document.querySelector('.rail'));
+        assert.ok(!mainText()?.includes(savedServer.name));
         assert.equal(document.querySelector('input[type=password]'), null);
         assert.ok(!calls.some((call) => call.host === neighborHost && call.path === '/api/auth/me'),
           'снимка сервера недостаточно для попытки гостевого входа');
@@ -412,16 +423,23 @@ for (const neighbor of [undefined, 'without-token'] as const) {
     });
 }
 
-it('401 гостя отзывает его сохранённый доступ и открывает домашнюю сессию', { timeout: 25000 }, async () => {
+it('401 гостя до истечения сессии отзывает доступ, домашняя сессия доступна по выбору пользователя', { timeout: 25000 }, async () => {
   await coldStart({ active: neighborId, neighbor: 'saved', homeMe: 'ok', neighborMe: 'unauthorized' },
     async ({ calls, store }) => {
-      await waitFor(() => mainText() === ownProfile.displayName, 'после гостевого 401 открывается домашний профиль');
+      await waitFor(() => mainText()?.includes('Доступ к серверу не подтверждён'), 'после 401 закрыт только Б');
+      assert.equal(activeId(), neighborId);
+      assert.equal(store.getState().user, null);
+      assert.equal(store.getState().currentServerId, null);
+      assert.ok(!calls.some(({ host, path }) => host === neighborHost && path.startsWith('/api/servers')));
+      await flush(() => document.querySelector<HTMLButtonElement>('.rail-icon.home')!.click());
+      await waitFor(() => store.getState().user?.id === ownProfile.id, 'после явного открытия ЛС доступен домашний профиль');
       assert.equal(activeId(), homeId);
       assert.equal(store.getState().user?.id, ownProfile.id);
       assert.equal(store.getState().currentServerId, null);
       assert.equal(registry().find((item) => item.id === neighborId)?.token, null);
       assert.equal(registry().find((item) => item.id === homeId)?.token, homeToken);
-      assert.deepEqual(calls.filter(({ path }) => path === '/api/auth/me').map(({ host, authorization }) => [host, authorization]), [
+      assert.deepEqual(calls.filter(({ path, active, host }) => path === '/api/auth/me' &&
+        (active === homeId ? host === homeHost : host === neighborHost)).map(({ host, authorization }) => [host, authorization]), [
         [neighborHost, `Bearer ${neighborToken}`],
         [homeHost, `Bearer ${homeToken}`],
       ]);
@@ -479,11 +497,11 @@ it('возврат в голос B с экрана восстановления 
     const lifetime = { ...scene.layout };
 
     await act(async () => { await scene.selectHome(); });
-    const returnToVoice = () => findButton(/вернуться к инстансу голосового канала/i);
-    await waitFor(returnToVoice, 'App передал экран восстановления в MainLayout');
+    const returnToVoice = neighborButton;
+    await waitFor(returnToVoice, 'единый список позволяет вернуться в комнату на Б');
     assert.equal(activeId(), homeId);
     assert.equal(main(), layout);
-    assert.ok(layout.contains(returnToVoice() ?? null));
+    assert.ok(layout.parentElement?.contains(returnToVoice() ?? null));
     assert.equal(scene.store.getState().voice, voice);
     assert.deepEqual(scene.layout, lifetime);
 

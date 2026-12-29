@@ -169,7 +169,6 @@ export function Login({
   const [busy, setBusy] = useState(false);
   async function completeAuth(token: string, user: Parameters<typeof setAuth>[0]) {
     setToken(token);
-    setAuth(user);
     // Cache profile + login on the active instance so the switcher shows an avatar/name and the next
     // login here pre-fills the identifier (#7).
     updateActiveInstance({
@@ -178,6 +177,7 @@ export function Login({
       avatarUrl: user.avatarUrl ?? undefined,
       lastLogin: username || user.username,
     });
+    setAuth(user);
     noteActiveSuperAdmin(!!user.superAdmin);
     startPushRegistration(); // Android: register this device for push now that we're authed (no-op elsewhere).
     await onAuthed();

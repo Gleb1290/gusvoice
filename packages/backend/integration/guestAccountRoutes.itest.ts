@@ -28,6 +28,8 @@ before(async () => {
 beforeEach(async () => {
   await truncateAll(t.raw);
   await t.raw.exec(`
+    INSERT INTO federation_links (instance_id, domain, api_base, client_origin, root_key, state)
+      VALUES ('peer', 'peer.example', 'https://peer.example/api', 'https://peer.example', 'fixture', 'active');
     INSERT INTO users
       (id, username, display_name, password_hash, verified, show_game_activity, animated_avatar_url,
        home_instance_id, home_user_id)

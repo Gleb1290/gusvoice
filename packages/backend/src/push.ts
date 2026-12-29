@@ -173,11 +173,21 @@ export async function registerPushDevice(
   keys: WebPushKeys | null = null,
   capsIn: readonly string[] | null = null,
   tzIn: string | null = null,
-): Promise<void> {
+  session?: { gen?: number; exp?: number; deviceUntil?: number },
+): Promise<boolean> {
+  let caps = normalizePushCaps(capsIn);
+  if (capsIn?.includes('guest1')) {
+    if (!PUSH_ON || !session || !keys || !pushEndpointAllowed(endpoint)) return false;
+    const { guestPushGrant } = await import('./pushGuest.js');
+    caps = await guestPushGrant(userId, session);
+    if (!caps) return false;
+  } else {
+    // Гость без явного согласия не попадает в обычную доставку даже со старой версией Android.
+    const [account] = await db.select({ home: users.homeInstanceId }).from(users).where(eq(users.id, userId)).limit(1);
+    if (!account || account.home !== null) return false;
+  }
   const p256dh = keys?.p256dh ?? null;
   const auth = keys?.auth ?? null;
-  // Перерегистрация старым приложением (откат APK) сбрасывает признаки в NULL — сигналы «прочитано» ему не нужны.
-  const caps = normalizePushCaps(capsIn);
   // Пояс (IANA): непонятное имя — как «не прислал»; прежний пояс при перерегистрации без него остаётся.
   const tz = validTimeZone(tzIn) ? tzIn : null;
   await db
@@ -187,6 +197,7 @@ export async function registerPushDevice(
       target: [pushDevices.userId, pushDevices.deviceId],
       set: { endpoint, platform, p256dh, auth, caps, tz: sql`coalesce(${tz}, ${pushDevices.tz})`, updatedAt: new Date() },
     });
+  return true;
 }
 
 export async function unregisterPushDevice(userId: string, deviceId: string): Promise<void> {
@@ -234,6 +245,10 @@ export async function sendPushToUsers(
     if (!channel || (channel.type === 'text' && channel.forceMuted)) return;
   }
 
+  // Канальные заглушки действуют и при вызове без явного источника.
+  if (!source && payload.type === 'mention' && payload.serverId && payload.channelId && !payload.instanceId) {
+    source = { scope: 'server', targetId: payload.serverId };
+  }
   /** «Выключить звук» (07.10, `conv13`): им пуш уходит, но с `silent` — уведомление без звука и вибрации. */
   const quiet = new Set<string>();
   if (source) {
@@ -256,14 +271,8 @@ export async function sendPushToUsers(
       if (ids.length === 0) return;
     }
   }
-  /**
-   * 🔴 Гостей будим ЧЕРЕЗ ИХ ДОМ (требование 33). Устройство гостя зарегистрировано в пушах дома, а
-   * не у нас: своей рассылкой мы до его телефона не достучимся в принципе — раньше он просто не
-   * узнавал, что его позвали, пока сам не открывал приложение.
-   *
-   * ⚠️ Содержимое сообщения дому НЕ уходит: он получает «вашего человека позвали там-то» и будит
-   * телефон своим пушем. Текст клиент забирает у нас, когда человек откроет приложение.
-   */
+  // Гостей отделяем от местных до любой доставки. У дома остаётся прежний канал,
+  // отдельной подписке Android на хосте разрешены только зашифрованные упоминания.
   const allRows = await db
     .select({
       id: users.id,
@@ -292,11 +301,26 @@ export async function sendPushToUsers(
   }
   /** «Показывать имя / текст» (G38, `push2`) каждого получателя: тело пуша собирается по ней. */
   const viewOf = new Map<string, NotifyView>(rows.map((r) => [r.id, normalizeNotifyView(r.notifyView)]));
-  const guests = rows.filter((r) => r.homeInstanceId && r.homeUserId);
+  // Сначала исключаем всех гостей из обычной рассылки, включая тех, кому закрыт канал.
+  const guestIds = new Set(rows.filter(r => r.homeInstanceId).map(r => r.id));
+  let guests = rows.filter((r) => r.homeInstanceId && r.homeUserId);
+  const place = payload.type === 'mention' && !payload.instanceId && !payload.dmId && !payload.callId &&
+    payload.serverId && payload.channelId && source?.scope === 'server' && source.targetId === payload.serverId
+    ? { serverId: payload.serverId, channelId: payload.channelId }
+    : null;
+  if (guests.length && payload.type === 'mention') {
+    // Явное @имя@дом разрешается по членству. Перед обеими доставками проверяем право видеть канал
+    // на хосте. Дом не знает ни приватных каналов, ни исключений категории и отдельных участников.
+    const audience = place ? await getChannelAudience(place.channelId).catch(() => null) : null;
+    const visible = new Set(audience && audience.serverId === place?.serverId && audience.forceMuted === false
+      ? audience.userIds : []);
+    guests = guests.filter(g => visible.has(g.id));
+  }
   // Звонок гостю через дом не будим (`calls3`): у протокола федерации нет вида «звонок», а «вас упомянули» вместо
   // звонка — ложь; гость слышит звонок по сокету, пропущенный придёт обычным пушем ЛС.
+  let forwarded: Promise<void> | undefined;
   if (guests.length > 0 && payload.type !== 'call' && !opts.burst) {
-    void import('./federation/guestPush.js')
+    forwarded = import('./federation/guestPush.js')
       .then(({ notifyGuestHomes }) =>
         notifyGuestHomes(
           guests.map((g) => ({ instanceId: g.homeInstanceId!, homeUserId: g.homeUserId! })),
@@ -307,15 +331,24 @@ export async function sendPushToUsers(
         /* дом недоступен — событие осталось в очереди и уедет само */
       });
   }
-  if (guests.length > 0) {
-    const guestIds = new Set(guests.map((g) => g.id));
+  let delivered: Promise<void> | undefined;
+  if (guestIds.size > 0) {
+    let direct: Promise<void> | undefined;
+    if (guests.length && PUSH_ON && env.federation?.enabled && !opts.burst && place) {
+      // Ни исходный текст, ни имя, ни домашние данные в этот путь не передаём.
+      direct = import('./pushGuest.js')
+        .then(({ sendGuestMentions }) => sendGuestMentions(guests.map(g => g.id), place, quiet, payload.silent, postGuestPush))
+        .catch(() => { /* Недоступный транспорт не прерывает доставку остальным устройствам. */ });
+    }
+    // Ждём только локальную постановку в очередь, соединение с домом не требуется.
+    delivered = Promise.all([forwarded, direct]).then(() => {});
     ids = ids.filter((uid) => !guestIds.has(uid));
-    if (ids.length === 0) return;
+    if (ids.length === 0) return delivered;
   }
 
   // Своим — как раньше, напрямую через наш ntfy. ⚠️ Проверка настройки стоит ЗДЕСЬ, а не в начале:
   // инстанс без своих пушей всё равно обязан разбудить гостя через его дом.
-  if (!PUSH_ON) return;
+  if (!PUSH_ON) return delivered;
   /**
    * Отложенный пуш (G38, `push2`, `pushDefer.ts`): получатель сейчас за другим устройством (кадр шлюза `active`) — пуш
    * ЛС ждёт 30 с и уходит, только если сообщение не прочитали. Redis не ответил — шлём сразу, как раньше.
@@ -333,7 +366,7 @@ export async function sendPushToUsers(
         ),
       );
       ids = ids.filter((uid) => !deferred.has(uid));
-      if (ids.length === 0) return;
+      if (ids.length === 0) return delivered;
     }
   }
   /*
@@ -344,7 +377,7 @@ export async function sendPushToUsers(
    */
   const all = await db.select().from(pushDevices).where(inArray(pushDevices.userId, ids));
   const devices = payload.type === 'call' ? all.filter((d) => (d.caps ?? '').includes('read1')) : all;
-  if (devices.length === 0) return;
+  if (devices.length === 0) return delivered;
   /**
    * Входящий звонок (`calls3`) — высокий приоритет: `Urgency: high` (RFC 8030, Web Push) и `Priority: 5` (ntfy, «срочно»),
    * чтобы телефон в доze получил его сразу, как `phoneCallRequested` у Telegram через FCM. Остальным пушам — как было.
@@ -372,7 +405,7 @@ export async function sendPushToUsers(
   await Promise.all(
     devices.map(async (d) => {
       const v = variantFor(d.userId);
-      if (!pushEndpointAllowed(d.endpoint)) return;
+      if (d.caps?.startsWith('guest1,') || !pushEndpointAllowed(d.endpoint)) return;
       /**
        * 🔴 Текст сообщения — только шифром (#213). Устройство прислало ключи → тело aes128gcm (RFC 8291),
        * `X-UnifiedPush: 1` велит ntfy принять двоичное тело (он кладёт его base64 с `encoding`, а
@@ -436,6 +469,24 @@ export async function sendPushToUsers(
       }
     }),
   );
+  await delivered;
+}
+
+/** GVG1 предшествует шифру, поэтому Content-Encoding: aes128gcm для всего тела здесь неверен. */
+async function postGuestPush(device: typeof pushDevices.$inferSelect, body: Buffer, ttl: number): Promise<void> {
+  const { endpoint } = device;
+  if (!pushEndpointAllowed(endpoint) || (isFcmRelayEndpoint(endpoint) && body.length > FCM_RELAY_BODY_MAX)) return;
+  const response = await fetch(endpoint, {
+    method: 'POST', redirect: 'manual', body,
+    headers: {
+      'Content-Type': 'application/octet-stream', 'X-UnifiedPush': '1',
+      TTL: String(Math.min(ttl, 86_400)), ...endpointAuth(endpoint),
+    },
+  });
+  if (dropDevice(response, endpoint)) {
+    // Запоздалый 410 не должен удалить регистрацию, которую уже успели обновить.
+    await db.delete(pushDevices).where(and(eq(pushDevices.id, device.id), eq(pushDevices.updatedAt, device.updatedAt)));
+  }
 }
 
 /**
@@ -449,14 +500,15 @@ export async function sendPushToUsers(
 export async function sendReadSyncPush(userId: string, conversationId: string, key: number | null): Promise<void> {
   if (!PUSH_ON) return;
   const devices = await db
-    .select()
+    .select({ id: pushDevices.id, endpoint: pushDevices.endpoint, p256dh: pushDevices.p256dh, auth: pushDevices.auth, caps: pushDevices.caps })
     .from(pushDevices)
-    .where(and(eq(pushDevices.userId, userId), sql`${pushDevices.caps} LIKE '%read1%'`));
+    .innerJoin(users, eq(users.id, pushDevices.userId))
+    .where(and(eq(pushDevices.userId, userId), isNull(users.homeInstanceId), sql`${pushDevices.caps} LIKE '%read1%'`));
   const payload = { type: 'read', title: '', body: '', dmId: conversationId, ...(key !== null ? { key } : {}), uid: userId };
   const plain = Buffer.from(JSON.stringify(payload), 'utf8');
   await Promise.all(
     devices.map(async (d) => {
-      if (!d.p256dh || !d.auth || !pushEndpointAllowed(d.endpoint)) return;
+      if (d.caps?.startsWith('guest1,') || !d.p256dh || !d.auth || !pushEndpointAllowed(d.endpoint)) return;
       try {
         const res = await fetch(d.endpoint, {
           method: 'POST',

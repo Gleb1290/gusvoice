@@ -135,6 +135,7 @@ import {
   type FeedPlace,
   type JumpSide,
 } from '../feedWindowRules';
+import { channelPlaceStep, type ChannelNavigation } from '../channelNavigation';
 import { canMarkRead, feedCovered, idleMs, lastSeenIndex, watchReadActivity } from '../readByView';
 import { windowFocused } from '../notifications';
 import { onConvCacheUrgent } from '../convCacheWriter';
@@ -314,7 +315,7 @@ import { PollComposer } from './PollComposer';
 import { Goose } from './Goose';
 import { Icon } from './Icon';
 import { Lightbox, type LightboxAction, type LightboxImage } from './Lightbox';
-import { GuestMark, useGuestHome } from './GuestMark';
+import { GuestMark, useGuestHome, useMemberAddress } from './GuestMark';
 import { addEvidence, EVIDENCE_MAX } from '../reportEvidence';
 import { confirmAction, confirmWithOption } from '../confirm';
 import { pushBackHandler, TOP_LAYERS } from '../androidBack';
@@ -649,7 +650,6 @@ interface RowActions {
   pick(e: React.MouseEvent | React.KeyboardEvent, m: Message): void;
 }
 
-type GuestHome = ReturnType<ReturnType<typeof useGuestHome>>;
 
 function GameEmojiMessage({ message, game, showHint }: { message: Message; game: NonNullable<Message['gameEmoji']>; showHint: RowActions['gameHint'] }) {
   const viewport = useRef<HTMLButtonElement>(null);
@@ -691,7 +691,7 @@ interface MessageRowProps {
   author: string;
   animatedUrl: string | undefined;
   crowned: boolean;
-  guestHome: GuestHome;
+  authorAddress: string | null;
   /** Э5 (#141): подпись «через «X», не подтверждено» у времени (`messagePaneRules.viaCaption`); нет — обычное сообщение. */
   viaText?: string | null;
   canReact: boolean;
@@ -774,7 +774,7 @@ const MessageRow = memo(function MessageRow({
   author,
   animatedUrl,
   crowned,
-  guestHome,
+  authorAddress,
   viaText,
   canReact,
   canReply,
@@ -1313,7 +1313,7 @@ const MessageRow = memo(function MessageRow({
                   БОТ
                 </span>
               )}
-              <GuestMark home={guestHome} size={11} />{' '}
+              <GuestMark address={authorAddress} />{' '}
               <span className="ts muted">{time}</span>
             </div>
           )}
@@ -1369,7 +1369,7 @@ interface MessageListProps {
   composerEditId: string | undefined;
   nameOf: (userId: string, fallback: string) => string;
   animatedOf: (userId: string | undefined) => string | undefined;
-  guestHomeOf: (userId: string | undefined) => GuestHome;
+  addressOf?: ReturnType<typeof useMemberAddress>;
   /** Э5: имена инстансов для подписи «через «X»» (свой / собеседника); нет — подписи нет. */
   viaNames?: { self?: string; peer?: string } | null;
   crownId: string | undefined;
@@ -1631,7 +1631,7 @@ const MessageList = memo(function MessageList(props: MessageListProps) {
             author={p.nameOf(m.author.id, m.author.displayName)}
             animatedUrl={p.animatedOf(m.author.id)}
             crowned={p.crownId === m.author.id}
-            guestHome={p.guestHomeOf(m.author.id)}
+            authorAddress={m.webhookId ? null : p.addressOf?.(m.author.id) ?? null}
             viaText={viaCaption((m as { via?: { instance: string; confirmed: boolean } }).via, mine, p.viaNames)}
             canReact={p.canReact}
             canReply={p.canReply}
@@ -2118,7 +2118,10 @@ export interface MessageSendMenu {
 }
 
 /** Ожидание места (`settlePlace`): `until` — срок догрузок у края окна, `applied` — строка уже стояла на месте. */
-type PendingPlace = { kind: 'place'; place: FeedPlace; until?: number; applied?: boolean };
+type PendingPlace = {
+  kind: 'place'; place: FeedPlace; until?: number; applied?: boolean;
+  channel?: { pages: number; edge?: string; busy?: boolean; end?: boolean };
+};
 
 /**
  * Generic message list + composer (attachments, edit/delete, mentions). Used by both the
@@ -2135,6 +2138,8 @@ export function MessagePane({
   mediaFlags,
   quoteOn = false,
   draft,
+  channelNavigation,
+  channelVisitStarted,
   draftRemote,
   onDraftChange,
   onDraftLeave,
@@ -2292,6 +2297,9 @@ export function MessagePane({
    * пересоздании ленты); текст правки черновиком не считается.
    */
   draft?: { text: string; replyToId: string | null };
+  /** Только каналы. Состояние закреплено за владельцем и хостом на весь срок жизни этой ленты. */
+  channelNavigation?: ChannelNavigation;
+  channelVisitStarted?: boolean;
   /**
    * Черновик, пришедший с другого моего устройства (ЛС, Р7): новый `rev` — положить в поле, только если человек здесь
    * поле ещё не трогал с открытия ленты (30.10: набранное здесь главнее всего пришедшего) и не правит сообщение. Пусто —
@@ -2520,7 +2528,7 @@ export function MessagePane({
   emojiById?: (id: string) => ServerEmoji | null;
 }) {
   const [text, setText] = useState(draft?.text ?? '');
-  const [pending, setPending] = useState<File[]>([]);
+  const [pending, setPending] = useState<File[]>(() => channelNavigation?.draft?.files ?? []);
   /**
    * Сколько файлов лежит в поле СЕЙЧАС — по последней отрисовке и с поправкой на уже принятое в этом ходе. `addFiles` зовут и
    * из отложенных колбэков (сжатие фото, системное «Файлы»), где замыкание старое: счёт «сколько влезет» по нему врал бы.
@@ -2599,7 +2607,8 @@ export function MessagePane({
   composerBlockedRef.current = composerBlocked;
   const onSendVoiceRef = useRef(onSendVoice);
   onSendVoiceRef.current = onSendVoice;
-  const voiceOwner = useStore((s) => s.user?.id === meId ? s.convCacheKey : null);
+  const sessionOwner = useStore((s) => s.user?.id === meId ? s.convCacheKey : null);
+  const voiceOwner = channelNavigation?.owner ?? sessionOwner;
   const voiceEpoch = useStore((s) => s.instanceEpoch);
   const accountId = useStore((s) => s.user?.id);
   const voiceScope = useMemo(() => accountId ? recordingScope(voiceOwner, feedId)
@@ -2681,7 +2690,7 @@ export function MessagePane({
           const currentAccount = () => {
             const current = useStore.getState();
             if (!accountId) return !current.user && current.instanceEpoch === voiceEpoch && voiceView.current;
-            return current.user?.id === meId && current.convCacheKey === voiceOwner && current.instanceEpoch === voiceEpoch;
+            return current.user?.id === meId && current.convCacheKey === sessionOwner && current.instanceEpoch === voiceEpoch;
           };
           if (!currentAccount()) throw new Error('Аккаунт записи сменился');
           const sending = sendRecordedDraft(
@@ -2732,7 +2741,7 @@ export function MessagePane({
         hint: () => toast('info', 'Удерживайте для записи'),
         onChange: (state) => setVoiceState({ scope: voiceScope, state }),
       }),
-    [voiceScope, voiceProgressKeys, voiceView, voiceOwner, voiceEpoch, meId, accountId],
+    [voiceScope, voiceProgressKeys, voiceView, sessionOwner, voiceEpoch, meId, accountId],
   );
   const phoneLayoutRef = useRef(false);
   const { recording, recBusy, recMs, recLevel, preview, paused, holdUi } =
@@ -2878,19 +2887,28 @@ export function MessagePane({
      запись начального значения выглядела бы как «человек печатает» и не пускала в поле черновик, пришедший с другого
      устройства через миг после открытия, — а потом записывала пустое поверх него (стенд Р7, 01.10). */
   const draftSeen = useRef(false);
+  function draftInput() {
+    const before = draftBeforeEdit.current;
+    return {
+      text,
+      replyToId: replyingTo?.id ?? draftReplyId.current,
+      editing: !!composerEdit,
+      beforeEdit: before && { text: before.text, replyToId: before.replyingTo?.id ?? null },
+    };
+  }
+  // В каналах запись локальная. Сохраняем вместе с вложениями до смены хоста, без таймера и позднего flush.
+  useLayoutEffect(() => {
+    if (!channelNavigation) return;
+    const v = draftToSave(draftInput());
+    channelNavigation.saveDraft(v.text, v.replyToId, pending);
+  }, [channelNavigation, text, replyingTo, composerEdit, pending]);
   useEffect(() => {
     if (!onDraftRef.current) return;
     if (!draftSeen.current) {
       draftSeen.current = true;
       return;
     }
-    const before = draftBeforeEdit.current;
-    const v = draftToSave({
-      text,
-      replyToId: replyingTo?.id ?? draftReplyId.current,
-      editing: !!composerEdit,
-      beforeEdit: before && { text: before.text, replyToId: before.replyingTo?.id ?? null },
-    });
+    const v = draftToSave(draftInput());
     const quiet = draftQuiet.current;
     // Не тронутое руками поле с «тихим» значением (подгрузился цитируемый ответ, лёг пришедший черновик) — не набор.
     if (!draftTyped.current && quiet && quiet.text === v.text && quiet.replyToId === v.replyToId) return;
@@ -3345,6 +3363,10 @@ export function MessagePane({
   const navMessages = useRef<Message[] | null>(null);
   /** Куда встать, когда нужная строка появится в ленте: место, сообщение (переход) или низ («Вниз»). */
   const pendingScroll = useRef<PendingPlace | { kind: 'message'; id: string } | { kind: 'bottom' } | null>(null);
+  const channelVisible = useStore((s) => !!channelNavigation && (!phoneLayout || s.mobilePane === 'content'));
+  const channelRows = useRef(messages);
+  channelRows.current = messages;
+  const [channelPage, setChannelPage] = useState(0);
   /** Откуда переходили к цитатам — кнопка «Назад» (`feedWindowRules.pushJump`). */
   const [jumpStack, setJumpStack] = useState<FeedPlace[]>([]);
   /** ПКМ по «♥» (G24): меню «Прочитать все реакции». */
@@ -3455,8 +3477,9 @@ export function MessagePane({
   const crownId = useCrownId(serverId);
   // Одна подписка на компонент — внутри `map` хук звать нельзя.
   const animatedOf = useAnimatedAvatarUrl();
-  // Гость ли автор — из общего ростера, тем же приёмом, что и его движущийся аватар.
+  // Проверка для жалоб отдельно от подписи тёзок у сообщений.
   const guestHomeOf = useGuestHome();
+  const addressOf = useMemberAddress();
   /* Действия строк ленты: свежие обработчики кладём в ref на каждой перерисовке, а строкам отдаём ОДИН объект,
      который их зовёт, — иначе новые стрелочные функции перерисовывали бы все `memo`-строки (фаза 0.4). */
   /** Цель следующего меню строки (`RowActions.aim`, 07.10): файл или ссылка под курсором; `menu` забирает и сбрасывает. */
@@ -3639,6 +3662,11 @@ export function MessagePane({
     const b = box.getBoundingClientRect();
     const r = row.getBoundingClientRect();
     box.scrollTop += r.top - b.top - Math.max(0, (box.clientHeight - r.height) / 2);
+    if (channelNavigation) {
+      wantUnreadJump.current = false;
+      syncNearBottom();
+      if (chanHeld.current) chanHeld.current = captureChanAnchor();
+    }
     row.classList.remove('jump-hit');
     void row.offsetWidth; // перезапуск подсветки при повторном переходе к той же строке
     row.classList.add('jump-hit');
@@ -3655,14 +3683,30 @@ export function MessagePane({
   }
 
   function savePlaceSoon(): void {
-    if (!fwRef.current) return;
+    if (!fwRef.current && !channelVisible) return;
     if (placeTimer.current !== null) window.clearTimeout(placeTimer.current);
     placeTimer.current = window.setTimeout(() => {
       placeTimer.current = null;
       // Место ещё ставится (ждём свежую порцию, догружаем край) — промежуточное положение не место человека.
       if (pendingScroll.current?.kind === 'place') return;
+      if (channelVisible) saveChannelPlace();
       fwRef.current?.onPlace(currentPlace());
     }, 400);
+  }
+
+  function saveChannelPlace(): void {
+    const box = listRef.current;
+    // Скрытая на телефоне панель и скелетоны ещё не показывают место человека.
+    if (!channelNavigation || !box?.clientHeight || !channelRows.current.length || pendingScroll.current) return;
+    channelNavigation.remember(isNearBottom(box) ? null : captureAnchor(), channelRows.current);
+  }
+
+  function stopChannelRestore(keepReading = true): void {
+    const p = pendingScroll.current;
+    if (p?.kind !== 'place' || !p.channel) return;
+    // Уже запрошенная страница ещё может прийти сверху после ручного перехода.
+    if (keepReading && p.channel.busy) chanHeld.current = captureChanAnchor();
+    pendingScroll.current = null;
   }
 
   /**
@@ -3718,6 +3762,7 @@ export function MessagePane({
 
   /** «Вниз»: окно не у хвоста — последние сообщения беседы, у хвоста — просто к низу. */
   async function goLatest(): Promise<void> {
+    stopChannelRestore();
     const fw = fwRef.current;
     /* G26: сначала к первому непрочитанному, если оно ниже экрана (Telegram 03·3.3.1–3.3.2), потом — в конец. Стек «Назад»
        не трогаем: это ещё не уход в конец. */
@@ -3753,6 +3798,7 @@ export function MessagePane({
 
   /** Клик по цитате: к сообщению, место перехода — в стек «Назад». */
   async function jumpToMessage(id: string, noBack = false): Promise<void> {
+    stopChannelRestore();
     // Поиск и «Перейти к дате» (G05, G25) не копят «Назад»: у Telegram по ним ходят стрелками, а не возвратом.
     const from = noBack ? null : captureAnchor();
     if (rowOf(id)) {
@@ -3863,6 +3909,7 @@ export function MessagePane({
     // Заказ перехода из полосы голосовых или из поиска по списку (G35, `feedJump.ts`) — одно и то же: лента открылась, идём к id.
     const id = takeVoiceJump(feedId) ?? takeFeedJump(feedId);
     if (!id) return;
+    stopChannelRestore();
     const t0 = Date.now();
     const timer = window.setInterval(() => {
       const waited = Date.now() - t0;
@@ -4155,6 +4202,63 @@ export function MessagePane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollKey]);
 
+  // На телефоне при уходе в список лента остаётся смонтированной. Уход снимает место ДО скрытия панели.
+  useLayoutEffect(() => {
+    if (!channelNavigation || !channelVisible) return;
+    if (channelNavigation.place) {
+      restoringPlace.current = true;
+      wantUnreadJump.current = false;
+      pendingScroll.current = { kind: 'place', place: channelNavigation.place, channel: { pages: 0 } };
+    }
+    return () => {
+      if (placeTimer.current !== null) window.clearTimeout(placeTimer.current);
+      if (channelVisitStarted) saveChannelPlace();
+      stopChannelRestore(false);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelNavigation, channelVisible, channelVisitStarted, scrollKey]);
+
+  // История хоста остаётся единственным источником строк. При возврате ждём начальную страницу,
+  // затем по одной порции идём к якорю. Запоздалый ответ уже отменённого перехода не двигает ленту.
+  useLayoutEffect(() => {
+    const p = pendingScroll.current;
+    if (!channelNavigation?.place || !channelVisitStarted || !channelVisible || loading ||
+        p?.kind !== 'place' || !p.channel || p.place !== channelNavigation.place) return;
+    const state = p.channel;
+    const step = channelPlaceStep(channelNavigation.place, messages, state.pages);
+    if (step === 'older' && onLoadOlder && !state.end) {
+      if (state.busy) return;
+      const edge = messages[0]?.id;
+      if (state.edge !== edge) {
+        state.edge = edge;
+        state.pages++;
+        state.busy = true;
+        const op = ++chanOp.current;
+        void onLoadOlder().catch(() => false).then((more) => {
+          requestAnimationFrame(() => {
+            if (op === chanOp.current) chanHeld.current = null;
+          });
+          if (pendingScroll.current !== p) return;
+          state.busy = false;
+          state.end = !more;
+          setChannelPage((n) => n + 1);
+        });
+        return;
+      }
+    }
+    if (messages.length === 0 && emptyState) return; // сбой с кнопкой повтора
+    pendingScroll.current = null;
+    navMessages.current = messages;
+    if (step !== 'restore' || !restoreAnchor(p.place)) {
+      channelNavigation.remember(null, messages);
+      stickDown();
+      wantUnreadJump.current = true;
+      tryUnreadJump();
+    }
+    syncNearBottom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelNavigation, channelVisible, channelVisitStarted, scrollKey, loading, messages, channelPage]);
+
   // Ушёл из беседы — запомнить место (до снятия разметки: `useLayoutEffect` убирается раньше DOM). Ушёл, пока место
   // ещё ставилось, — помним его, а не промежуточное положение.
   useLayoutEffect(
@@ -4185,15 +4289,19 @@ export function MessagePane({
     const el = listRef.current;
     if (!el) return;
     const drop = () => {
+      stopChannelRestore();
       if (pendingScroll.current?.kind === 'place') pendingScroll.current = null;
     };
+    const stopByKey = () => stopChannelRestore();
     el.addEventListener('wheel', drop, { passive: true });
     el.addEventListener('touchstart', drop, { passive: true });
+    if (channelNavigation) el.addEventListener('keydown', stopByKey);
     return () => {
       el.removeEventListener('wheel', drop);
       el.removeEventListener('touchstart', drop);
+      el.removeEventListener('keydown', stopByKey);
     };
-  }, []);
+  }, [channelNavigation]);
 
   /**
    * 🔴 Удержание низа, пока догружается содержимое (19.09, найдено живой проверкой).
@@ -5356,6 +5464,7 @@ export function MessagePane({
     resetKeyboardShift(inputRef.current);
     setPending([]);
     setReplyingTo(null);
+    if (channelNavigation) draftReplyId.current = null;
     /* 🔴 Сообщение встаёт в ленту СРАЗУ бледной строкой «отправляется» (#194) и сменяется настоящим по
        ответу сервера. Отказ не прячем и не возвращаем молча в поле (раньше текст возвращался, только
        если поле было пустым, иначе уезжал в тост) — строка остаётся «не отправлено» с «Повторить» /
@@ -8799,8 +8908,8 @@ export function MessagePane({
      время пинга в ленте стояли бы два одинаковых. Своё сообщение с тем же текстом после момента отправки = это оно,
      строку «в пути» уже не рисуем. */
   const inFlight = (outbox ? outbox.items : outgoing.filter((o) => o.feedId === feedId)).filter((o) => {
-    // Беседы ЛС (этап 2): сообщение несёт id отправки — узнаём своё точно, и с одними файлами тоже.
-    if (messages.some((m) => (m as { clientId?: string | null }).clientId === o.key)) return false;
+    // Беседы и собственная история канала могут содержать точный идентификатор отправки.
+    if (messages.some((m) => m.clientId === o.key && (outbox || m.author.id === meId))) return false;
     if (outbox || o.status !== 'sending' || !o.content) return true;
     const from = 'afterId' in o && o.afterId ? messages.findIndex((m) => m.id === o.afterId) + 1 : 0;
     return !messages.slice(from).some((m) => m.author.id === meId && m.content === o.content);
@@ -9205,6 +9314,10 @@ export function MessagePane({
               // Без окна: человек листает, пока идёт подгрузка, — держим его новое место, а не то, где она началась.
               chanHeld.current = captureChanAnchor() ?? chanHeld.current;
             }
+            if (channelNavigation) {
+              if (!channelVisible || pendingScroll.current?.kind === 'place') return;
+              savePlaceSoon();
+            }
             // Долистали почти до начала загруженного — тянем следующую порцию.
             if (!onLoadOlder) return;
             const more = fw ? fw.hasOlder : hasOlder.current;
@@ -9262,7 +9375,7 @@ export function MessagePane({
             composerEditId={composerEdit?.id}
             nameOf={nameOf}
             animatedOf={animatedOf}
-            guestHomeOf={guestHomeOf}
+            addressOf={serverId ? addressOf : undefined}
             viaNames={viaNames}
             crownId={crownId}
             canReact={!!onReact}

@@ -1,6 +1,6 @@
 import { CAP_CONV1, FEATURE_CONV2, type AuthResponse, type SetupStatus, type User } from '@gusvoice/shared';
 import { useEffect, useRef, useState } from 'react';
-import { api, getToken, setToken } from './api';
+import { api, getToken, reloadToken, setToken } from './api';
 import {
   activeInstance,
   activeInstanceId,
@@ -13,9 +13,21 @@ import {
 } from './config';
 import { lastPlace } from './lastPlace';
 import { homeEntry } from './configRules';
+import { belongsToAccount, connectionDenial, retryDelay } from './connectionRules';
+import { acceptProfile, connectionStatus, onConnectionEnd, onConnectionRetry, recentProfile, reportConnection, retryConnection, unifiedClientEnabled } from './unifiedClient';
+import { ConnectionPane } from './components/ConnectionPane';
+import { usePrepareConnections } from './connectionDirectory';
+import { useGuestPush } from './guestPush';
 import { entryAccount, entryFailure, savedEntryTargets, withEntryDeadline } from './entryRules';
 import { switchInstance } from './instanceSwitch';
+import { recoverGuestDevice, recoveryFailure } from './guestDevice';
+import { sessionInfo } from './connectionRules';
+import { forgetHostViews, noteViewLoaded } from './hostView';
+import { useCall } from './callStore';
+import { clearChannelNavigation } from './channelNavigation';
 import { takePendingOpen } from './pendingOpen';
+import { onChannelLink } from './linkGuard';
+import { revealMessage, routeChannelLink } from './channelLinks';
 import { isMobile, isTauri } from './hotkeys';
 import { onDeepLink } from './desktopWindow';
 import { captureInviteFromUrl, clearPendingInvite, pendingInvite, rememberInvite } from './pendingInvite';
@@ -36,8 +48,8 @@ import { MainLayout } from './components/MainLayout';
 import { CallLayerContainer } from './components/CallLayerContainer';
 import { ShareIncoming } from './components/ShareIncoming';
 import { KeyboardContentIncoming } from './components/KeyboardContentIncoming';
-import { onBgVoiceEvent, syncBgGateways } from './bgGateways';
-import { connectGateway, connectPresence, subscribeToServer } from './sockets';
+import { onBgHomeCall, onBgVoiceEvent, resumeBackground, setBackgroundRecovery, stopBgGateways, syncBgGateways } from './bgGateways';
+import { connectGateway, connectPresence, disconnectSockets } from './sockets';
 import { consumeDeepLink, startPushRegistration } from './nativeUnifiedPush';
 import { useStore, voiceIsHere } from './store';
 import { afterSplash } from './splashGate';
@@ -55,7 +67,7 @@ import { initAfk } from './afk';
 import { initDownloads } from './downloads';
 import { startDeviceWatch } from './deviceWatch';
 import { stopGameActivity, syncGameActivity } from './gameActivity';
-import { toast, toastError, useToasts } from './toast';
+import { toast, toastError } from './toast';
 import { playSound } from './sounds';
 import { CloseToTrayPrompt } from './components/CloseToTrayPrompt';
 import { LastCrashNotice } from './components/LastCrashNotice';
@@ -117,6 +129,7 @@ function waitForEntryRetry(signal: AbortSignal): Promise<void> {
 
 type ProfileCheck =
   | { user: User }
+  | 'banned' | 'paused' | 'revoked'
   | 'unauthorized'
   | 'unreachable'
   | 'refused'
@@ -133,7 +146,7 @@ async function checkProfile(stale: () => boolean, signal: AbortSignal): Promise<
       if (stale() || (error as { switched?: boolean } | null)?.switched) return 'stale';
       if ((error as { status?: number } | null)?.status === 401) {
         // Другой запрос мог уже продлить эту сессию, пока сервер проверял старый токен.
-        if (sent === getToken()) return 'unauthorized';
+        if (sent === getToken()) return connectionDenial((error as { reason?: string }).reason) ?? 'unauthorized';
         if (attempt === 1) return 'refused';
         continue;
       }
@@ -181,7 +194,10 @@ function scopePendingInvite(origin: string) {
 }
 
 export function App() {
+  usePrepareConnections();
+  useGuestPush();
   const user = useStore((s) => s.user);
+  const switching = useStore((s) => s.switching);
   const setAuth = useStore((s) => s.setAuth);
   const loadServers = useStore((s) => s.loadServers);
   const loadPushMutes = useStore((s) => s.loadPushMutes);
@@ -195,12 +211,91 @@ export function App() {
   const [entry, setEntry] = useState<EntryState | null>(null);
   const [, setLandingDismissed] = useState(false);
   const invite = useRef({ origin: config.apiUrl, broken: false, landingOnExpiry: null as string | null });
-  const inviteRetryToast = useRef<{ id: number; epoch: number; userId: string } | null>(null);
-  const acceptedInviteTargets = useRef(new Map<string, { id: string; name: string }>());
   const guestNotice = useRef<{ epoch: number; id: string; text: string } | null>(null);
   const steamResult = useRef<string | null>(null);
   const web = !isTauri();
   const activeId = activeInstanceId();
+  const retryCount = useRef(0);
+  const unified = unifiedClientEnabled();
+  useEffect(() => onChannelLink(routeChannelLink), []);
+  useEffect(() => onConnectionEnd((id) => {
+    if (!id) {
+      useCall.getState().reset();
+      if (useStore.getState().voice) useStore.getState().leaveVoice();
+      disconnectSockets();
+      stopBgGateways();
+      forgetHostViews();
+      return;
+    }
+    const owner = instances().find((i) => i.id === id);
+    if (owner?.userId) clearChannelNavigation(convCacheKey(owner, owner.apiUrl, owner.userId));
+    if (useCall.getState().home?.id === id) useCall.getState().reset();
+    if (useStore.getState().voice?.instanceId === id) useStore.getState().leaveVoice();
+    if (activeInstanceId() === id && useStore.getState().user) {
+      // Прерываем незавершённые запросы прежней панели. После нового отказа
+      // user уже пуст, поэтому проверка не зацикливается.
+      disconnectSockets();
+      reloadToken();
+      useStore.getState().switchedInstance();
+    }
+  }), []);
+  useEffect(() => onBgHomeCall((id, event) => {
+    if (event) {
+      if (event.call && typeof event.call.id === 'string') useCall.getState().apply(event.call, id);
+    } else if (activeInstance()?.guestOf === id) void useCall.getState().resync();
+  }), []);
+  useEffect(() => {
+    if (!unified) return;
+    setBackgroundRecovery(recoverGuestDevice);
+    const resume = () => {
+      if (document.visibilityState === 'visible') resumeBackground();
+    };
+    window.addEventListener('online', resume);
+    window.addEventListener('pageshow', resume);
+    document.addEventListener('visibilitychange', resume);
+    return () => {
+      setBackgroundRecovery(undefined);
+      window.removeEventListener('online', resume);
+      window.removeEventListener('pageshow', resume);
+      document.removeEventListener('visibilitychange', resume);
+    };
+  }, [unified]);
+  // После сна таймер мог не сработать. Проверяем именно владельца комнаты,
+  // даже когда на экране другой хост или открыты личные сообщения.
+  useEffect(() => {
+    const id = voice?.instanceId;
+    if (!id || !unified) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function check() {
+      clearTimeout(timer);
+      if (useStore.getState().voice !== voice) return;
+      const owner = instances().find((i) => i.id === id);
+      const until = sessionInfo(owner?.token ?? null)?.deviceUntil;
+      if (!until) return;
+      const left = until - Date.now();
+      if (left <= 0) {
+        useStore.getState().leaveVoice();
+        if (id === activeInstanceId()) retryConnection(id!);
+        return;
+      }
+      timer = setTimeout(check, Math.min(left, 2_147_483_647));
+    }
+    check();
+    window.addEventListener('pageshow', check);
+    document.addEventListener('visibilitychange', check);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('pageshow', check);
+      document.removeEventListener('visibilitychange', check);
+    };
+  }, [voice, unified]);
+  useEffect(() => {
+    if (!unified || !activeId) return;
+    retryCount.current = 0;
+    return onConnectionRetry((id) => {
+      if (id === activeId && id === activeInstanceId()) setAttempt(++requestedAttempt.current);
+    });
+  }, [activeId, unified]);
   const inboxTarget = useStore((s) => s.inboxTarget);
   useEffect(() => {
     if (!inboxTarget || (activeId && activeId === inboxTarget.instanceId) || activeId !== activeInstanceId() ||
@@ -236,6 +331,8 @@ export function App() {
     // У гостевого профиля свои локальные идентификаторы. Не гидратируем его
     // историю и не запускаем синхронизацию второго списка ЛС.
     if (activeInstance()?.guestOf || st.user?.homeInstance) {
+      await finishConvCacheWipes();
+      if (stale()) return;
       st.setConvActive(false);
       st.setConvCacheKey(null);
       return;
@@ -300,12 +397,14 @@ export function App() {
     }
     // Admission and stale-intent cleanup precede both async loading and gateway reconnects.
     const startupVoice = useStore.getState().voice ? null : captureStartupVoiceSession();
+    const warmList = unified && useStore.getState().switching && useStore.getState().servers.length > 0;
     await decideConvMode(stale);
     if (stale()) return;
     try {
-      await loadServers();
+      if (!warmList || phonePanes()) await loadServers();
     } catch {
       if (!stale()) {
+        if (activeId) reportConnection(activeId, 'offline');
         setEntry((current) => current?.epoch === instanceEpoch && current.attempt === attempt
           ? { ...current, problem: 'servers' }
           : current);
@@ -314,9 +413,12 @@ export function App() {
     }
     if (stale()) return;
     // Load push-mute rules so context-menu toggles reflect state (best-effort, non-blocking).
-    void loadPushMutes();
+    if (!warmList) void loadPushMutes();
     // Чёрный список ЛС (#212): кнопка в беседе и раздел настроек показывают, кого я заблокировал.
-    void loadBlocks();
+    if (!warmList) {
+      void loadBlocks();
+      noteViewLoaded();
+    }
     connectGateway();
     connectPresence();
     // Шлюзы ОСТАЛЬНЫХ записей реестра (§5.7): непрочитанное и упоминания с инстансов, куда человек
@@ -352,6 +454,7 @@ export function App() {
     // Забрали ссылку из пуша — «последнее место» ниже её не перебивает: переход идёт асинхронно, и в режиме бесед
     // (список из кеша, без сети) сервер из прошлого места открывался раньше беседы и затирал её.
     const tookLink = consumeDeepLink();
+    if (stale()) return;
     /**
      * Открылись по ссылке-приглашению (§4.2.2): адресом `/i/<код>` в вебе или схемой `gusvoice://`
      * на десктопе и Android. Окно проверки поднимет рейл, как только увидит намерение.
@@ -373,8 +476,10 @@ export function App() {
      * его сперва объясняет окно (`explainClosedServer`, #203).
      */
     const pending = takePendingOpen(activeInstanceId());
+    if (tookLink) return;
     const inbox = useStore.getState().inboxTarget;
-    if (inbox && inbox.instanceId === activeInstanceId()) {
+    if (inbox && pending) useStore.setState({ inboxTarget: null });
+    if (!pending && inbox && inbox.instanceId === activeInstanceId()) {
       const state = useStore.getState();
       if (activeInstance()?.guestOf || state.user?.homeInstance || (inbox.userId && inbox.userId !== state.user?.id)) {
         useStore.setState({ inboxTarget: null });
@@ -383,31 +488,48 @@ export function App() {
       }
       state.setView('dm');
       state.setMobilePane('list');
+      if (inbox.recipient) {
+        try {
+          if (typeof inbox.recipient === 'string') await state.openDmWith(inbox.recipient);
+          else await state.openDmRemote(inbox.recipient);
+        } catch (error) {
+          if (!stale()) toastError(error, 'Не удалось открыть переписку');
+        }
+      }
       return;
     }
-    if (useStore.getState().view === 'dm') return;
+    if (!pending && useStore.getState().view === 'dm') return;
     if (pending?.serverId) {
       await useStore
         .getState()
-        .openServer(pending.serverId)
+        .openServer(pending.serverId, pending.channelId)
         .catch(explainClosedServer(pending.serverId))
         .catch(() => {});
       if (stale()) return;
       // Тап по пушу ведёт в КАНАЛ, а не просто на сервер: человек шёл читать то, о чём его позвали.
       // Сервер не открылся (закрыт держателем, членство сняли) — канал не трогаем: без своего сервера
       // он открылся бы пустым «Выбери канал».
-      if (pending.channelId && useStore.getState().currentServerId === pending.serverId) {
-        await useStore
-          .getState()
-          .openChannel(pending.channelId)
-          .catch(() => {});
-        /* Отказ «ушли в другой инстанс» глотается вместе с прочими — без проверки устаревший заход шёл дальше, к
-           приглашению, уже через API НОВОГО инстанса: чужой код там 404, его стирали и показывали ошибку (Codex, 01.10). */
+      const state = useStore.getState();
+      if (pending.channelId && state.currentServerId === pending.serverId && state.view === 'server') {
+        if (!state.bootstrap?.channels.some((c) => c.id === pending.channelId)) {
+          toast('info', 'Канал больше недоступен');
+        } else if (pending.messageId) {
+          await revealMessage(pending.channelId, pending.messageId, stale).catch(() => {
+            if (!stale()) toast('error', 'Не удалось загрузить историю канала');
+          });
+        }
         if (stale()) return;
       }
     }
     // Явная цель перехода имеет приоритет; приглашение подождёт обычного входа.
-    if (!pending) await joinPendingInvite(stale);
+    if (pending) return;
+    // Успешная авторизация не является согласием вступить. Передаём код
+    // только окну проверки выбранного дома, включая возврат после одобрения.
+    const savedCode = pendingInvite();
+    if (!stale() && !activeInstance()?.guestOf && savedCode && offerInviteLink(savedCode)) {
+      clearPendingInvite();
+      return;
+    }
     if (stale()) return;
     /**
      * Последним делом — вернуть человека туда, где он был до перезагрузки (`lastPlace.ts`).
@@ -424,84 +546,14 @@ export function App() {
      */
     const st = useStore.getState();
     if (!tookLink && !st.currentServerId && !st.currentDmId) {
-      const place = lastPlace(activeInstanceId());
+      const place = lastPlace(activeInstanceId(), unified ? st.user?.id : undefined);
       if (place?.dmId && !activeInstance()?.guestOf && !st.user?.homeInstance) {
         await useStore.getState().selectDm(place.dmId).catch(() => {});
       } else if (place?.serverId) {
-        await useStore.getState().openServer(place.serverId).catch(explainClosedServer(place.serverId)).catch(() => {});
-        if (stale()) return;
-        if (place.channelId && !phonePanes() && useStore.getState().currentServerId === place.serverId) {
-          await useStore.getState().openChannel(place.channelId).catch(() => {});
-        }
+        await useStore.getState().openServer(place.serverId, phonePanes() ? undefined : place.channelId)
+          .catch(explainClosedServer(place.serverId)).catch(() => {});
       }
     }
-  }
-
-  /**
-   * После подтверждённого вступления повторяем только открытие сервера: код мог быть одноразовым.
-   * Цель переживает мягкий переход и доступна только аккаунту, который вступил.
-   */
-  async function joinPendingInvite(stale: () => boolean) {
-    const userId = useStore.getState().user?.id;
-    if (stale() || !userId) return;
-    const toastScope = { epoch: instanceEpoch, userId };
-    const key = JSON.stringify([activeId, userId]);
-    const targets = acceptedInviteTargets.current;
-    const code = pendingInvite();
-    let server = code ? undefined : targets.get(key);
-    if (!server && !code) return;
-    const obsolete = () => stale() || pendingInvite() !== (server ? null : code) ||
-      (server !== undefined && targets.get(key) !== server);
-
-    async function join() {
-      if (obsolete()) return;
-      try {
-        if (!server) {
-          if (!code) return;
-          const { server: accepted } = await api.acceptInvite(code);
-          if (obsolete()) return;
-          server = { id: accepted.id, name: accepted.name };
-          targets.set(key, server);
-          clearPendingInvite();
-        }
-        await loadServers();
-        if (obsolete()) return;
-        await useStore.getState().openServer(server.id);
-        if (obsolete()) return;
-        const state = useStore.getState();
-        if (state.currentServerId === server.id && state.view === 'server') {
-          targets.delete(key);
-          subscribeToServer(server.id);
-          toast('success', `Вы на сервере «${server.name}»`);
-          return;
-        }
-      } catch (error) {
-        if (obsolete()) return;
-        const status = (error as { status?: number } | null)?.status;
-        if (server) {
-          const notice = noticeFromRefusal(error, server);
-          if (notice) {
-            useStore.getState().noteAccessClosed(notice);
-            return;
-          }
-        }
-        if (status === 404 || status === 410 || status === 403) {
-          if (!server) clearPendingInvite();
-          if (server) toastError(error, 'Не удалось открыть сервер');
-          else if (status === 403) toastError(error, 'Приглашение не сработало');
-          else toast('error', 'Приглашение недействительно', 'Попросите новую ссылку у отправителя.');
-          return;
-        }
-      }
-      const id = toast('error', server ? 'Не удалось открыть сервер' : 'Не удалось принять приглашение',
-        server ? 'Вы уже вступили на сервер. Можно повторить открытие.' : 'Приглашение сохранено. Можно повторить попытку.', {
-          sticky: true,
-          action: { label: 'Повторить', onClick: () => { void join(); } },
-        });
-      inviteRetryToast.current = { ...toastScope, id };
-    }
-
-    await join();
   }
 
   async function finishAuthentication(stale: () => boolean) {
@@ -518,8 +570,8 @@ export function App() {
   async function adminCreated(res: AuthResponse) {
     if (entryChanged() || getToken()) return;
     setToken(res.token);
-    setAuth(res.user);
     updateActiveInstance({ userId: res.user.id, displayName: res.user.displayName, lastLogin: res.user.username });
+    setAuth(res.user);
     setEntry((cur) => cur && {
       ...cur,
       setup: { needsSetup: false, tokenConfigured: cur.setup?.tokenConfigured ?? true, wizardPending: true },
@@ -614,23 +666,83 @@ export function App() {
     }
 
     async function enter() {
+      const owner = homeEntry(instances(), activeId);
+      if (unified && record && owner && (owner.token || record.token)) {
+        // Тап по уведомлению соседа определяет целевой хост до проверки текущего.
+        if (consumeDeepLink(true)) return;
+        if (web && window.location.pathname.startsWith('/channels/') && routeChannelLink(window.location.href, true)) {
+          window.history.replaceState({}, '', '/');
+          if (record.id !== activeInstanceId()) return;
+        }
+        // Соседние серверы проверяются сразу, в том числе когда профиль дома ещё не ответил.
+        syncBgGateways(record.id);
+        if (!belongsToAccount(record, owner)) {
+          reportConnection(record.id, 'denied');
+          publish('guest');
+          return;
+        }
+        if (!recentProfile(record) && connectionStatus(record.id) !== 'offline') reportConnection(record.id, 'checking');
+      }
       if (record?.guestOf && !getToken()) {
+        if (unified && owner?.token) {
+          reportConnection(record.id, 'expired');
+          publish('guest');
+          return;
+        }
         returnFromGuest(false);
         return;
       }
 
       const account = entryAccount(getToken());
       const stale = authenticatedScope(cancelled);
-      const setupCheck = web || !account ? checkSetup(controller.signal) : null;
+      const setupCheck = !account || (web && (!unified || !record?.guestOf) && (!unified || !instanceEpoch))
+        ? checkSetup(controller.signal) : null;
       let authed = false;
       if (account) {
-        const profile = await checkProfile(stale, controller.signal);
+        const warm = record && recentProfile(record);
+        const profile: ProfileCheck = warm ? { user: warm } : await checkProfile(stale, controller.signal);
         if (stale() || profile === 'stale') return;
         if (profile === 'unreachable' || profile === 'refused') {
+          if (record) reportConnection(record.id, profile === 'unreachable' ? 'offline' : 'denied');
+          publish(profile);
+          return;
+        }
+        if (profile === 'banned' || profile === 'paused' || profile === 'revoked') {
+          if (record?.guestOf && getToken() === record.token) setToken(null);
+          if (record) reportConnection(record.id, 'denied');
+          const current = useStore.getState();
+          if (current.voice && voiceIsHere(current.voice)) current.leaveVoice();
+          current.setServerFeatures(null);
+          useStore.setState({ user: null, inboxTarget: null });
           publish(profile);
           return;
         }
         if (profile === 'unauthorized') {
+          if (unified && record?.guestOf && owner) {
+            const recovery = await recoverGuestDevice(record);
+            if (cancelled()) return;
+            if (recovery === 'renewed' || (getToken() && getToken() !== record.token)) {
+              retryConnection(record.id);
+              return;
+            }
+            if (recovery === 'retry') {
+              reportConnection(record.id, 'offline');
+              publish('unreachable');
+              return;
+            }
+            // 401 до истечения сессии означает отказ хоста. Не переиспользуем
+            // отклонённый токен даже после перезапуска клиента.
+            if (recovery === 'denied' && getToken() === record.token) setToken(null);
+            reportConnection(record.id, recovery === 'denied' ? 'denied' : 'expired');
+            const current = useStore.getState();
+            if (current.voice && voiceIsHere(current.voice)) current.leaveVoice();
+            current.setServerFeatures(null);
+            useStore.setState({ user: null });
+            // Истёкшую сессию можно проверить после возвращения дома.
+            publish(recovery === 'denied' ? recoveryFailure(record.id) ?? 'revoked' : 'guest');
+            return;
+          }
+          if (record) reportConnection(record.id, 'expired');
           setToken(null);
           const s = useStore.getState();
           if (s.voice && voiceIsHere(s.voice)) s.leaveVoice();
@@ -638,6 +750,10 @@ export function App() {
           s.setServerFeatures(null);
           useStore.setState({ user: null, inboxTarget: null });
           if (record?.guestOf) {
+            if (unified && owner?.token) {
+              publish('guest');
+              return;
+            }
             returnFromGuest(true);
             return;
           }
@@ -646,6 +762,19 @@ export function App() {
             return;
           }
         } else {
+          if (record && unified && record.guestOf && (!owner || !belongsToAccount(record, owner) ||
+              (record.userId && record.userId !== profile.user.id))) {
+            reportConnection(record.id, 'denied');
+            publish('guest');
+            return;
+          }
+          // У старых домашних записей мог сохраниться только токен. Привязываем
+          // дальнейшие места и черновики к подтверждённому профилю, не к пустому id.
+          if (unified && record && !record.guestOf && record.userId !== profile.user.id) {
+            updateActiveInstance({ userId: profile.user.id, displayName: profile.user.displayName });
+          }
+          const confirmed = activeInstance();
+          if (confirmed && !warm) acceptProfile(confirmed, profile.user);
           inviteState.landingOnExpiry = null;
           setDmFileLimit(profile.user.features, profile.user.dmFileMaxBytes);
           useStore.getState().setServerFeatures(profile.user.features ?? []);
@@ -691,8 +820,8 @@ export function App() {
   // since `user` changes), stop on logout. Self-gates to desktop, so it's a no-op on web/mobile.
   useEffect(() => {
     if (user) syncGameActivity();
-    else stopGameActivity();
-  }, [user]);
+    else if (!unified || !useStore.getState().switching) stopGameActivity();
+  }, [user, unified]);
 
   /* Голос на ДРУГОМ инстансе (смотрим дом, а сидим у соседа, 01.10): его события приходят фоновым шлюзом. Пока
      голос на экранном инстансе, их ведёт основной шлюз (`sockets.ts`) — здесь только чужой. */
@@ -701,6 +830,10 @@ export function App() {
       onBgVoiceEvent(({ instanceId, msg }) => {
         const s = useStore.getState();
         const v = s.voice;
+        if (msg.t === 'server.access_closed') {
+          const record = instances().find((i) => i.id === instanceId);
+          if (record?.userId) clearChannelNavigation(convCacheKey(record, record.apiUrl, record.userId), msg.serverId);
+        }
         if (!v || v.instanceId !== instanceId || voiceIsHere(v)) return;
         if (msg.t === 'server.access_closed') {
           if (!v.serverId || v.serverId === msg.serverId) s.leaveVoice();
@@ -724,21 +857,35 @@ export function App() {
   // настройках просто остаётся ссылка на то, чего больше нет.
   useEffect(() => startDeviceWatch(), []);
 
-  useEffect(() => () => {
-    const retry = inviteRetryToast.current;
-    if (retry && retry.epoch === instanceEpoch && retry.userId === user?.id) {
-      useToasts.getState().dismiss(retry.id);
-      inviteRetryToast.current = null;
-    }
-  }, [instanceEpoch, user?.id]);
-
   const current = entry?.epoch === instanceEpoch && entry.attempt === attempt ? entry : null;
   const setup = current?.setup;
-  const problem = current ? current.problem : 'checking';
+  const problem = current ? current.problem :
+    (unified && entry?.epoch === instanceEpoch && entry.problem ? entry.problem : 'checking');
   const registry = instances();
   const record = registry.find((instance) => instance.id === activeId);
+  const owner = homeEntry(registry, activeId);
+  // Не делаем новый вход из сетевой ошибки. Отказ в авторизации остаётся локальным
+  // для конкретной записи. Первый запуск без сохранённого входа идёт прежним путём.
+  const hasNeighbor = !!owner && registry.some((r) => r.guestOf && r.token && belongsToAccount(r, owner));
+  const localEntry = unified && !!record && !!owner && !!(record.token || (record.guestOf && owner.token) || hasNeighbor);
+  useEffect(() => {
+    if (!localEntry || !activeId || !problem) {
+      if (!problem) retryCount.current = 0;
+      return;
+    }
+    if (problem !== 'unreachable' && problem !== 'servers') return;
+    const retry = () => {
+      if (!entryChanged()) retryConnection(activeId);
+    };
+    const timer = window.setTimeout(retry, retryDelay(++retryCount.current, Math.random()));
+    window.addEventListener('online', retry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', retry);
+    };
+  }, [activeId, instanceEpoch, attempt, localEntry, problem]);
   const strandedGuest = !!record?.guestOf && !user;
-  const recover = problem ?? (strandedGuest ? 'guest' : null);
+  const recover = problem ?? (strandedGuest ? 'guest' : unified && switching && user ? 'checking' : null);
   const voiceId = voice?.instanceId;
   const voiceOwner = voiceId && registry.find((instance) => instance.id === voiceId && instance.token);
   const voiceTarget = voiceId !== activeId && voiceOwner;
@@ -760,7 +907,9 @@ export function App() {
   const landingCode = !user && !strandedGuest && config.apiUrl === invite.current.origin
     ? inviteCodeFromPath(window.location.pathname)
     : null;
-  const recoveryScreen = recover && (
+  const recoveryScreen = recover && localEntry ? (
+    <ConnectionPane problem={recover} onRetry={() => retryConnection(record.id)} />
+  ) : recover && (
     <InstanceUnreachable
       problem={recover}
       host={serverHost(config.apiUrl)}
@@ -844,13 +993,14 @@ export function App() {
 
   // Пока у комнаты есть своя сессия, смена показанного инстанса меняет содержимое того же MainLayout.
   const keepRoom = !!voiceOwner && !!getToken() && !!recoveryScreen && !pickingServer;
-  const content = !screen || keepRoom ? (
+  const loginAtHome = hasNeighbor && !user && !record?.guestOf && !landingCode && !setup?.needsSetup;
+  const content = !screen || keepRoom || (localEntry && (!!recoveryScreen || loginAtHome) && !pickingServer) ? (
     <>
       <MainLayout connectionScreen={screen} callLayer={<CallLayerContainer />} />
       {/* «Поделиться в GusVoice» (09.10, G79): окно выбора беседы для пришедшего из чужого приложения (только Android). */}
-      {!screen && <ShareIncoming />}
+      {!screen && <ShareIncoming key={'share-' + instanceEpoch} />}
       {/* Картинки и GIF из клавиатуры (G50): встают вложением в поле открытой беседы (только Android). */}
-      {!screen && <KeyboardContentIncoming />}
+      {!screen && <KeyboardContentIncoming key={'keyboard-' + instanceEpoch} />}
     </>
   ) : screen;
 

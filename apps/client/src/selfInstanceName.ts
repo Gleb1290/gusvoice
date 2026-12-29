@@ -20,7 +20,7 @@ function ask(): void {
   askedFor = key;
   useStore.setState({ selfInstanceName: '' });
   api
-    .instance()
+    .instance(true)
     .then((info) => {
       // Название для соседей (визитка, `fedName`) — его и видит собеседник; нет — название с вкладки «Инстанс».
       if (askedFor === key) useStore.setState({ selfInstanceName: info.fedName?.trim() || info.name?.trim() || '' });

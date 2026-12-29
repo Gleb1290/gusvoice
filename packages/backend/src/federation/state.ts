@@ -192,6 +192,8 @@ export function createFederation(deps: FederationDeps): Federation {
           FED_FEATURES.link,
           FED_FEATURES.directory,
           FED_FEATURES.guests,
+          FED_FEATURES.guestDevice1,
+          FED_FEATURES.guestPush1,
           FED_FEATURES.reports,
           ...(deps.dmEnabled ? [FED_FEATURES.dm1] : []),
           // `dm2` (Э3, #141): вложения между инстансами (`GET /fed/v1/att/:id`, копия при приёме) — тем же флагом.

@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { nameFromRoster, voiceNameSource } from './memberNameRules';
-import { useStore } from './store';
+import { useStore, voiceIsHere } from './store';
+import { memberDisambiguator } from './memberOrigin';
 
 /**
  * Имя человека В ПРЕДЕЛАХ СЕРВЕРА: ник перекрывает обычное имя (#19/#73).
@@ -51,6 +52,9 @@ export function resolveMemberName(userId: string, fallback: string): string {
  */
 export function useVoiceName(): (p: { identity: string; name?: string | null; isLocal?: boolean }) => string {
   const nameOf = useNameResolver();
+  // При переходе между площадками голос остаётся у прежнего оператора.
+  // Чужой ростер не подходит даже при совпадающем внутреннем id.
+  const roster = useStore((s) => s.voice && voiceIsHere(s.voice) && s.voice.serverId === s.bootstrap?.server.id ? s.members : null);
   const me = useStore((s) => s.user);
   const meId = me?.id;
   const meName = me?.displayName;
@@ -58,7 +62,10 @@ export function useVoiceName(): (p: { identity: string; name?: string | null; is
     const mine = meId && meName !== undefined ? { id: meId, displayName: meName } : null;
     return (p) => {
       const src = voiceNameSource(p, mine);
-      return nameOf(src.id, src.fallback);
+      if (!roster) return src.fallback;
+      const name = nameOf(src.id, src.fallback);
+      const address = memberDisambiguator(roster, src.id);
+      return address ? name + ' · ' + address : name;
     };
-  }, [nameOf, meId, meName]);
+  }, [nameOf, meId, meName, roster]);
 }

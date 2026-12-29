@@ -34,12 +34,14 @@ function keyboardMatrix(raw: string): void {
       '../gameBoardRules': { readRecapSeen: () => null, recapAutoQueue: () => [] },
       react: {
         lazy: () => emptyComponent, Suspense: emptyComponent,
+        useRef: () => ({ current: null }), useLayoutEffect: () => {},
         useEffect: (effect: () => void | (() => void)) => effects.push(effect),
         useState: (initial: unknown) => [typeof initial === 'function' ? initial() : initial, () => {}],
       },
       'react/jsx-runtime': jsx,
       '../hotkeys': { isMobile: () => false },
       '../store': { useStore },
+      '../unifiedClient': { unifiedClientEnabled: () => false },
       '../dmArchiveRules': { withoutArchived: () => [] },
       '../cheatSheet': {
         closeCheatSheet: () => {}, openCheatSheet: () => {}, toggleCheatSheet: () => { toggles++; },

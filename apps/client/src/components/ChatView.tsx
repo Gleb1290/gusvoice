@@ -1,8 +1,13 @@
 import { type Channel, canMentionEveryone, canMentionRole, has, type Message, Permission, permsFromString, type Role } from '@gusvoice/shared';
 import { useChannelVisit } from '../channelVisit';
 import { channelForceMuted } from '../channelRules';
-import { useMemo, useEffect, useState } from 'react';
+import { useMemo } from 'react';
 import { api } from '../api';
+import { activeInstance, channelOrigin, config } from '../config';
+import { convCacheKey } from '../convCacheRules';
+import { channelNavigation } from '../channelNavigation';
+import { sendChannelText } from '../channelSendReceipt';
+import { unifiedClientEnabled } from '../unifiedClient';
 import { hasMoreOlder, olderCursor } from '../historyPage';
 import { setUploadDone, setUploadProgress, uploadAborted, uploadSignal } from '../uploadProgress';
 import { useStore } from '../store';
@@ -30,8 +35,8 @@ export function ChatView({ channel }: { channel: Channel }) {
   const openChannel = useStore((s) => s.openChannel);
   const failed = useStore((s) => s.historyFailed.includes(channel.id));
   const perms = useStore((s) => s.bootstrap?.permissions);
-  // Нужен ТОЛЬКО ради короны в шапке блока сообщений — см. проп в MessagePane.
   const serverId = useStore((s) => s.bootstrap?.server.id);
+  const epoch = useStore((s) => s.instanceEpoch);
   const members = useStore((s) => s.members);
   const onlineUsers = useStore((s) => s.onlineUsers);
   const roles = useStore((s) => s.bootstrap?.roles ?? EMPTY_ROLES);
@@ -50,10 +55,19 @@ export function ChatView({ channel }: { channel: Channel }) {
   const emojiById = useEmojiById();
   const stickerPacks = useStickerPacks();
   const typingIds = useTyping(channel.id);
-  /* Черновик канала (06.10, сверка с Telegram): лента пересоздаётся при смене канала (`key` в `MainLayout`), и набранное
-     терялось. Читается ОДИН раз при создании ленты (подписка на него перерисовывала бы канал на каждую букву); пишет его сама
-     лента — с задержкой и сразу при размонтировании. Только в памяти (`store.channelDrafts`): у каналов нет серверных черновиков. */
-  const [initialDraft] = useState(() => useStore.getState().channelDrafts[channel.id]);
+  // Видимость подтверждает bootstrap хоста. У гостя локальный user.id хоста, а кеш ЛС выключен.
+  const visible = serverId === channel.serverId && channels.some((c) => c.id === channel.id && c.type === 'text');
+  const navigation = useMemo(() => {
+    if (!unifiedClientEnabled() || !visible || !user?.id) return;
+    const host = activeInstance();
+    const owner = host ? convCacheKey(host, config.apiUrl, user.id) : useStore.getState().convCacheKey;
+    if (owner) return channelNavigation(owner, channel.serverId, channel.id, useStore.getState().participantScope(channel.serverId));
+  }, [epoch, user?.id, visible, channel.serverId, channel.id]);
+  // Старый режим использует черновики стора. Его отложенная запись не должна попасть в уже сменившийся профиль.
+  const sameSession = () => {
+    const now = useStore.getState();
+    return now.instanceEpoch === epoch && now.user?.id === user?.id;
+  };
   const typingUsers = typingIds
     .filter((uid) => uid !== user?.id)
     .map((uid) => {
@@ -101,7 +115,7 @@ export function ChatView({ channel }: { channel: Channel }) {
   /* «Новые сообщения» divider (#15): метка визита замирает на входе и двигается вперёд на выходе —
      черта стоит там, где человек перестал читать, а не убегает за новыми сообщениями. Что считать
      входом и выходом на телефоне (там лента не размонтируется) — в `channelVisit.ts`. */
-  const { newSince, visitKey } = useChannelVisit(channel.id, 'channel');
+  const { newSince, visitKey, started } = useChannelVisit(channel.id, 'channel');
 
   /**
    * На телефоне имя канала в подсказке обрезалось на полуслове, а канал и так написан в шапке прямо
@@ -114,7 +128,7 @@ export function ChatView({ channel }: { channel: Channel }) {
 
   return (
     <MessagePane
-      key={user?.id}
+      key={JSON.stringify([epoch, navigation?.owner ?? user?.id, channel.serverId, channel.id])}
       reactorOf={reactorOf}
       serverId={serverId}
       newSince={channelForceMuted(channel) ? null : newSince}
@@ -176,8 +190,12 @@ export function ChatView({ channel }: { channel: Channel }) {
         if (!msg?.id) throw new Error('Сервер не подтвердил отправку записи');
         if (!attempt || attempt.currentAccount()) appendMessage(channel.id, msg);
       }}
-      draft={initialDraft}
-      onDraftChange={(text, replyToId) => useStore.getState().setChannelDraft(channel.id, text, replyToId)}
+      channelNavigation={navigation}
+      channelVisitStarted={started}
+      draft={navigation ? navigation.draft : visible ? useStore.getState().channelDrafts[channel.id] : undefined}
+      onDraftChange={navigation || !visible ? undefined : (text, replyToId) => {
+        if (sameSession()) useStore.getState().setChannelDraft(channel.id, text, replyToId);
+      }}
       typingUsers={typingUsers}
       // Каналы серверов показывают только «печатает» (G21 — виды действия у ЛС): запись и загрузку не рассылаем.
       onTyping={(action) => {
@@ -185,6 +203,8 @@ export function ChatView({ channel }: { channel: Channel }) {
       }}
       meId={user?.id}
       onSend={async (content, files, replyToId, sendKey) => {
+        // Очередь ленты может дождаться предыдущего файла уже после переключения на другой хост.
+        if (!sameSession()) throw uploadAborted();
         const signal = uploadSignal(sendKey);
         // Прогресс файлов — кольцам строки «в пути», отмена — обрыв загрузки (07.10, `uploadProgress`).
         const attachments = await Promise.all(
@@ -200,11 +220,20 @@ export function ChatView({ channel }: { channel: Channel }) {
               }),
           ),
         );
-        if (signal?.aborted) throw uploadAborted();
-        const msg = await api.sendMessage(channel.id, content, attachments, replyToId, undefined, files.length ? undefined : sendKey);
+        if (signal?.aborted || !sameSession()) throw uploadAborted();
+        const post = () => api.sendMessage(channel.id, content, attachments, replyToId, undefined, files.length ? undefined : sendKey);
+        const msg = !files.length && user?.id
+          ? await sendChannelText(
+              { channelId: channel.id, authorId: user.id, clientId: sendKey },
+              post,
+              () => api.channelSendReceipt(channel.id, sendKey),
+              () => sameSession() && !signal?.aborted,
+            )
+          : await post();
+        if (!sameSession()) return;
         // «Отменить отправку», пока летел сам запрос: сообщение уже есть — убрать, как просили.
         if (signal?.aborted) {
-          await api.deleteMessage(channel.id, msg.id).catch(() => appendMessage(channel.id, msg));
+          await api.deleteMessage(channel.id, msg.id).catch(() => { if (sameSession()) appendMessage(channel.id, msg); });
           throw uploadAborted();
         }
         appendMessage(channel.id, msg);
@@ -230,7 +259,7 @@ export function ChatView({ channel }: { channel: Channel }) {
           : undefined
       }
       onCopyLink={(m) => {
-        const base = typeof location !== 'undefined' ? location.origin : '';
+        const base = channelOrigin();
         navigator.clipboard
           ?.writeText(`${base}/channels/${channel.serverId}/${channel.id}/${m.id}`)
           .then(() => toast('success', 'Ссылка скопирована'))

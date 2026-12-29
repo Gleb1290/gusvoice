@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { it } from 'node:test';
 import { create } from 'zustand';
 import * as channel from './channelRules';
+import * as channelNavigation from './channelNavigation';
 import * as conv from './convSyncRules';
 import * as stream from './streamAudioRules';
 import * as history from './historyPage';
@@ -20,10 +21,13 @@ function fixture(raw: string): Module {
   const deps: Record<string, unknown> = {
     zustand: { create }, './api': { api: fail('api') }, './config': { activeInstanceId: () => 'home' },
     './channelRules': channel, './convSyncRules': conv, './streamAudioRules': stream, './historyPage': history,
+    './channelNavigation': channelNavigation,
+    './pendingOpen': { cancelPendingOpen() {} },
+    './unifiedClient': { unifiedClientEnabled: () => false },
     './convStore': { createConvActions: () => ({}) }, './instanceScope': { scopedGetItem: () => null },
     './channelPrefs': { markChannelSeen: noop }, './lastPlace': {}, './tabSync': {}, './hotkeys': { isMobile: () => false }, './sounds': {},
   };
-  for (const id of ['./convCacheRules', './dmListRules', './convCache', './nativeUnifiedPush', './tipHints', './toastRules',
+  for (const id of ['./connectionRules', './convCacheRules', './dmListRules', './convCache', './nativeUnifiedPush', './tipHints', './toastRules',
     './profilePatch', './voiceCueRules', './voiceSession']) deps[id] = fail(id);
   return load(raw, deps, { Date: FixedDate, localStorage: { getItem: () => null } });
 }

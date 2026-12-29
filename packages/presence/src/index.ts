@@ -238,8 +238,15 @@ function send(socket: WsLike, msg: PresenceServerMessage): void {
 }
 
 // Fan webhook-driven updates out only to clients who may VIEW the channel (works across instances).
-sub.subscribe(UPDATE_CHANNEL);
+sub.subscribe(UPDATE_CHANNEL, 'gv:guest:revoked');
 sub.on('message', async (_channel, message) => {
+  if (_channel === 'gv:guest:revoked') {
+    let event;
+    try { event = JSON.parse(message); } catch { return; }
+    if (!event || typeof event.userId !== 'string' || !Number.isSafeInteger(event.gen) || event.gen < 1) return;
+    for (const client of clients) client.session.revoke(event.userId, event.gen);
+    return;
+  }
   const { channelId } = JSON.parse(message) as { channelId: string };
   // Get the two values together. A second await for occupiedMs used to let
   // a later empty-channel notification overtake this one.
@@ -350,7 +357,7 @@ app.get('/', { websocket: true }, (socket: WsLike, req: FastifyRequest) => {
   const session = createPresenceSocketSession({
     verifyToken: (token) => {
       try {
-        return jwt.verify(token, env.jwtSecret) as { typ?: string };
+        return jwt.verify(token, env.jwtSecret) as { typ?: string; deviceUntil?: number };
       } catch {
         return null;
       }
@@ -358,7 +365,10 @@ app.get('/', { websocket: true }, (socket: WsLike, req: FastifyRequest) => {
     fetchVisible,
     snapshot: snapshotFor,
     send: (msg) => send(socket, msg),
-    close: () => closeQuietly(socket),
+    close: () => {
+      cleanup();
+      closeQuietly(socket);
+    },
   });
   const client: Client = { socket, session };
   clients.add(client);
@@ -403,6 +413,7 @@ app.get('/', { websocket: true }, (socket: WsLike, req: FastifyRequest) => {
     // ws шлёт 'error', затем 'close' — счётчик адреса не должен уменьшиться дважды.
     if (cleaned) return;
     cleaned = true;
+    session.dispose();
     if (authTimer) clearTimeout(authTimer);
     clients.delete(client);
     const n = (socketsByIp.get(ip) ?? 1) - 1;

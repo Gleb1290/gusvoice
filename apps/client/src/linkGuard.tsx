@@ -54,8 +54,15 @@ export function shouldWarnAboutLink(url: string): boolean {
   return isSuspiciousUrl(url);
 }
 
-/** Open a link the way this platform should: desktop hands it to the OS browser, web opens a tab. */
+let handleChannel: ((url: string) => boolean) | undefined;
+export function onChannelLink(handler: (url: string) => boolean) {
+  handleChannel = handler;
+  return () => { if (handleChannel === handler) handleChannel = undefined; };
+}
+
+/** Сначала пробуем подтверждённое подключение в открытом приложении. */
 export function openLink(url: string) {
+  if (handleChannel?.(url)) return;
   if (openAndroidWebLink(url)) return;
   if (isDesktop()) {
     void openExternal(url).catch(() => window.open(url, '_blank', 'noopener,noreferrer'));

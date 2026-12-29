@@ -25,7 +25,11 @@ object PushNotifier {
   const val CHANNEL_ID = "gusvoice_messages"
   private const val TAG = "GusVoicePush"
 
-  fun show(context: Context, message: ByteArray) {
+  fun show(context: Context, message: ByteArray, endpoint: String, embeddedHome: Boolean = false) {
+    if (GuestPushRoutes.wrapped(message)) {
+      if (!embeddedHome) showGuest(context, message, null, endpoint)
+      return
+    }
     // Шифр WebPush (#213) — расшифровать ключом этого телефона; открытый JSON старого бэкенда — как есть.
     val encrypted = PushCrypto.looksEncrypted(message)
     val clear = if (encrypted) PushCrypto.decrypt(context, message) else message
@@ -34,6 +38,9 @@ object PushNotifier {
     } catch (_: Exception) {
       null
     }
+    if ((!encrypted || payload == null) && GuestPushRoutes.sharedAddress(context, endpoint)) return
+    if (payload?.optString("type") == "mention" && payload.has("instanceId") &&
+      GuestPushRoutes.direct(context, payload.optString("instanceId"))) return
     val title = payload?.optString("title").takeUnless { it.isNullOrEmpty() } ?: "GusVoice"
     // Не расшифровалось — «новое сообщение», а не байты шифра на экране.
     val body = payload?.optString("body").takeUnless { it.isNullOrEmpty() }
@@ -84,7 +91,34 @@ object PushNotifier {
       return
     }
 
+    post(context, title, body, payload?.optBoolean("silent") == true, dmId, channelId, serverId, instanceId)
+  }
+
+  /** Домашний JSON и его действия не разбираются на этой ветке даже при неверном ключе. */
+  fun showGuest(context: Context, message: ByteArray, expected: String?, endpoint: String) {
+    GuestPushRoutes.deliver(context, message, expected, endpoint) { mention ->
+      if (!isAppInForeground(context)) {
+        ensureChannel(context)
+        post(context, "GusVoice", "Вас упомянули на другом сервере", mention.silent, "",
+          mention.channel, mention.server, mention.instance, mention.deviceId)
+      }
+    }
+  }
+
+  private fun post(
+    context: Context, title: String, body: String, silent: Boolean, dmId: String,
+    channelId: String, serverId: String, instanceId: String, device: String? = null,
+  ) {
     val openIntent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+    // Android не учитывает extras при сравнении PendingIntent. Отличать должны и переход,
+    // и запись в шторке, даже когда номера канала и сервера на двух площадках совпали.
+    val tag = when {
+      device != null -> "guest:$device:$instanceId:$serverId:$channelId"
+      instanceId.isNotEmpty() -> "fed:$instanceId:$serverId:$channelId"
+      else -> null
+    }
+    if (tag != null) openIntent.action = tag
+    if (device != null) openIntent.putExtra(UnifiedPushReceiver.EXTRA_GUEST_DEVICE, device)
     if (dmId.isNotEmpty()) openIntent.putExtra(UnifiedPushReceiver.EXTRA_DM, dmId)
     if (channelId.isNotEmpty()) openIntent.putExtra(UnifiedPushReceiver.EXTRA_CHANNEL, channelId)
     if (serverId.isNotEmpty()) openIntent.putExtra(UnifiedPushReceiver.EXTRA_SERVER, serverId)
@@ -109,7 +143,7 @@ object PushNotifier {
     // `gusvoice_messages` звенит (`IMPORTANCE_HIGH`). Флаг едет внутри расшифрованной нагрузки (`pushRules.withSilent`);
     // у старого бэкенда его нет — как было. `setOnlyAlertOnce` — тихое поверх уже показанного уведомления той же беседы
     // не звенит повторно. Оба метода — `androidx.core` 1.13 (приходит с appcompat 1.7.1).
-    if (payload?.optBoolean("silent") == true) {
+    if (silent) {
       builder.setSilent(true).setOnlyAlertOnce(true)
     }
     val notification = builder.build()
@@ -117,7 +151,7 @@ object PushNotifier {
     // Collapse repeats from the same conversation; distinct DMs/channels get distinct notifications.
     val notifId = (dmId + channelId).ifEmpty { title }.hashCode()
     try {
-      NotificationManagerCompat.from(context).notify(notifId, notification)
+      NotificationManagerCompat.from(context).notify(tag, notifId, notification)
     } catch (_: SecurityException) {
       // POST_NOTIFICATIONS not granted (API 33+) — nothing to show.
     }

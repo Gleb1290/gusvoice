@@ -26,7 +26,7 @@ export function ServerMembersPanel() {
   const userActivities = useStore((s) => s.userActivities);
   const me = useStore((s) => s.user);
   const openDmWith = useStore((s) => s.openDmWith);
-  // Э1 (`fedm1`): гостю с другого инстанса — «Написать» через его дом.
+  // ЛС открываются у оператора учётной записи.
   const fedDm = useStore((s) => serverFedDm(s.serverFeatures));
   const setMobileMembersOpen = useStore((s) => s.setMobileMembersOpen);
   const { open: openMenu, menu } = useUserMenu();
@@ -35,6 +35,7 @@ export function ServerMembersPanel() {
   // store.applyUserProfile patches s.members, and this panel re-renders with it. The old local
   // useState+listMembers copy was the "right column only updates after a re-join" bug.
   const members = useStore((s) => s.members);
+  const waiting = useStore((s) => s.membersLoading && !s.members.length);
   const mobile = isMobile();
   // Телефон: нажатие на участника открывает полноэкранный профиль (#218, `PhoneProfile.tsx`; бывший лист `MemberProfileSheet`
   // для телефона больше не открывается) вместо прямого перехода в ЛС. Громкость, роли, модерация — внутри экрана.
@@ -63,12 +64,8 @@ export function ServerMembersPanel() {
   const online = people.filter((m) => dotOf(m) !== 'offline');
   const offline = people.filter((m) => dotOf(m) === 'offline');
 
-  /**
-   * ЛКМ по строке — «написать». Гостю (и гостя) писать нельзя, и отказ за этим ходил на сервер:
-   * человек получал тостом код `federation.dm_unavailable`. Отвечаем сразу и словами (§5.8).
-   */
   const openDm = (m: ServerMemberInfo) => {
-    const blocked = dmBlockText(me?.homeInstance, m.user.homeInstance, fedDm);
+    const blocked = dmBlockText(me?.homeInstance, m.user.homeInstance, fedDm, true);
     if (blocked) {
       toast('info', blocked);
       return;
@@ -95,7 +92,7 @@ export function ServerMembersPanel() {
         title={
           mobile || self
             ? undefined
-            : dmBlockText(me?.homeInstance, m.user.homeInstance, fedDm)
+            : dmBlockText(me?.homeInstance, m.user.homeInstance, fedDm, true)
               ? 'ПКМ — меню'
               : 'ЛКМ — написать, ПКМ — меню'
         }
@@ -126,8 +123,6 @@ export function ServerMembersPanel() {
         <span className="mp-meta">
           <span className={`mp-name${crownGlow(crownId === m.user.id)}`}>
             {name}
-            {/* Гость виден сразу: список участников — первое место, где на человека смотрят. */}
-            <GuestMark home={m.user.homeInstance} size={11} />
             {/* Текст значка — как `botRules.BOT_TAG_TEXT` (импорт не тянем: проверка держит закрытый перечень импортов). */}
             {bot && (
               <span className="bot-tag" title="Это бот: им управляет программа его владельца">
@@ -135,6 +130,7 @@ export function ServerMembersPanel() {
               </span>
             )}
           </span>
+          <GuestMark members={members} userId={m.user.id} line />
           {bot ? (
             <BotActivityLine botId={m.user.id} serverId={serverId} variant="member"
               fallback={<span className="mp-custom">{m.botReadsAll ? 'видит все сообщения' : 'видит только обращения'}</span>} />
@@ -155,7 +151,7 @@ export function ServerMembersPanel() {
   };
 
   return (
-    <div className="members-panel">
+    <div className="members-panel" aria-busy={waiting}>
       {/* Mobile (design-step8 F1): own-screen header with a back affordance + total count. И во вкладке браузера телефона
           (`phoneUi`, 29.10): там шапки не было, и панель участников закрыть было нечем — «назад» браузера уводила с сайта. */}
       {phoneUi && (
@@ -164,9 +160,10 @@ export function ServerMembersPanel() {
             <Icon name="chevron-left" size={22} />
           </button>
           <span className="mp-mobile-title">Участники</span>
-          <span className="mp-mobile-count">{members.length}</span>
+          {!waiting && <span className="mp-mobile-count">{members.length}</span>}
         </div>
       )}
+      {waiting && <div className="roster-wait" aria-hidden="true"><i /><i /><i /><i /></div>}
       {bots.length > 0 && (
         <>
           <div className="mp-head">Боты — {bots.length}</div>

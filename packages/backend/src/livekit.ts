@@ -1,7 +1,7 @@
 import { AccessToken, ParticipantInfo_State, ParticipantPermission, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
 import { env } from './env.js';
 import { BOT_VOICE_TOKEN_TTL_S } from '@gusvoice/shared';
-import { botPublishGrant, publishGrant, voiceTokenMetadata } from './livekitRules.js';
+import { botPublishGrant, publishGrant, voiceAdmissionTtl, voiceTokenMetadata } from './livekitRules.js';
 
 const roomService = new RoomServiceClient(env.livekit.urlInternal, env.livekit.apiKey, env.livekit.apiSecret);
 
@@ -54,6 +54,31 @@ export async function listVoiceParticipants(room: string) {
     if (typeof error === 'object' && error && 'status' in error && error.status === 404) return [];
     throw error;
   }
+}
+
+export async function activeVoiceRooms(names: string[], service: Pick<RoomServiceClient, 'listRooms'> = roomService) {
+  if (!names.length) return [];
+  // Счётчик LiveKit запаздывает после подключения. Даже при нуле в комнате уже может
+  // передаваться звук. Только listParticipants определяет, чьи права надо пересчитать.
+  const requested = new Set(names);
+  return (await service.listRooms(names)).map((room) => room.name).filter((name) => requested.has(name));
+}
+
+/** Урезаем текущий грант. Не восстанавливаем выключенный модератором микрофон и не меняем подписки. */
+export function narrowedVoiceGrant(current: ParticipantPermission, allowed: TrackSource[], data: boolean) {
+  const canPublishSources = allowed.filter((source) => !current.canPublishSources.length || current.canPublishSources.includes(source));
+  const canPublish = current.canPublish && canPublishSources.length > 0;
+  const canPublishData = current.canPublishData && data;
+  if (canPublish === current.canPublish && canPublishData === current.canPublishData &&
+    (!canPublish || current.canPublishSources.length === canPublishSources.length)) return;
+  return new ParticipantPermission({ ...current, canPublish, canPublishSources, canPublishData });
+}
+
+export async function restrictVoicePublishing(
+  room: string, identity: string, current: ParticipantPermission, allowed: TrackSource[], data: boolean,
+) {
+  const permission = narrowedVoiceGrant(current, allowed, data);
+  if (permission) await roomService.updateParticipant(room, identity, { permission });
 }
 
 /** The session SID changes when someone leaves and joins again, even with the same identity. */
@@ -118,13 +143,14 @@ export async function createVoiceToken(opts: {
   avatarUrl?: string | null;
   /** If they're currently server-muted, mint the token WITHOUT mic so the mute survives (re)joins. */
   serverMuted?: boolean;
-  ttl?: string;
+  temporary?: boolean;
+  deviceUntil?: number;
   botListeningMarker?: string;
 }): Promise<string> {
   const at = new AccessToken(env.livekit.apiKey, env.livekit.apiSecret, {
     identity: opts.identity,
     name: opts.name,
-    ttl: opts.ttl ?? '4h',
+    ttl: voiceAdmissionTtl(opts.deviceUntil, Date.now(), opts.temporary),
     // Carried through to LiveKit webhooks: avatar for presence, priority for speaker ordering.
     metadata: voiceTokenMetadata(opts.permissions, opts.avatarUrl, { botListeningProof: opts.botListeningMarker }),
   });
@@ -191,11 +217,12 @@ export async function createScreenShareToken(opts: {
   userId: string;
   name: string;
   room: string;
+  deviceUntil?: number;
 }): Promise<string> {
   const at = new AccessToken(env.livekit.apiKey, env.livekit.apiSecret, {
     identity: `${opts.userId}#screen`,
     name: opts.name,
-    ttl: '4h',
+    ttl: voiceAdmissionTtl(opts.deviceUntil, Date.now()),
     metadata: JSON.stringify({ screenOwner: opts.userId }),
   });
   at.addGrant({

@@ -31,7 +31,7 @@ class FcmService : FirebaseMessagingService() {
       Log.w(TAG, "fcm payload is not base64", e)
       return
     }
-    PushNotifier.show(applicationContext, bytes)
+    PushNotifier.show(applicationContext, bytes, StorePush.endpoint(applicationContext))
   }
 
   override fun onNewToken(token: String) {

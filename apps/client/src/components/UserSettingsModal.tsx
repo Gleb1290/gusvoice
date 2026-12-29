@@ -94,12 +94,15 @@ import {
   sectionSub,
   type SectionKey,
   visibleSections,
+  withAccessSettings,
   withoutInAppGroups,
 } from '../settingsNav';
 import { factorySettings, readSettings } from '../settingsSnapshot';
 import { GuestPlacesPanel } from './GuestPlacesPanel';
-import { InstancesPanel } from './InstancesPanel';
+import { GuestPushSettings } from './GuestPushSettings';
+import { HomeAccountLink, InstancesPanel } from './InstancesPanel';
 import { useFederationEnabled } from '../federationClient';
+import { unifiedClientEnabled } from '../unifiedClient';
 import { OverlaySettingsPanel } from './OverlaySettingsPanel';
 import { ToastSettingsPanel } from './ToastSettingsPanel';
 import { NotifyPopupSetting } from './NotifyPopupSetting';
@@ -1858,8 +1861,8 @@ function SecurityTab() {
           а именно ради этого требование и писалось. Тот, кто ходит гостем на чужие серверы, должен
           понимать, что нажатие закрывает и их, не проверяя это на себе. */}
       <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
-        Разлогинит этот аккаунт на всех остальных устройствах (браузеры, десктоп, телефон) и там, где
-        вы были гостем на других инстансах. Текущая сессия останется активной.
+        Завершатся все другие сеансы этого аккаунта, включая входы на сторонние площадки.
+        Текущий сеанс останется активным. Вы останетесь участником своих серверов.
       </div>
       <label className="settings-row col">
         <span>Пароль</span>
@@ -2806,22 +2809,28 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
   const folders = useFoldersOn();
   // Само Android-приложение: инструкция по установке Android-приложения в нём не показывается (приёмка 0.9.0).
   const androidApp = isAndroid();
+  const unified = unifiedClientEnabled();
   const sections = useMemo(
-    () => withoutInAppGroups(visibleSections({ federation: fed, desktop, mobile, multi, superAdmin, folders }), androidApp),
-    [fed, desktop, mobile, multi, superAdmin, folders, androidApp],
+    () => {
+      const visible = withoutInAppGroups(visibleSections({ federation: fed, desktop, mobile, multi, superAdmin, folders }), androidApp);
+      return unified ? withAccessSettings(visible) : visible;
+    },
+    [fed, desktop, mobile, multi, superAdmin, folders, androidApp, unified],
   );
   // Строка версии внизу списка разделов (`appVersionLabel`): у приложений — версия установленной сборки, у веба — без номера.
   const [appVer, setAppVer] = useState<string | null>(null);
   useEffect(() => {
     if (isTauri()) void appVersion().then(setAppVer);
   }, []);
-  const profileEntry = useStore((state) => state.settingsEntry === 'profile');
+  const initialSection = useStore((state) => state.settingsEntry);
+  const profileEntry = initialSection === 'profile';
+  const atHome = useStore((state) => !!state.user && !state.user.homeInstance && !state.switching);
   const [section, setSection] = useState<SectionKey>(() =>
-    profileEntry ? 'account' : hasFolderEditRequest() ? 'folders' : 'sound',
+    initialSection === 'profile' ? 'account' : initialSection ?? (hasFolderEditRequest() ? 'folders' : 'sound'),
   );
   const [query, setQuery] = useState('');
   const [anchor, setAnchor] = useState<string | null>(null);
-  const [picked, setPicked] = useState(() => profileEntry || hasFolderEditRequest());
+  const [picked, setPicked] = useState(() => !!initialSection || hasFolderEditRequest());
 
   function backToRail() {
     if (profileEntry) onClose();
@@ -3197,7 +3206,7 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
                 onClick={() => openSection(s.key)}
                 {...hoverAck(s.groups.map((g) => g.id))}
               />
-              {section === s.key && s.groups.length > 1 && (
+              {section === s.key && s.groups.length > 1 && (atHome || (s.key !== 'account' && s.key !== 'privacy')) && (
                 <RailAnchors>
                   {s.groups.filter((g) => live.length === 0 || live.includes(g.id)).map((g) => (
                     <RailAnchor
@@ -3264,7 +3273,7 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
             <OsNotifyPanel phoneUi={mobile} />
             {/* Свои всплывающие окна ПК вместо тостов Windows (G38, ND-07) — только десктоп. */}
             {desktop && <NotifyPopupSetting />}
-            <NotifyContentSetting onClose={onClose} />
+            {atHome ? <NotifyContentSetting onClose={onClose} /> : <HomeAccountLink entry="notif" />}
             <CoinNotifyPanel phoneUi={mobile} />
             {/* Плашка «кто кого типнул» переехала сюда из «Аудио и видео»: искали её здесь. */}
             {desktop && <ToastSettingsPanel />}
@@ -3284,14 +3293,14 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
             )}
           </>
         )}
-        {section === 'account' && (
+        {section === 'account' && (!atHome ? <HomeAccountLink entry="profile" /> : (
           <>
             <AccountTab onClose={onClose} />
             <SecurityTab />
           </>
-        )}
+        ))}
         {/* «Конфиденциальность» — отдельный раздел, как у Telegram (приёмка 0.9.0); первой — «Кто может мне писать». */}
-        {section === 'privacy' && (
+        {section === 'privacy' && (!atHome ? <HomeAccountLink entry="privacy" /> : (
           <>
             <MessagePrivacySetting />
             <LastSeenPrivacySetting />
@@ -3299,18 +3308,24 @@ export function UserSettingsModal({ onClose, onOpenCheatSheet }: { onClose: () =
             <BotListeningSettings />
             <BlockedUsersSetting />
           </>
-        )}
+        ))}
         {section === 'federation' && (
           <>
-            {multi && <InstancesPanel onClose={onClose} />}
+            {multi && !unified && <InstancesPanel onClose={onClose} />}
             {fed && (
               <>
                 <div className="settings-pane">
                   <div className="settings-group-label" id="set-g-guest">
-                    Где я гость
+                    {unified ? 'Серверы и доступ' : 'Где я гость'}
                   </div>
                 </div>
                 <GuestPlacesPanel />
+              </>
+            )}
+            {multi && unified && (
+              <>
+                <GuestPushSettings />
+                <InstancesPanel onClose={onClose} />
               </>
             )}
           </>

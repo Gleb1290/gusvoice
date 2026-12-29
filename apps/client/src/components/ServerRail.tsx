@@ -4,14 +4,18 @@ import { toastError } from '../toast';
 import { takeInviteLink, usePendingInviteLink } from '../deepLinkInvite';
 import { useStore } from '../store';
 import { unreadOutsideArchive } from '../dmArchiveRules';
+import { useHomeBadge } from '../homeBadge';
 import { activeInstanceId, instances, multiInstanceEnabled } from '../config';
-import { adminTarget } from '../configRules';
+import { adminTarget, homeEntry } from '../configRules';
+import { unifiedClientEnabled } from '../unifiedClient';
 import { openOwnAdmin } from '../instanceSwitch';
 import { Avatar } from './Avatar';
 import { Goose } from './Goose';
 import { Icon } from './Icon';
 import { ProfileModal } from './ProfileModal';
 import { RailGroups } from './RailGroups';
+import { UnifiedRail } from './railList';
+import { AddServerButton } from './AddServerButton';
 import { railEdges, railScrollClass, RAIL_SCROLLBAR_LINGER_MS, type RailEdges } from '../railScroll';
 import { hasUnseenSettings, seedSeenOnce, subscribeSeenGroups } from '../settingsSeen';
 import { SECTIONS } from '../settingsNav';
@@ -22,6 +26,13 @@ import { useFoldersOn } from './DmFolderBar';
 import { CreateServerModal, JoinServerModal } from './ServerActionModals';
 import { GuestGroupMenu, selectServer, ServerMenu, type GuestGroupMenuState, type ServerMenuState } from './ServerMenu';
 
+export { AddServerButton };
+
+/** Список один для двух раскладок. На телефоне показываем строки вместо скрытой колонки значков. */
+export function ServerList(props: React.ComponentProps<typeof RailGroups>) {
+  return unifiedClientEnabled() ? <UnifiedRail {...props} /> : <RailGroups {...props} />;
+}
+
 export function ServerRail() {
   const servers = useStore((s) => s.servers);
   const loadServers = useStore((s) => s.loadServers);
@@ -30,7 +41,7 @@ export function ServerRail() {
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
   // Беседы архива в общий счётчик не входят (07.10, G41, `dmArchiveRules.unreadOutsideArchive`).
-  const unreadDmsN = useStore((s) => unreadOutsideArchive(s.dms, s.unreadDms).length);
+  const unreadDmsN = useHomeBadge(useStore((s) => unreadOutsideArchive(s.dms, s.unreadDms).length));
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
   /**
    * Прокрутка списка серверов (19.09). Серверов бывает больше, чем влезает, и список давил на
@@ -104,11 +115,18 @@ export function ServerRail() {
   const [menu, setMenu] = useState<ServerMenuState | null>(null);
   const [groupMenu, setGroupMenu] = useState<GuestGroupMenuState | null>(null);
 
-  const canCreate = !!(user?.superAdmin || user?.canCreateServers);
+  const unified = unifiedClientEnabled();
   // Во время перехода `user` ещё учётка прежнего инстанса (01.10) — права берём из снимка активной записи.
   const switching = useStore((s) => s.switching);
-  const liveSuper = switching ? !!instances().find((i) => i.id === activeInstanceId())?.superAdmin : !!user?.superAdmin;
-  const admin = adminTarget(instances(), activeInstanceId(), liveSuper);
+  const registry = instances();
+  const active = activeInstanceId();
+  const home = unified ? homeEntry(registry, active) : null;
+  const useSavedProfile = home && (home.id !== active || !user || switching);
+  const displayName = useSavedProfile ? home.displayName : user?.displayName;
+  const avatar = useSavedProfile ? home.avatarUrl : user?.avatarUrl;
+  const liveSuper = switching ? !!registry.find((i) => i.id === active)?.superAdmin : !!user?.superAdmin;
+  const admin = adminTarget(registry, active, liveSuper);
+  const canCreate = (!unified || !switching) && !!(user?.superAdmin || user?.canCreateServers);
 
   const select = selectServer;
 
@@ -129,25 +147,25 @@ export function ServerRail() {
       </button>
       <div className="rail-sep" />
       <div className={railScrollClass(edges, scrolling)} ref={scrollRef} onScroll={onRailScroll}>
-      {/**
-       * 🔴 Серверы ВСЕХ инстансов — одним списком (§5.7). Рисует их `RailGroups`, а не этот файл:
-       * свои и чужие подчиняются одним правилам показа, и две реализации одной кнопки разошлись бы
-       * на первом же значке. Здесь остаётся то, что относится к рейлу целиком: ЛС, кнопки внизу и
-       * меню по ПКМ.
-       */}
-      <RailGroups
-        onOpenLive={(id) => void select(id)}
-        onMenu={(e, s) => setMenu({ pos: { x: e.clientX, y: e.clientY }, id: s.id, name: s.name, ownerId: s.ownerId })}
-        onGroupMenu={(e, group) => setGroupMenu({ pos: { x: e.clientX, y: e.clientY }, group })}
-      />
-      {canCreate && (
-        <button className="rail-icon add" title="Создать сервер" onClick={() => setShowCreate(true)}>
-          <Icon name="plus" size={22} />
-        </button>
+      {(!unified || !mobile) && (
+        <ServerList
+          onOpenLive={select}
+          onMenu={(e, s) => setMenu({ pos: { x: e.clientX, y: e.clientY }, id: s.id, name: s.name, ownerId: s.ownerId })}
+          onGroupMenu={(e, group) => setGroupMenu({ pos: { x: e.clientX, y: e.clientY }, group })}
+        />
       )}
-      <button className="rail-icon add" title="Войти по приглашению" onClick={() => setShowJoin(true)}>
-        <Icon name="chevron-down" size={22} />
-      </button>
+      {unified ? !mobile && <AddServerButton /> : (
+        <>
+          {canCreate && (
+            <button className="rail-icon add" title="Создать сервер" onClick={() => setShowCreate(true)}>
+              <Icon name="plus" size={22} />
+            </button>
+          )}
+          <button className="rail-icon add" title="Войти по приглашению" onClick={() => setShowJoin(true)}>
+            <Icon name="chevron-down" size={22} />
+          </button>
+        </>
+      )}
       </div>
       <div className="rail-spacer" />
       {/* Переключателя инстансов здесь больше нет (23.09): переход — группами рейла, добавить/убрать —
@@ -173,21 +191,23 @@ export function ServerRail() {
           <Icon name="lock" size={20} />
         </button>
       )}
-      <button className="rail-icon profile" title={`${user?.displayName} · профиль`} onClick={() => setShowProfile(true)}>
+      <button className="rail-icon profile" title={displayName ? `${displayName} · профиль` : 'Мой профиль'}
+        disabled={!home && (!user || switching)}
+        onClick={() => user?.homeInstance || !user || switching ? setSettingsOpen(true, 'profile') : setShowProfile(true)}>
         {/* 🔴 Своя анимация показывается и ЗДЕСЬ (фикс 05.09): это кнопка «мой профиль», и человек,
             купивший движущийся аватар, смотрит на неё чаще, чем на любую другую свою аватарку.
             Без `animatedUrl` тут оставалась прежняя картинка — а у купившего анимацию обычный и
             анимированный аватар это РАЗНЫЕ файлы. Не путать с «Загрузить аватар» в настройках: там
             статичный намеренно, потому что кнопка правит именно его. */}
         <Avatar
-          url={user?.avatarUrl}
-          animatedUrl={animatedOn ? user?.animatedAvatarUrl : undefined}
-          name={user?.displayName ?? '?'}
+          url={avatar}
+          animatedUrl={animatedOn && !useSavedProfile ? user?.animatedAvatarUrl : undefined}
+          name={displayName ?? '?'}
           size={48}
         />
       </button>
 
-      {showProfile && <ProfileModal onClose={() => setShowProfile(false)} />}
+      {showProfile && user && !user.homeInstance && !switching && <ProfileModal onClose={() => setShowProfile(false)} />}
       {showCreate && <CreateServerModal onClose={() => setShowCreate(false)} onCreated={afterJoinOrCreate} />}
       {showJoin && (
         <JoinServerModal

@@ -1,4 +1,4 @@
-import type { PermissionName, Role, ServerMemberInfo } from '@gusvoice/shared';
+import type { ExternalPolicyPreview, PermissionName, Role, ServerMemberInfo } from '@gusvoice/shared';
 import { ALL_PERMISSIONS, expandAdminPermissions, has, isAdmin, normalizeLegacyPerms, Permission, permsFromString, PROTECTED_PERMISSIONS, ROLE_SELF_ASSIGN_FORBIDDEN } from '@gusvoice/shared';
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { api } from '../api';
@@ -198,7 +198,7 @@ const PERMISSION_ALIASES: Partial<Record<PermissionName, string>> = {
 
 const colorToHex = (n: number) => '#' + (n & 0xffffff).toString(16).padStart(6, '0');
 const hasBit = (perms: bigint, bit: bigint) => (perms & bit) === bit;
-const roleName = (role: Role) => role.isEveryone ? '@everyone' : role.name;
+const roleName = (role: Role) => role.isEveryone ? '@everyone' : role.isGuests ? 'Участники с других площадок' : role.name;
 const searchWords = (query: string) => query.trim().toLowerCase().replaceAll('ё', 'е').split(/\s+/).filter(Boolean);
 const matches = (words: string[], value: string) => {
   const normalized = value.toLowerCase().replaceAll('ё', 'е');
@@ -213,6 +213,130 @@ function draftOf(role: Role): Draft {
     mentionable: role.mentionable,
     membersCanAssign: role.membersCanAssign,
   };
+}
+
+function permissionLabels(bits: bigint) {
+  const known: string[] = [];
+  let visible = Permission.STREAM | Permission.PRIORITY_SPEAKER | Permission.DEAFEN_MEMBERS;
+  for (const { key, label } of PERMS) {
+    if (bits & Permission[key]) known.push(label);
+    visible |= Permission[key];
+  }
+  if (bits & Permission.STREAM) known.push('Камера и показ экрана');
+  if (bits & Permission.PRIORITY_SPEAKER) known.push('Приоритет голоса');
+  if (bits & Permission.DEAFEN_MEMBERS) known.push('Отключение звука у участников');
+  if (bits & ~visible) known.push('Другие права');
+  return known.join(', ');
+}
+
+function delta(before: string, after: string) {
+  const gained = permissionLabels(BigInt(after) & ~BigInt(before));
+  const lost = permissionLabels(BigInt(before) & ~BigInt(after));
+  return [gained && 'Получат — ' + gained, lost && 'Потеряют — ' + lost].filter(Boolean).join('. ') || 'Без изменений';
+}
+
+function ExternalMemberPolicy({ serverId, roles, members, dirty, busy, onApply, openRule }: {
+  serverId: string;
+  roles: Role[];
+  members: ServerMemberInfo[];
+  dirty: boolean;
+  busy: boolean;
+  onApply: (policy: ExternalPolicyPreview) => Promise<void>;
+  openRule?: () => void;
+}) {
+  const active = roles.some((r) => r.isGuests);
+  const [session] = useState(() => {
+    const { instanceEpoch, user } = useStore.getState();
+    return { instanceEpoch, userId: user?.id };
+  });
+  function sameSession() {
+    const { instanceEpoch, user } = useStore.getState();
+    if (instanceEpoch === session.instanceEpoch && user?.id === session.userId) return true;
+    setProblem('Сеанс изменился. Откройте настройки сервера заново.');
+    return false;
+  }
+  const [preview, setPreview] = useState<ExternalPolicyPreview | null>(null);
+  const [waiting, setWaiting] = useState(false);
+  const [problem, setProblem] = useState('');
+  const label = active ? 'Перейти на общие права' : 'Включить отдельные правила';
+
+  async function compare() {
+    if (!sameSession()) return;
+    setWaiting(true);
+    setProblem('');
+    try {
+      const policy = await api.previewExternalPolicy(serverId, !active);
+      if (sameSession()) setPreview(policy);
+    }
+    catch (e) { setProblem((e as Error).message); }
+    finally { setWaiting(false); }
+  }
+
+  async function confirm(policy: ExternalPolicyPreview) {
+    const accepted = await confirmAction({
+      tone: 'danger', confirmLabel: label, title: label + '?',
+      body: active
+        ? 'Участники с других площадок получат базу @everyone. Их отдельные правила и исключения сохранятся в архиве и перестанут действовать.'
+        : 'Участники с других площадок получат отдельную базу. Дальнейшие изменения базовых прав @everyone на них не повлияют.',
+    });
+    if (!accepted) return;
+    setPreview(null);
+    if (sameSession()) await onApply(policy);
+  }
+
+  function memberName(userId: string) {
+    const person = members.find((m) => m.user.id === userId);
+    if (!person) return 'Новый участник';
+    const domain = person.user.homeInstance?.domain;
+    return `@${person.user.username}${domain ? ' · ' + domain : ''}`;
+  }
+
+  return <section className="role-editor-group" aria-label="Базовые права участников с других площадок">
+    <h4>Участники с других площадок</h4>
+    <div className="role-editor-permission">
+      <div style={{ display: 'grid', gap: 'var(--sp-2)' }}>
+        <strong>{active ? 'Отдельные базовые права' : 'Общие права для всех'}</strong>
+        <p>{active
+          ? 'Это правило заменяет базовые права @everyone. В каналах и категориях действуют общие настройки и исключения для этой группы.'
+          : 'У всех участников одна база @everyone. Изменения действуют сразу, независимо от места регистрации.'}</p>
+        {dirty && <p>Сначала сохраните или отмените правки роли.</p>}
+        {problem && <p role="alert">{problem}</p>}
+        {!preview ? <div className="role-editor-next">
+          {openRule && <button className="btn" type="button" disabled={busy || dirty} onClick={openRule}>Настроить права</button>}
+          <button className="btn" type="button" disabled={busy || dirty || waiting} onClick={() => void compare()}>
+            {waiting ? 'Сравниваем…' : active ? 'Сравнить с общими правами' : 'Настроить отдельные права'}
+          </button>
+        </div> : <>
+          <p role="status">Участников с других площадок — {preview.memberCount}. Права остальных сохранятся.</p>
+          <p>{preview.source === 'archive' ? 'Вернутся сохранённые ограничения и исключения.'
+            : preview.source === 'current-safe' ? 'Архив мог бы расширить права. Начнём с действующей базы @everyone. Исключения можно настроить заново.'
+            : preview.separate ? 'Скопируем действующие права @everyone. Затем вы сможете настроить эту группу отдельно.'
+            : 'Общая база заменит отдельную. Старые правила сохранятся в архиве.'}</p>
+          {preview.overrides.length > 0 && <details>
+            <summary>{preview.separate ? 'Вернутся' : 'Перестанут действовать'} исключения ({preview.overrides.length})</summary>
+            {preview.overrides.map((rule, i) => <p key={i}>
+              <b>{rule.type === 'channel' ? 'Канал' : 'Категория'} «{rule.name}»</b>
+              {rule.allow !== '0' && ' · Разрешено — ' + permissionLabels(BigInt(rule.allow))}
+              {rule.deny !== '0' && ' · Запрещено — ' + permissionLabels(BigInt(rule.deny))}
+            </p>)}
+          </details>}
+          {preview.changes.map((group, i) => <div key={i}>
+            <strong>{group.newcomer ? 'При вступлении без ролей' : group.userIds.map(memberName).join(', ')}</strong>
+            {group.roleIds.length > 0 && <p>{group.roleIds.map((id) => roles.find((r) => r.id === id)?.name).filter(Boolean).join(', ')}</p>}
+            <p>Сервер · {delta(group.before, group.after)}</p>
+            {group.channels.length > 0 && <details>
+              <summary>Изменятся права в каналах ({group.channels.length})</summary>
+              {group.channels.map((c) => <p key={c.id}><b>{c.name}</b> · {delta(c.before, c.after)}</p>)}
+            </details>}
+          </div>)}
+          <div className="role-editor-next">
+            <button type="button" className="btn" disabled={busy} onClick={() => setPreview(null)}>Отмена</button>
+            <button type="button" className="btn primary" disabled={dirty || busy} onClick={() => void confirm(preview)}>{label}</button>
+          </div>
+        </>}
+      </div>
+    </div>
+  </section>;
 }
 
 export function ServerRolesPanel({
@@ -266,6 +390,8 @@ export function ServerRolesPanel({
   const highest = privileged ? Infinity : Math.max(0, ...roles.filter((r) => actorRoleIds.includes(r.id)).map((r) => r.position));
   const selected = roles.find((r) => r.id === selId) ?? null;
   const systemRole = !!(selected?.isEveryone || selected?.isGuests);
+  const externalRole = roles.find((r) => r.isGuests);
+  const policyEnabled = canGrantProtected && roles.some((r) => r.isEveryone && r.canSetExternalPolicy);
   const botRole = !!selected?.managedBotId;
   const botHolder = botRole || !!selected && members.some((m) => m.user.bot && m.roleIds.includes(selected.id));
   const baseline = selected && draftOf(selected);
@@ -343,6 +469,19 @@ export function ServerRolesPanel({
     setDraft((previous) => previous && { ...previous, perms: update(previous.perms) });
   }
 
+  async function applyPolicy({ separate, revision }: ExternalPolicyPreview) {
+    setBusy(true);
+    setError(null);
+    try {
+      const { roles: updated } = await api.setExternalPolicy(serverId, separate, revision);
+      setRoles(updated);
+      const next = updated.find((r) => separate ? r.isGuests : r.isEveryone);
+      if (next) selectRole(next, 'permissions');
+      await refreshPeople();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
   async function saveRole(): Promise<boolean> {
     if (!selected || !draft || !baseline || editBlock || busy || !draft.name.trim()) return false;
     const patch: Parameters<typeof api.updateRole>[1] = {};
@@ -359,7 +498,7 @@ export function ServerRolesPanel({
     try {
       if (Object.keys(patch).length) {
         const saved = await api.updateRole(selected.id, patch);
-        setRoles((list) => list.map((r) => r.id === saved.id ? saved : r));
+        setRoles((list) => list.map((r) => r.id === saved.id ? { ...saved, canSetExternalPolicy: r.canSetExternalPolicy } : r));
         setDraft(draftOf(saved));
         await refreshTree();
       } else {
@@ -673,6 +812,10 @@ export function ServerRolesPanel({
             ) : selected && draft && (
               <>
                 {editBlock && tab !== 'people' && <p className="role-editor-notice">{editBlock}</p>}
+                {systemRole && policyEnabled && tab !== 'people' && (
+                  <ExternalMemberPolicy key={serverId + selected.id} {...{ serverId, roles, members, dirty, busy }} onApply={applyPolicy}
+                    openRule={selected.isEveryone && externalRole ? () => selectRole(externalRole, 'permissions') : undefined} />
+                )}
                 {createdId === selected.id && (
                   <div className="role-editor-notice role-editor-next">
                     <span>Роль создана</span>
@@ -684,11 +827,11 @@ export function ServerRolesPanel({
                   <>
                     <label className="field">
                       Название роли
-                      <input value={draft.name} maxLength={80} disabled={busy || !!editBlock || systemRole}
+                      <input value={systemRole ? roleName(selected) : draft.name} maxLength={80} disabled={busy || !!editBlock || systemRole}
                         onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
                       {systemNameWhy && <small>{systemNameWhy}</small>}
                     </label>
-                    <RoleAppearancePicker color={draft.color} roleName={draft.name} disabled={busy || !!editBlock}
+                    <RoleAppearancePicker color={draft.color} roleName={systemRole ? roleName(selected) : draft.name} disabled={busy || !!editBlock}
                       onChange={(color) => setDraft({ ...draft, color })} />
                     <div className="role-editor-permission">
                       <div>

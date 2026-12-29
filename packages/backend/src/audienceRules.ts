@@ -89,12 +89,36 @@ export interface AudienceRole {
   economyForHumansOnly?: boolean;
 }
 
+/**
+ * В локальных строках null обозначает собственный инстанс. У исходного сервера origin тоже null.
+ * После переноса сервера на другой узел обе величины кодируются в ОДНОЙ системе координат.
+ * Адрес запроса, активная сессия и текущий обработчик в сравнении не участвуют.
+ */
+export function isExternalMember(accountHome: string | null, serverOrigin: string | null): boolean {
+  return accountHome !== serverOrigin;
+}
+
+/**
+ * HTTP, сокеты, поиск, голос и уведомления используют одну базу. Отсутствие системной
+ * роли — живая @everyone. При включённых отдельных правилах @everyone сохраняет только
+ * общий слой переопределений в каналах. Удалённые роли не дают ни битов, ни оставшихся
+ * в канале allow. Если старая версия записала ручную привязку системной роли, её прежнее
+ * действие сохраняется, а смену базы блокирует проверка в externalPolicy.
+ */
+export function effectiveMemberRoles<T extends AudienceRole>(
+  roles: readonly T[], assignedIds: Iterable<string>, external: boolean, externalRoleId?: string | null,
+): T[] {
+  const assigned = new Set(assignedIds);
+  const separate = external && !!externalRoleId && roles.some((r) => r.id === externalRoleId);
+  return roles.filter((role) => assigned.has(role.id) || (separate ? role.id === externalRoleId : role.isEveryone));
+}
+
 export interface AudienceMember {
   userId: string;
   roleIds: string[];
   /** Владелец сервера или супер-админ — видит всё, оверрайды не применяются. */
   privileged: boolean;
-  /** Гость с другого инстанса (#139): базовые права ему даёт роль «Гости», а не `@everyone`. */
+  /** Дом учётки отличается от инстанса происхождения сервера. */
   isGuest?: boolean;
   isBot?: boolean;
 }
@@ -115,35 +139,19 @@ export function channelAudience(p: {
   members: AudienceMember[];
   roles: AudienceRole[];
   everyoneRoleId: string | null;
-  /** Системная роль «Гости» этого сервера (§5.9); `null` — сервер заведён до неё. */
+  /** Совместимое поле для отдельной базы. null — общая @everyone. */
   guestsRoleId?: string | null;
   categoryOverwrites: OverwriteRow[];
   channelOverwrites: OverwriteRow[];
 }): string[] {
   const out: string[] = [];
-  const guestsRole = p.guestsRoleId ? (p.roles.find((r) => r.id === p.guestsRoleId) ?? null) : null;
 
   for (const m of p.members) {
     if (m.privileged && !m.isBot) {
       out.push(m.userId);
       continue;
     }
-    /**
-     * 🔴 Гость считается ТАК ЖЕ, как в `getMemberContext` (аудит 19.09, F-03): роль «Гости» ЗАМЕНЯЕТ
-     * ему `@everyone` в базовых правах и едет в `roleIds`, чтобы работали её канальные переопределения.
-     * Раньше рассылка про роль «Гости» не знала вовсе — она виртуальная, в `member_roles` её не бывает,
-     * — и гость получал сообщения каналов, скрытых от гостей: через REST канала нет, а сокет его слал.
-     * ⚠️ Нет роли на сервере — гость считается по `@everyone`, ровно как там же.
-     */
-    const guestBaseId = m.isGuest && guestsRole ? guestsRole.id : null;
-    // ⚠️ Фильтруем от СПИСКА РОЛЕЙ СЕРВЕРА, а не от `m.roleIds`: висячая связь на удалённую роль не
-    // должна ни давать прав, ни ронять расчёт.
-    // 🔴 И тот же отфильтрованный список идёт В SUBJECT (нашёл Codex): иначе защита половинчатая —
-    // прав удалённой роли нет, а вот её `allow`-оверрайд, оставшийся в `channel_overwrites` (там нет
-    // FK на roles), всё ещё применялся бы и возвращал доступ.
-    const live = p.roles.filter(
-      (r) => (guestBaseId ? r.id === guestBaseId : r.isEveryone) || m.roleIds.includes(r.id),
-    );
+    const live = effectiveMemberRoles(p.roles, m.roleIds, !!m.isGuest, p.guestsRoleId);
     const liveRoleIds = live.filter((r) => !r.isEveryone).map((r) => r.id);
     const base = memberBasePermissions(live, m.isBot);
     if (isAdmin(base)) {

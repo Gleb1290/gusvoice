@@ -1199,7 +1199,8 @@ async function mutantScenario(kind: string) {
   } else if (kind==='печатает') {
     await seed(); await mount(); await flush(()=>typing.noteTyping('c','third')); assert.ok(!host.querySelector('.dm-typing'),'третий человек не собеседник');
   } else {
-    let calls=0; await seed({ user:{id:'me',username:'me',displayName:'Гусь',homeInstance:{instanceId:'home',name:'Дом',domain:'home.test'}} as never,openDmWith:async()=>{calls++;} });
+    // Сценарий без проверенного обратного маршрута, независимо от входов в других сценариях.
+    let calls=0; await seed({ currentSite: () => ({ id: null, domain: '' }), user:{id:'me',username:'me',displayName:'Гусь',homeInstance:{instanceId:'home',name:'Дом',domain:'home.test'}} as never,openDmWith:async()=>{calls++;} });
     await mount(); await flush(()=>compose.openDmCompose()); await flush(()=>document.querySelector<HTMLButtonElement>('.sheet-row')!.click()); assert.equal(calls,0,'гостевая ЛС не делает API-запрос');
   }
 }

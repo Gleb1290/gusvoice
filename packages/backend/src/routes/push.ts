@@ -54,7 +54,16 @@ async function pushDeviceRoutes(app: FastifyInstance): Promise<void> {
       .parse(req.body);
     if (!pushEndpointAllowed(b.endpoint)) return reply.code(400).send({ error: 'endpoint host not allowed' });
     if (b.keys && !validWebPushKeys(b.keys)) return reply.code(400).send({ error: 'invalid push keys' });
-    await registerPushDevice(req.user!.sub, b.deviceId, b.endpoint, b.platform ?? null, b.keys ?? null, b.caps ?? null, b.tz ?? null);
+    // Согласие на прямую доставку относится только к этому хосту и отдельной подписке Android.
+    // guest1 не совместим с действиями «прочитано»/«ответить». Срок и поколение берутся из JWT.
+    if (b.caps?.includes('guest1') && (b.caps.length !== 1 || b.platform !== 'android' ||
+        !b.keys || !/^[a-f0-9]{32}$/.test(b.deviceId))) {
+      return reply.code(400).send({ error: 'invalid guest push registration' });
+    }
+    const accepted = await registerPushDevice(
+      req.user!.sub, b.deviceId, b.endpoint, b.platform ?? null, b.keys ?? null, b.caps ?? null, b.tz ?? null, req.user!,
+    );
+    if (!accepted) return reply.code(403).send({ error: 'push registration forbidden' });
     return reply.code(204).send();
   });
 

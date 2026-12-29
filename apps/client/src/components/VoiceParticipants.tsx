@@ -74,7 +74,8 @@ function ParticipantRow({
 }) {
   const speaking = useLiveSpeaking(p.identity);
   const { micMuted, deafened, screenSharing } = useParticipantFlags(p);
-  const { muted: locallyMuted } = useUserAudio(p.identity);
+  const voiceInstanceId = useStore((s) => s.voice?.instanceId);
+  const { muted: locallyMuted } = useUserAudio(p.identity, voiceInstanceId);
   const serverMuted = useStore(
     (s) => (channelId ? s.presence[channelId]?.find((x) => x.userId === p.identity)?.serverMuted : false) ?? false,
   );
@@ -93,6 +94,7 @@ function ParticipantRow({
     name,
     avatarUrl: avatarFromMetadata(p.metadata),
     participant: p,
+    voiceInstanceId,
     voiceChannelId: channelId,
     serverMuted,
     bot: isBot || undefined,

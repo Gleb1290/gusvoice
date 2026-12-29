@@ -235,6 +235,8 @@ beforeEach(async () => {
       ('c', 'literalXname', 'Wildcard decoy', 'hash', true, now()),
       ('d', 'guestuser', 'Guest', 'hash', true, now());
     UPDATE users SET home_instance_id='home-instance', home_user_id='home-d' WHERE id='d';
+    INSERT INTO federation_links (instance_id, domain, api_base, client_origin, root_key, state)
+      VALUES ('home-instance', 'home.example', 'https://home.example/api', 'https://home.example', 'fixture', 'active');
   `);
 });
 

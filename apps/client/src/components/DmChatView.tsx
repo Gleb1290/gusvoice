@@ -717,7 +717,9 @@ export function DmChatView({ dm }: { dm: DmChannel }) {
   /* Шапка кликабельна (G06, Telegram 03·2.2.1 / 2.2.3): аватар и имя открывают карточку собеседника — на ПК та же карточка,
      что по клику на аватар в ленте (`useUserMenu`, вид «profile»), на телефоне она же листом снизу. Меню «⋯» — те же
      действия, что раньше были отдельными кнопками (уведомления, заблокировать) + «Показать профиль». */
-  const { openAt: openUserCardAt, menu: userCard } = useUserMenu();
+  const { openAt: openUserCardAt, menu: userCard, addressOf } = useUserMenu();
+  const peerAddress = !dm.group && !dm.saved && dm.otherUser.username ? addressOf?.(dm.otherUser) : undefined;
+  const namedPeer = peerAddress ? peerName + ' · ' + peerAddress : peerName;
   const [moreAt, setMoreAt] = useState<{ x: number; y: number; rect?: DOMRect } | null>(null);
   // Телефон (#218): «⋮» беседы показывает подменю «Уведомления» на месте своих пунктов (Telegram Android `openSwipeBack`).
   const [muteSub, setMuteSub] = useState(false);
@@ -976,8 +978,9 @@ export function DmChatView({ dm }: { dm: DmChannel }) {
             )}
           </span>
           <span className={`dm-who${peerTyping ? ' typing' : ''}${saved || (!group && !peerBot && !peerOnline && !peerTyping && !conn && !seenText) ? ' solo' : ''}`}>
-            <strong>
+            <strong title={namedPeer}>
               {peerName}
+              {peerAddress && (isStranger || !dm.lastMessageAt) && <span className="dm-sub"> · {peerAddress}</span>}
               {peerBot && (
                 <span className="bot-tag" title="Это бот: им управляет программа его владельца">
                   БОТ
@@ -1323,7 +1326,7 @@ export function DmChatView({ dm }: { dm: DmChannel }) {
         strangerBar ? (
           <>
             <StrangerBar
-              peerName={peerName}
+              peerName={namedPeer}
               peerHome={peerHomeLabel}
               onAdd={contactsOn ? () => useContacts.getState().openEdit(peerPerson, 'add') : undefined}
               onBlock={() => void switchBlock()}
@@ -1333,7 +1336,7 @@ export function DmChatView({ dm }: { dm: DmChannel }) {
             {reportOpen && (
               <StrangerReportModal
                 convId={dm.id}
-                peer={{ id: peer.id, displayName: peer.displayName }}
+                peer={{ id: peer.id, displayName: namedPeer }}
                 holder={peerHomeLabel}
                 blocked={blocked}
                 onBlock={blockQuiet}

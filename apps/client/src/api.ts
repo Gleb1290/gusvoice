@@ -234,6 +234,32 @@ function initialToken(): string | null {
 }
 let token: string | null = initialToken();
 
+// Привязка транспорта не зависит от того, какой сервер открыла соседняя вкладка.
+// Нельзя повторно использовать захваченный клиент после смены учётки или адреса.
+type RecordSnapshot = ReturnType<typeof activeInstance>;
+function endpoint(record: RecordSnapshot) {
+  return record && JSON.stringify([record.id, record.apiUrl, record.guestOf, record.guestHomeUserId,
+    record.federationInstanceId, record.userId]);
+}
+let bound = activeInstance();
+
+function activeRequest() {
+  const target = activeInstance();
+  const sent = epoch;
+  const sentToken = token;
+  const base = target?.apiUrl || config.apiUrl;
+  if (sentToken && (target?.id !== bound?.id || target?.apiUrl !== bound?.apiUrl ||
+      target?.guestOf !== bound?.guestOf || target?.guestHomeUserId !== bound?.guestHomeUserId ||
+      (target && sentToken !== target.token))) throw switchedAway();
+  const scope = endpoint(target);
+  const check = () => {
+    const now = activeInstance();
+    if (sent !== epoch || scope !== endpoint(now) ||
+        (sentToken && now && now.token !== token)) throw switchedAway();
+  };
+  return { sentToken, base, check };
+}
+
 export function getToken(): string | null {
   return token;
 }
@@ -259,13 +285,15 @@ export function switchedAway(): Error & { switched: true } {
  * ⚠️ Зовётся ПОСЛЕ `setActiveInstance`, иначе перечитается прежний токен.
  */
 export function reloadToken(): void {
-  token = activeInstance()?.token ?? null;
+  bound = activeInstance();
+  token = bound?.token ?? null;
   epoch++;
 }
 export function setToken(t: string | null): void {
   token = t;
   // Write into the active instance's record; keep the legacy mirror so any stray reader still works.
   updateActiveInstance({ token: t });
+  bound = activeInstance();
   try {
     if (t) localStorage.setItem('gv_token', t);
     else localStorage.removeItem('gv_token');
@@ -475,10 +503,9 @@ interface Transport {
 
 const activeTransport: Transport = {
   async req<T>(method: string, path: string, body?: unknown, opts?: ReqOptions): Promise<T> {
-    const sent = epoch;
-    const sentToken = token;
+    const { sentToken, base, check } = activeRequest();
     const res = await fetchWithin(
-      `${config.apiUrl}/api${path}`,
+      `${base}/api${path}`,
       {
         method,
         headers: {
@@ -493,43 +520,44 @@ const activeTransport: Transport = {
     );
     // Пока ходили, человек перешёл в другой инстанс — ответ относится к прежнему, и место ему в
     // мусоре, а не в сторе. 401 от покинутого инстанса тем более не должен никого разлогинивать.
-    if (sent !== epoch) throw switchedAway();
+    check();
     if (!opts?.signal?.aborted && token === sentToken) absorbRefresh(res);
     // Тело дочитывается позже заголовков — переход мог случиться и в это время (рейл открыт во время перехода, 01.10).
     let out: T;
     try {
       out = await parseResponse<T>(res);
     } catch (e) {
-      if (sent !== epoch) throw switchedAway();
+      check();
       throw e;
     }
-    if (sent !== epoch) throw switchedAway();
+    check();
     return out;
   },
   base: () => config.apiUrl,
   async upload(path: string, body: FormData, opts?: UploadOpts): Promise<Response> {
-    const sent = epoch;
-    const url = `${config.apiUrl}/api${path}`;
+    const { sentToken, base, check } = activeRequest();
+    const url = `${base}/api${path}`;
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     const res =
       opts && (opts.onProgress || opts.signal) ? await xhrUpload(url, headers, body, opts) : await fetch(url, { method: 'POST', headers, body });
     // Продлённый токен прежнего инстанса не пишем в новую активную запись (загрузка шла во время перехода).
-    if (sent === epoch) absorbRefresh(res);
+    check();
+    if (token === sentToken && !opts?.signal?.aborted) absorbRefresh(res);
     return res;
   },
   async putPart(path: string, body: Blob, opts: UploadOpts): Promise<Response> {
-    const sent = epoch;
+    const { sentToken, base, check } = activeRequest();
     const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
-    const res = await xhrUpload(`${config.apiUrl}/api${path}`, headers, body, opts, 'PUT');
-    if (sent !== epoch) throw switchedAway();
-    absorbRefresh(res);
+    const res = await xhrUpload(`${base}/api${path}`, headers, body, opts, 'PUT');
+    check();
+    if (token === sentToken && !opts.signal?.aborted) absorbRefresh(res);
     return res;
   },
   async raw(path: string, timeoutMs?: number, signal?: AbortSignal): Promise<Response> {
-    const sent = epoch;
-    const res = await fetchWithin(`${config.apiUrl}/api${path}`, { method: 'GET', signal, headers: token ? { Authorization: `Bearer ${token}` } : {} }, timeoutMs);
-    if (sent !== epoch) throw switchedAway();
-    absorbRefresh(res);
+    const { sentToken, base, check } = activeRequest();
+    const res = await fetchWithin(`${base}/api${path}`, { method: 'GET', signal, headers: token ? { Authorization: `Bearer ${token}` } : {} }, timeoutMs);
+    check();
+    if (token === sentToken && !signal?.aborted) absorbRefresh(res);
     return res;
   },
   mirror: (method, path, body) => mirrorToBg(method, path, body),
@@ -544,8 +572,21 @@ function sessionGone(localId: string): Error & { status: number; reason: string 
   });
 }
 
-function recordTransport(localId: string): Transport {
+function recordOwner(record: RecordSnapshot) {
+  return record && JSON.stringify([record.id, record.guestOf, record.guestHomeUserId,
+    record.federationInstanceId, record.userId]);
+}
+
+function recordTransport(localId: string, scope: string | null): Transport {
   const record = () => instances().find((i) => i.id === localId) ?? null;
+  const verify = (destination: string | null, identified: boolean) => {
+    const now = record();
+    // У старой записи без привязанной личности возможен только ответ на
+    // проверку входа. Удалённая запись при этом никогда не записывается заново.
+    if (!now && !identified) return null;
+    if (!now?.token || endpoint(now) !== destination || recordOwner(now) !== scope) throw switchedAway();
+    return now;
+  };
   const send = async (
     path: string,
     init: { method: string; headers?: Record<string, string>; body?: BodyInit; keepalive?: boolean; signal?: AbortSignal },
@@ -555,17 +596,22 @@ function recordTransport(localId: string): Transport {
   ): Promise<Response> => {
     const r = record();
     if (!r?.token) throw sessionGone(localId);
+    if (recordOwner(r) !== scope) throw switchedAway();
+    const destination = endpoint(r);
     const sent = r.token;
     const headers = { ...init.headers, Authorization: `Bearer ${sent}` };
     // Загрузка с прогрессом или отменой — XHR (`xhrUpload`), остальное — как было.
     const res =
       upload && (upload.onProgress || upload.signal) && (init.body instanceof FormData || init.body instanceof Blob)
         ? await xhrUpload(`${r.apiUrl}/api${path}`, headers, init.body, upload, putMethod ?? 'POST')
-        : await fetchWithin(`${r.apiUrl}/api${path}`, { ...init, headers }, timeoutMs);
+        : await fetchWithin(`${r.apiUrl}/api${path}`, {
+            ...init, headers,
+            ...(path === '/push/register' ? { redirect: 'error' as const, credentials: 'omit' as const } : {}),
+          }, timeoutMs);
     // Продление — только в эту запись и только если в ней всё ещё тот токен, с которым ходили: между запросом и
     // ответом человек мог перелогиниться, и старое продление затёрло бы новый вход.
     const fresh = res.headers.get('x-refresh-token');
-    const now = record();
+    const now = verify(destination, !!r.userId);
     if (!init.signal?.aborted && fresh && now && now.token === sent && fresh !== sent) {
       if (localId === activeInstanceId()) setToken(fresh);
       else updateInstance(localId, { token: fresh });
@@ -575,6 +621,8 @@ function recordTransport(localId: string): Transport {
   };
   return {
     async req<T>(method: string, path: string, body?: unknown, opts?: ReqOptions): Promise<T> {
+      const start = record();
+      const destination = endpoint(start);
       const res = await send(
         path,
         {
@@ -586,7 +634,8 @@ function recordTransport(localId: string): Transport {
         },
         opts?.timeoutMs,
       );
-      return parseResponse<T>(res);
+      try { return await parseResponse<T>(res); }
+      finally { verify(destination, !!start?.userId); }
     },
     base: () => record()?.apiUrl ?? config.apiUrl,
     upload: (path, body, opts) => send(path, { method: 'POST', body }, undefined, opts),
@@ -655,7 +704,24 @@ export function bindChunkedUpload(c: typeof chunked): void {
 }
 
 function makeApi(t: Transport) {
-  const req = <T>(method: string, path: string, body?: unknown): Promise<T> => t.req<T>(method, path, body);
+  const req = <T>(method: string, path: string, body?: unknown, opts?: ReqOptions): Promise<T> => t.req<T>(method, path, body, opts);
+  const summaries = new Map<string, { at: number; info: InstanceInfo }>();
+  const reading = new Map<string, Promise<InstanceInfo>>();
+  function instanceSummary(): Promise<InstanceInfo> {
+    const url = t.base();
+    const cached = summaries.get(url);
+    if (cached && Date.now() - cached.at < 60_000) return Promise.resolve(cached.info);
+    const key = JSON.stringify([url, epoch]);
+    const pending = reading.get(key);
+    if (pending) return pending;
+    const task = req<InstanceInfo>('GET', '/instance').then((info) => {
+      if (summaries.size >= 24) summaries.clear();
+      summaries.set(url, { at: Date.now(), info });
+      return info;
+    }).finally(() => reading.delete(key));
+    reading.set(key, task);
+    return task;
+  }
   /** `opts` — прогресс и отмена загрузки (строка «в пути», 07.10). */
   const uploadTo = (path: string, file: File, opts?: UploadOpts): Promise<Attachment> => uploadVia(t, path, file, opts);
   /**
@@ -689,7 +755,7 @@ function makeApi(t: Transport) {
       ...(caps && caps.length > 0 ? { caps } : {}),
       // Пояс устройства (IANA): сервер повторяет уведомление «пока не прочитано» только днём по местному времени (миграция 0128).
       ...(tz ? { tz } : {}),
-    }),
+    }, { timeoutMs: 10000 }),
   unregisterPush: (deviceId: string) => req<void>('POST', '/push/unregister', { deviceId }),
   // Push-mute rules (account-wide push suppression: a server's @mentions or a person's DMs).
   listPushMutes: () => req<PushMute[]>('GET', '/push/mutes'),
@@ -771,8 +837,11 @@ function makeApi(t: Transport) {
     // 🔴 Статус — про человека, а не про инстанс (§5.7): «не беспокоить», поставленное дома, обязано
     // действовать и там, где он гость. Иначе у соседа он остаётся зелёным «в сети» — то есть просьба
     // не стучаться до тех людей, которые её и должны увидеть, не доходит.
-    t.mirror('PATCH', '/users/me/status', body);
-    return req<User>('PATCH', '/users/me/status', body);
+    const sent = epoch;
+    return req<User>('PATCH', '/users/me/status', body).then((user) => {
+      if (sent === epoch && (!body.status || user.status === body.status)) t.mirror('PATCH', '/users/me/status', body);
+      return user;
+    });
   },
   // Game activity (#40): report what I'm playing (`game: null` clears it); fetch everyone's snapshot.
   setActivity: (game: GameActivity | null) => {
@@ -1021,7 +1090,10 @@ function makeApi(t: Transport) {
     replyToId?: string | null,
     stickerId?: string | null,
     clientId?: string,
-  ) => req<Message>('POST', `/channels/${channelId}/messages`, { content, attachments, replyToId, stickerId, clientId }),
+  ) => t.req<Message>('POST', `/channels/${channelId}/messages`, { content, attachments, replyToId, stickerId, clientId },
+    clientId && !attachments.length && !stickerId ? { timeoutMs: 15000 } : undefined),
+  channelSendReceipt: (channelId: string, clientId: string) =>
+    t.req<Message[]>('GET', `/channels/${channelId}/messages?limit=1&clientId=${encodeURIComponent(clientId)}`, undefined, { timeoutMs: 2200 }),
   editMessage: (channelId: string, messageId: string, content: string) =>
     req<Message>('PATCH', `/channels/${channelId}/messages/${messageId}`, { content }),
   deleteMessage: (channelId: string, messageId: string) =>
@@ -1091,6 +1163,14 @@ function makeApi(t: Transport) {
   botLlmsUrl: () => `${t.base().replace(/\/+$/, '')}/api/bot/v1/llms.txt`,
 
   listRoles: (serverId: string) => req<Role[]>('GET', `/servers/${serverId}/roles`),
+  previewExternalPolicy: (serverId: string, separate: boolean) =>
+    req<import('@gusvoice/shared').ExternalPolicyPreview>('POST', `/servers/${serverId}/external-policy/preview`, { separate }),
+  setExternalPolicy: (serverId: string, separate: boolean, revision: string) =>
+    req<{ roles: Role[] }>('PUT', `/servers/${serverId}/external-policy`, { separate, revision }),
+  memberAddress: (serverId: string, userId: string) =>
+    req<{ instanceId: string; homeUserId: string }>('GET', `/servers/${serverId}/members/${userId}/address`),
+  accountAddress: (target?: { instanceId: string; homeUserId: string }) =>
+    req<{ instanceId: string; homeUserId: string }>('GET', '/users/me/address' + (target ? '?' + new URLSearchParams(target) : '')),
   createRole: (serverId: string, body: { name: string; color?: number; permissions?: string; mentionable?: boolean }) =>
     req<Role>('POST', `/servers/${serverId}/roles`, body),
   updateRole: (
@@ -1773,6 +1853,8 @@ function makeApi(t: Transport) {
   listInvites: (serverId: string) => req<Invite[]>('GET', `/servers/${serverId}/invites`),
   deleteInvite: (code: string) => req<void>('DELETE', `/invites/${code}`),
   acceptInvite: (code: string) => req<ServerBootstrap>('POST', `/invites/${code}`),
+  lookupInvite: (code: string) =>
+    req<{ code: string; alreadyMember?: boolean; server: { id: string; name?: string } }>('GET', `/invites/${encodeURIComponent(code)}`),
 
   // --- desktop installer download (public; reads the updater feed server-side) ---
   latestDownload: () => req<{ version: string; windows: string }>('GET', '/download/latest'),
@@ -1989,7 +2071,8 @@ function makeApi(t: Transport) {
 
   // ---- Инстанс и мастер первичной настройки (#142) ----------------------------------------------
   /** Публично, без входа: название, иконка, политика регистрации. */
-  instance: () => req<InstanceInfo>('GET', '/instance'),
+  // Только публичное название и признак федерации для навигации. Настройки читают свежий instance().
+  instance: (navigation = false) => navigation ? instanceSummary() : req<InstanceInfo>('GET', '/instance'),
   /** Публично: что предложить на странице `/i/<код>` тому, кто ещё не вошёл (§4.2.2). */
   inviteOpen: (code: string) =>
     req<{ known: boolean; peers: { name: string; clientOrigin: string }[] }>('GET', `/invites/${encodeURIComponent(code)}/open`),
@@ -2031,7 +2114,7 @@ export type Api = ReturnType<typeof makeApi>;
 
 export const api = makeApi(activeTransport);
 
-const recordApis = new Map<string, Api>();
+const recordApis = new Map<string, { scope: string | null; client: Api }>();
 const viaApis = new Map<string, Api>();
 
 /**
@@ -2055,10 +2138,11 @@ export function apiVia(session: ConvFallbackSession): Api {
  * перехода попал бы в стор нового. Результат — в состояние компонента или в голос.
  */
 export function apiFor(localId: string): Api {
+  const scope = recordOwner(instances().find((i) => i.id === localId) ?? null);
   let a = recordApis.get(localId);
-  if (!a) {
-    a = makeApi(recordTransport(localId));
+  if (!a || a.scope !== scope) {
+    a = { scope, client: makeApi(recordTransport(localId, scope)) };
     recordApis.set(localId, a);
   }
-  return a;
+  return a.client;
 }

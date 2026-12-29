@@ -26,6 +26,8 @@ import {
 
 import {
   channelAudience,
+  effectiveMemberRoles,
+  isExternalMember,
   memberBasePermissions,
   resolveLayered as resolveLayeredPure,
   toOverwrite,
@@ -90,7 +92,7 @@ export async function getMemberContext(serverId: string, userId: string, query: 
     userId,
     ownerId: server?.ownerId ?? null,
     economyInstanceOnly: server?.economyInstanceOnly ?? false,
-    isGuest: member.homeInstanceId !== null,
+    isGuest: isExternalMember(member.homeInstanceId, null),
     isBot: member.isBot,
     serverRoles,
     assignedRoleIds: mr.map((r) => r.roleId),
@@ -115,27 +117,10 @@ export function memberContextFrom(p: {
   const isOwner = !isBot && p.ownerId === userId;
 
   const everyone = serverRoles.find((r) => r.isEveryone) ?? null;
-  /**
-   * Базовые права гостя даёт системная роль «Гости» (#139, F3, §5.9) — она ЗАМЕНЯЕТ `@everyone`.
-   *
-   * 🔴 Именно заменяет, а не добавляется: роли только прибавляют права, и ограничить всех гостей
-   * разом, оставив им `@everyone`, было бы нечем. При создании роль — копия прав `@everyone`, то
-   * есть по умолчанию гость равен своему, а сузить может владелец сервера.
-   * ⚠️ `everyoneRoleId` при этом остаётся `@everyone`: канальные переопределения на `@everyone` —
-   * это «для всех участников канала», и гость участник не меньше прочих. Переопределения на саму
-   * роль «Гости» работают поверх — через `roleIds` ниже.
-   */
-  const guestsRole = serverRoles.find((r) => r.isGuests) ?? null;
-  const baseRole = isGuest && guestsRole ? guestsRole : everyone;
-
   const assigned = new Set(p.assignedRoleIds);
-
-  const effectiveRoles = serverRoles.filter((r) => r.id === baseRole?.id || assigned.has(r.id));
-  // ⚠️ `roleIds` отдаём только по СУЩЕСТВУЮЩИМ ролям: он уходит в `applyOverwrites`, а оверрайды на
-  // роль хранятся без FK, поэтому висячая связь дотянулась бы до чужого `allow`. Сейчас `member_roles`
-  // каскадно чистится при удалении роли, так что вход и так чистый, — но инвариант не должен зависеть
-  // от каскада в соседней таблице.
-  for (const id of assigned) if (!serverRoles.some((r) => r.id === id)) assigned.delete(id);
+  const effectiveRoles = effectiveMemberRoles(
+    serverRoles, assigned, isGuest, serverRoles.find((r) => r.isGuests)?.id,
+  );
 
   let serverPermissions = memberBasePermissions(effectiveRoles, isBot);
   if (isOwner) serverPermissions = ALL_PERMISSIONS;
@@ -143,14 +128,10 @@ export function memberContextFrom(p: {
   // включая владельца, и действует независимо от набора ролей.
   if (p.economyInstanceOnly) serverPermissions &= ~Permission.MANAGE_ECONOMY;
 
-  // Роль «Гости» едет в `roleIds`, чтобы работали её канальные переопределения (скрыть «Админку»,
-  // запретить показ экрана) — ради них она и заведена.
-  if (isGuest && guestsRole) assigned.add(guestsRole.id);
-
   return {
     isOwner,
     ...(isBot ? { isBot } : {}),
-    roleIds: [...assigned],
+    roleIds: effectiveRoles.filter((role) => !role.isEveryone || assigned.has(role.id)).map((role) => role.id),
     roles: effectiveRoles.map(({ id, isEveryone, permissions, position }) => ({ id, isEveryone, permissions, position })),
     everyoneRoleId: everyone?.id ?? null,
     serverPermissions,
@@ -332,7 +313,7 @@ export async function getChannelPermissionsForServers(
           userId,
           ownerId: serverInfo.get(m.serverId)?.ownerId ?? null,
           economyInstanceOnly: serverInfo.get(m.serverId)?.economyInstanceOnly ?? false,
-          isGuest: m.homeInstanceId !== null,
+          isGuest: isExternalMember(m.homeInstanceId, null),
           isBot: m.isBot,
           serverRoles: roleRows.filter((r) => r.serverId === m.serverId),
           assignedRoleIds: mrRows.filter((r) => r.serverId === m.serverId).map((r) => r.roleId),
@@ -476,7 +457,7 @@ export async function getChannelAudience(
     userId: m.userId,
     roleIds: rolesByUser.get(m.userId) ?? [],
     privileged: m.userId === ownerId || m.userId === superId,
-    isGuest: m.homeInstanceId !== null,
+    isGuest: isExternalMember(m.homeInstanceId, null),
     isBot: m.isBot,
   }));
 

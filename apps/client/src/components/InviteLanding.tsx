@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { config, RELEASES_URL } from '../config';
+import { inviteHomes } from '../inviteCheckRules';
 import { Goose } from './Goose';
 import { Icon } from './Icon';
 
@@ -24,23 +25,8 @@ import { Icon } from './Icon';
 
 const SHOW_FALLBACK_MS = 2000;
 
-/**
- * Кнопку «у меня аккаунт на другом инстансе» строим ТОЛЬКО для `https://`-адреса (аудит 19.09,
- * F-11). Адрес клиента соседа приходит из его визитки; бэкенд теперь принимает лишь http(s), но
- * страница — последний рубеж перед `href`, и `javascript:` здесь не должен появиться ни при какой
- * версии бэкенда. `http://` тоже мимо: вход на чужой инстанс без шифрования — не то, куда мы ведём.
- */
-function httpsOrigin(value: string): string | null {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' ? url.origin : null;
-  } catch {
-    return null;
-  }
-}
-
 export function InviteLanding({ code, onHere }: { code: string; onHere: () => void }) {
-  const [peers, setPeers] = useState<{ name: string; clientOrigin: string }[]>([]);
+  const [peers, setPeers] = useState<ReturnType<typeof inviteHomes>>([]);
   const [showFallback, setShowFallback] = useState(false);
   const link = `${window.location.origin}/i/${code}`;
 
@@ -58,17 +44,10 @@ export function InviteLanding({ code, onHere }: { code: string; onHere: () => vo
 
   useEffect(() => {
     let alive = true;
+    setPeers([]);
     api
       .inviteOpen(code)
-      .then(
-        (r) =>
-          alive &&
-          setPeers(
-            r.peers
-              .map((p) => ({ name: p.name, clientOrigin: httpsOrigin(p.clientOrigin) ?? '' }))
-              .filter((p) => p.clientOrigin.length > 0),
-          ),
-      )
+      .then((r) => { if (alive) setPeers(inviteHomes(r.peers, window.location.origin)); })
       .catch(() => {
         /* код не наш или федерации нет — останутся «скачать» и «у меня аккаунт здесь» */
       });
@@ -92,7 +71,7 @@ export function InviteLanding({ code, onHere }: { code: string; onHere: () => vo
               <Icon name="play" size={16} /> Открыть в приложении
             </button>
             <button type="button" className="il-secondary" onClick={onHere}>
-              У меня аккаунт здесь
+              Войти через {window.location.host}
             </button>
             <a className="il-link" href={RELEASES_URL} target="_blank" rel="noreferrer">
               Скачать GusVoice
@@ -102,9 +81,9 @@ export function InviteLanding({ code, onHere }: { code: string; onHere: () => vo
 
         {showFallback && peers.length > 0 && (
           <div className="il-peers">
-            <div className="settings-group-label">У вас аккаунт на другом инстансе?</div>
+            <div className="settings-group-label">Где ваш аккаунт?</div>
             <p className="il-peers-hint">
-              Откроется веб-клиент вашего инстанса — вход будет там, у себя дома, а не на этом сайте.
+              Выберите площадку, где уже зарегистрированы. Перед входом проверьте её адрес.
             </p>
             <div className="il-peer-list">
               {peers.map((p) => (
@@ -114,7 +93,7 @@ export function InviteLanding({ code, onHere }: { code: string; onHere: () => vo
                   href={`${p.clientOrigin}/join?invite=${encodeURIComponent(link)}`}
                   rel="noreferrer"
                 >
-                  <Icon name="globe" size={14} /> {p.name}
+                  {p.name && p.name !== p.host && <bdi>{p.name} · </bdi>}<bdi dir="ltr">{p.host}</bdi>
                 </a>
               ))}
             </div>

@@ -1,7 +1,7 @@
 import type { CustomStatus, GameActivity, GatewayClientMessage, GatewayServerMessage, PresenceStatus } from '@gusvoice/shared';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import Redis from 'ioredis';
-import { superAdminId, tokenGenValid, verifyToken } from './auth.js';
+import { forgetTokenGeneration, superAdminId, tokenGenValid, verifyToken } from './auth.js';
 import { clientIp, rateHit } from './authGuard.js';
 import { isBlockedBy, onBlockChange } from './blocks.js';
 import { db } from './db/index.js';
@@ -476,11 +476,22 @@ export function registerGateway(app: FastifyInstance, idleHandler = markAutoAway
   // Single shared subscriber fans redis events out to local connections — both
   // server-scoped events (gw:server:<id>) and per-user DM events (gw:user:<id>).
   const sub = new Redis(env.redisUrl);
-  sub.psubscribe('gw:server:*', 'gw:user:*');
+  sub.psubscribe('gw:server:*', 'gw:user:*', 'gv:guest:revoked');
   // Блокировка и разблокировка (05.10): связь «через беседу» между этими двумя появилась или пропала (`loadPeers`) —
   // забыть их соседей и прислать им свежий снимок онлайна, а не ждать срока кэша (60 с).
   onBlockChange((blockerId, blockedId) => void hub.refreshPeers([blockerId, blockedId]).catch(() => {}));
   sub.on('pmessage', (_pattern, channel, message) => {
+    // Внутренний отзыв не является событием пользователя и не уходит наружу.
+    if (channel === 'gv:guest:revoked') {
+      let event;
+      try { event = JSON.parse(message); } catch { return; }
+      if (!event || typeof event.userId !== 'string' || !Number.isSafeInteger(event.gen) || event.gen < 1) return;
+      forgetTokenGeneration(event.userId);
+      for (const conn of hub.connsOf(event.userId)) {
+        if ((conn.tokenGen ?? 0) < event.gen) conn.socket.close();
+      }
+      return;
+    }
     const env = parseEnvelope(message);
     if (!env) return; // fail-closed: неразобранное не рассылаем (см. gatewayRules)
     const payload = JSON.stringify(env.m); // наружу — только событие, без списка получателей
@@ -530,6 +541,18 @@ export function registerGateway(app: FastifyInstance, idleHandler = markAutoAway
     let identifying: Promise<void> | null = null;
     let cleaned = false;
     let counted = false;
+    let deviceTimer: ReturnType<typeof setTimeout> | null = null;
+    // У восстановленного гостя проверяем предел и на уже открытом сокете без входящих ping.
+    // Таймер Node не вмещает все 90 суток одним интервалом.
+    function watchDevice(until: number) {
+      if (cleaned) return;
+      const left = until * 1000 - Date.now();
+      if (left <= 0) {
+        cleanup();
+        return socket.close();
+      }
+      deviceTimer = setTimeout(() => watchDevice(until), Math.min(left, 2_147_483_647));
+    }
 
     /** Разбор `identify` одним куском: его дожидаются остальные сообщения этого соединения (#126). */
     const handleIdentify = async (token: string, caps: unknown, hidden: boolean): Promise<void> => {
@@ -552,6 +575,8 @@ export function registerGateway(app: FastifyInstance, idleHandler = markAutoAway
             }
             conn.userId = claims.sub;
             conn.tokenGen = claims.gen ?? 0;
+            if (claims.deviceUntil !== undefined) watchDevice(claims.deviceUntil);
+            if (cleaned) return;
             // Только при ПЕРВОМ `identify`: повторный на том же соединении не меняет форму уже идущих событий.
             conn.caps = parseCaps(caps);
             // Подписка на личные изменения до снимка прав закрывает окно пропущенной выдачи.
@@ -607,6 +632,7 @@ export function registerGateway(app: FastifyInstance, idleHandler = markAutoAway
     };
 
     socket.on('message', async (raw: Buffer) => {
+      if (cleaned) return;
       // Oversized frames are abuse regardless of auth state (identify carries only a small JWT).
       if (raw.length > MAX_FRAME_BYTES) return socket.close();
       // Pre-auth frame flood: a socket spamming frames before it identifies is closed.
@@ -712,6 +738,7 @@ export function registerGateway(app: FastifyInstance, idleHandler = markAutoAway
       // per-IP counter (and the online count) double-decrement.
       if (cleaned) return;
       cleaned = true;
+      if (deviceTimer) clearTimeout(deviceTimer);
       if (authTimer) {
         clearTimeout(authTimer);
         authTimer = null;

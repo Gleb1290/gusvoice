@@ -8,6 +8,7 @@ import { create } from 'zustand';
 import type { Channel, Server } from '@gusvoice/shared';
 import type { TabEvent } from './tabSync';
 import * as channel from './channelRules';
+import * as channelNavigation from './channelNavigation';
 import * as conv from './convSyncRules';
 import * as stream from './streamAudioRules';
 import * as history from './historyPage';
@@ -41,8 +42,12 @@ function fixture(raw = source, place?: string, instance: string | null = 'home')
   let onTab: (event: TabEvent) => void = noop;
   const published: TabEvent[] = [];
   const deps: Record<string, unknown> = {
-    zustand: { create }, './api': { api }, './config': { activeInstanceId: () => instance },
+    zustand: { create }, './api': { api },
+    './config': { activeInstanceId: () => instance, instances: () => instance ? [{ id: instance }] : [] },
     './channelRules': channel, './convSyncRules': conv, './streamAudioRules': stream, './historyPage': history,
+    './channelNavigation': channelNavigation,
+    './pendingOpen': { cancelPendingOpen() {} },
+    './unifiedClient': { unifiedClientEnabled: () => false },
     // Беседы — отдельная подсистема: её действия не участвуют ни в одном из трёх серверных переходов.
     './convStore': { createConvActions: () => ({}) },
     './instanceScope': { scopedGetItem: () => null }, './channelPrefs': { markChannelSeen: noop },
@@ -53,7 +58,7 @@ function fixture(raw = source, place?: string, instance: string | null = 'home')
     },
     './hotkeys': { isMobile: () => true }, './sounds': { setCustomSounds: noop, setChannelSounds: noop },
   };
-  const unused = ['./convCacheRules', './dmListRules', './convCache', './nativeUnifiedPush', './tipHints', './toastRules',
+  const unused = ['./connectionRules', './convCacheRules', './dmListRules', './convCache', './nativeUnifiedPush', './tipHints', './toastRules',
     './profilePatch', './voiceCueRules', './voiceSession'];
   for (const id of unused) deps[id] = new Proxy({}, { get(_target, key) { assert.fail(`неожиданное исполнение ${id}.${String(key)}`); } });
   const module = { exports: {} as { useStore: Store } };

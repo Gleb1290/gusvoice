@@ -107,6 +107,11 @@ function useShareChannels(on: boolean): ShareChannel[] {
 }
 
 export function ShareIncoming() {
+  const { instanceEpoch, user } = useStore.getState();
+  const current = () => {
+    const now = useStore.getState();
+    return now.instanceEpoch === instanceEpoch && now.user?.id === user?.id;
+  };
   const [share, setShare] = useState<IncomingShare | null>(null);
   const channels = useShareChannels(!!share);
   const nameOf = usePeerName();
@@ -180,6 +185,7 @@ export function ShareIncoming() {
       const ch = channels.find((c) => c.id === convId);
       const max = ch ? ATTACH_MAX_BYTES : dmAttachMaxBytes();
       const res = await takeFiles(s, max);
+      if (!current()) return;
       const st = useStore.getState();
       st.setSharedIn({ convId, files: res.files, text: s.text });
       // H11 (приёмка 13.10): выбранная беседа открывается ПОВЕРХ того, где был человек (Telegram Android `LaunchActivity.handleIntent`
@@ -195,7 +201,7 @@ export function ShareIncoming() {
           st.setView('server');
           await st.openChannel(ch.id);
         }
-        subscribeToServer(ch.serverId);
+        if (current()) subscribeToServer(ch.serverId);
       } else void st.selectDm(convId).catch(() => {});
       const why = shareSkippedText(res.skipped, s.dropped, max, ATTACH_MAX);
       if (why) toast('warn', why);
@@ -220,11 +226,13 @@ export function ShareIncoming() {
       // Есть канал сервера среди мест — его предел (25 МБ) общий для всех: файлы одни на всех.
       const max = ids.some((id) => channels.some((c) => c.id === id)) ? Math.min(ATTACH_MAX_BYTES, dmAttachMaxBytes()) : dmAttachMaxBytes();
       const res = await takeFiles(s, max);
+      if (!current()) return;
       const why = shareSkippedText(res.skipped, s.dropped, max, ATTACH_MAX);
       if (why) toast('warn', why);
       const targets: ShareTarget[] = ids.map((id) => ({ kind: channels.some((c) => c.id === id) ? 'channel' : 'conv', id }));
       toast('info', ids.length > 1 ? 'Отправляю…' : `Отправляю: ${label(ids[0])}`);
       const out = await sendShareTo(targets, { text: s.text, files: res.files, comment });
+      if (!current()) return;
       const done = out.filter((r) => r.ok).map((r) => label(r.target.id));
       for (const r of out) if (!r.ok) toastError(r.error, `Не отправлено: ${label(r.target.id)}`);
       if (done.length > 0) toast('success', shareDoneText(done));

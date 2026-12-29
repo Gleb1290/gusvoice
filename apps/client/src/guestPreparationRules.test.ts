@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import * as shared from '@gusvoice/shared';
 import * as configRules from './configRules.js';
+import * as connectionRules from './connectionRules.js';
 import type { Instance } from './configRules.js';
 import * as preparationRules from './guestPreparationRules.js';
 import type { InvitePreviewView } from '@gusvoice/shared';
@@ -94,6 +95,8 @@ function guestFixture(initial: Instance[], respond: (path: string, token: string
       updateInstance,
     },
     './configRules': configRules,
+    './connectionRules': connectionRules,
+    './unifiedClient': { unifiedClientEnabled: () => false },
     './instanceSwitch': {},
     './guestPreparationRules': preparationRules,
     './store': { useStore: { getState: () => ({ bumpGuestLinksRev() { calls.push('saved'); } }) } },

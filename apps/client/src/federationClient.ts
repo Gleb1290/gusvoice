@@ -18,6 +18,7 @@ import { api } from './api';
  */
 let known: boolean | null = null;
 let asked = false;
+let revision = 0;
 const subs = new Set<() => void>();
 
 function publish(v: boolean): void {
@@ -33,6 +34,7 @@ function publish(v: boolean): void {
  * держалось на перезапуске приложения при смене инстанса; мягкий переход перезапуска не делает.
  */
 export function resetFederationProbe(): void {
+  revision++;
   asked = false;
   known = null;
   for (const s of subs) s();
@@ -42,10 +44,11 @@ export function resetFederationProbe(): void {
 export function askFederation(): void {
   if (asked) return;
   asked = true;
+  const generation = revision;
   api
-    .instance()
-    .then((info: InstanceInfo) => publish(info.federation === true))
-    .catch(() => publish(false));
+    .instance(true)
+    .then((info: InstanceInfo) => { if (revision === generation) publish(info.federation === true); })
+    .catch(() => { if (revision === generation) publish(false); });
 }
 
 export function useFederationEnabled(): boolean {

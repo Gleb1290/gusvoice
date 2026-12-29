@@ -1,4 +1,5 @@
 import type { User } from '@gusvoice/shared';
+export { memberDisambiguator } from './memberOrigin';
 
 /**
  * Поиск по ростеру участников для ленты сообщений — чистые фабрики без React и стора (просьба Codex 30.09).

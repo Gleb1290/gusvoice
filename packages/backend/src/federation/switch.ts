@@ -78,6 +78,12 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+async function stopFederation() {
+  env.federation.enabled = false;
+  env.federation.dmEnabled = false;
+  federation.stop();
+}
+
 async function apply(panel: PanelSwitch): Promise<void> {
   const enabled = env.federation.envEnabled || panel.enabled;
   const dmEnabled = enabled && (env.federation.envDmEnabled || panel.dmEnabled);
@@ -97,10 +103,18 @@ async function apply(panel: PanelSwitch): Promise<void> {
     env.federation.dmEnabled = dmEnabled;
     // Ошибки ключа `start()` ловит сам и показывает во вкладке («Ключ инстанса не расшифрован…»).
     await federation.start();
+    const identity = federation.identity();
+    if (identity) {
+      try {
+        const { bindServerOrigin } = await import('./serverOrigin.js');
+        await bindServerOrigin(identity.instanceId);
+      } catch (error) {
+        await stopFederation();
+        throw error;
+      }
+    }
   } else if (!enabled && env.federation.enabled) {
-    env.federation.enabled = false;
-    env.federation.dmEnabled = false;
-    federation.stop();
+    await stopFederation();
   } else {
     env.federation.enabled = enabled;
     env.federation.dmEnabled = dmEnabled;

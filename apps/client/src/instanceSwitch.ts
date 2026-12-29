@@ -1,7 +1,10 @@
 import { reloadToken } from './api';
 import { clearBgUnread, syncBgGateways } from './bgGateways';
 import { reloadChannelPrefs } from './channelPrefs';
-import { activeInstanceId, setActiveInstance } from './config';
+import { activeInstanceId, instances, setActiveInstance } from './config';
+import { routeChange, selectedAccount } from './connectionRules';
+import { forgetConnections, unifiedClientEnabled } from './unifiedClient';
+import { forgetHostViews, rememberHostView, restoreHostView } from './hostView';
 import { flushConvCacheNow } from './convCacheWriter';
 import { clearEconomyInFlight } from './economyClient';
 import { resetFederationProbe } from './federationClient';
@@ -43,11 +46,35 @@ import { clearTyping } from './typing';
  * оставить её у покинутого значит получать оттуда уведомления, по которым некуда перейти. Обратная
  * сторона честная: вернувшись домой, человек регистрируется заново.
  */
-export async function switchInstance(localId: string): Promise<void> {
+export async function switchInstance(localId: string, intent: 'select' | 'navigate' = 'select'): Promise<void> {
   if (!localId || localId === activeInstanceId()) return;
-  teardownCurrent(); // 1 — пока прежняя запись ещё активна
-  setActiveInstance(localId); // 2
-  adoptActive(); // 3–5
+  const registry = instances();
+  const next = registry.find((record) => record.id === localId);
+  if (!next) return;
+  if (unifiedClientEnabled()) {
+    const account = useStore.getState().account ?? selectedAccount(registry, activeInstanceId());
+    const action = routeChange(registry, account, next);
+    if (action === 'deny') {
+      // При явном выборе другого профиля можно вернуться прямо в его последнюю
+      // панель. При переходе из списка серверов такое переключение запрещено.
+      const owner = selectedAccount(registry, localId);
+      if (intent !== 'select' || !owner || !next.token ||
+          !registry.some((r) => r.id === owner.localId && !r.guestOf && !!r.token)) return;
+    }
+    if (intent === 'navigate' && action !== 'navigate') return;
+    if (action === 'navigate') {
+      // Маршрут панели меняется отдельно от жизненного цикла профиля, голоса и push.
+      flushConvCacheNow();
+      rememberHostView();
+      disconnectSockets(true);
+      setActiveInstance(localId);
+      adoptActive(true);
+      return;
+    }
+  }
+  teardownCurrent();
+  setActiveInstance(localId);
+  adoptActive();
 }
 
 /**
@@ -78,15 +105,17 @@ function teardownCurrent(): void {
   // Беседы прежнего инстанса сбросит `switchedInstance`: незаписанное последней секунды (черновик, неотправленное) —
   // на диск сейчас, его ключом, иначе при возврате его нет.
   flushConvCacheNow();
+  forgetHostViews();
   stopGameActivity();
   stopPushRegistration();
   disconnectSockets();
+  if (unifiedClientEnabled()) forgetConnections();
   // Фоновые шлюзы не гасим (01.10): `syncBgGateways` в `adoptActive` сам закроет шлюз записи, ставшей активной, и
   // откроет шлюз покинутой. Раньше их гасили все разом, и значки остальных групп моргали на каждом переходе.
 }
 
 /** Шаги 3–5: принять активную запись как свою. */
-function adoptActive(): void {
+function adoptActive(withinAccount = false): void {
   // Токен и новое поколение запросов: ответы прежнего инстанса с этого мгновения выбрасываются.
   reloadToken();
   // Кеши, чьи ключи принадлежат инстансу (каналы, люди, серверы).
@@ -98,8 +127,11 @@ function adoptActive(): void {
   // 🔴 Гасим счётчики записи, КУДА пришли, до того как поднимется её основной шлюз: иначе значок
   // «5 непрочитанных» висел бы на сервере, который человек уже открыл, до следующего сообщения.
   const active = activeInstanceId();
+  const view = withinAccount && active ? restoreHostView(active) : null;
   if (active) clearBgUnread(active);
-  syncBgGateways(active);
+  syncBgGateways(active, useStore.getState().voice?.instanceId);
   // Стор и новый заход в загрузку — эффект `App` на `instanceEpoch`.
-  useStore.getState().switchedInstance();
+  if (withinAccount) useStore.getState().switchedInstance('navigate');
+  else useStore.getState().switchedInstance();
+  if (view) useStore.setState(view);
 }

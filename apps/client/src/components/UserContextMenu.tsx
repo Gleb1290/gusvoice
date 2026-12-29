@@ -9,7 +9,7 @@ import { useStore } from '../store';
 import { toastError } from '../toast';
 import { Avatar } from './Avatar';
 import { GuestLine, guestHomeLabel, useGuestHome } from './GuestMark';
-import { dmBlockText, dmPeerHome, peerPresenceShown, serverFedDm } from '../dmRules';
+import { dmBlockText, dmPeerHome, memberAddress, peerPresenceShown, serverFedDm } from '../dmRules';
 import { clearEvidence, useEvidence } from '../reportEvidence';
 import { toast } from '../toast';
 import { AvatarZoom } from './AvatarZoom';
@@ -36,6 +36,8 @@ export type UserMenuTarget = {
   name: string;
   avatarUrl?: string | null;
   participant?: Participant | null; // live participant, if they're in voice with you (enables connection info)
+  /** Хост живой комнаты при открытии меню. Обычная карточка участника остаётся на просмотренном хосте. */
+  voiceInstanceId?: string | null;
   voiceChannelId?: string | null; // the voice channel the target is currently in → enables moderation
   /** Сервер, на котором открыли меню пользователя. */
   activityServerId?: string;
@@ -54,20 +56,52 @@ export type UserMenuTarget = {
  * (and optionally a ••• button), and render `menu` somewhere in the same tree.
  */
 export function useUserMenu() {
-  const [state, setState] = useState<{ pos: MenuPos; target: UserMenuTarget; view: 'menu' | 'profile' } | null>(null);
+  const epoch = useStore((s) => s.instanceEpoch);
+  const currentSite = useStore((s) => s.currentSite);
+  const [state, setState] = useState<{ pos: MenuPos; target: UserMenuTarget; view: 'menu' | 'profile'; epoch: number } | null>(null);
   /** `view: 'profile'` — сразу карточка профиля (нажатие на аватар или имя в ленте, #212), иначе меню. */
   const open = (e: ReactMouseEvent, target: UserMenuTarget, view: 'menu' | 'profile' = 'menu') => {
     e.preventDefault();
     e.stopPropagation();
-    setState({ pos: { x: e.clientX, y: e.clientY }, target, view });
+    setState({ pos: { x: e.clientX, y: e.clientY }, target, view, epoch });
   };
   /** То же без события мыши — точка задана зовущим (пункт меню «⋮» шапки беседы, клавиатура); на телефоне — всё равно лист. */
   const openAt = (pos: MenuPos, target: UserMenuTarget, view: 'menu' | 'profile' = 'menu') =>
-    setState({ pos, target, view });
-  const menu = state ? (
+    setState({ pos, target, view, epoch });
+  const menu = !state || state.epoch !== epoch ? null : state.target.voiceInstanceId && state.target.voiceInstanceId !== currentSite?.().id ? (
+    <RoomMemberMenu key={state.target.userId} target={state.target} pos={state.pos} onClose={() => setState(null)} />
+  ) : (
     <UserContextMenu target={state.target} pos={state.pos} initialView={state.view} onClose={() => setState(null)} />
-  ) : null;
-  return { open, openAt, menu };
+  );
+  const addressOf = (person: Parameters<typeof memberAddress>[0]) => memberAddress(person, currentSite?.().domain);
+  return { open, openAt, menu, addressOf };
+}
+
+function RoomMemberMenu({ target, pos, onClose }: { target: UserMenuTarget; pos: MenuPos; onClose: () => void }) {
+  const { userId, voiceInstanceId, voiceChannelId } = target;
+  const audio = useUserAudio(userId, voiceInstanceId);
+  const [person, setPerson] = useState<Awaited<ReturnType<typeof import('../memberDirect').voiceMember>> | null>();
+  const [connection, setConnection] = useState(false);
+  useEffect(() => {
+    let active = true;
+    if (!voiceInstanceId || !voiceChannelId || target.bot) { setPerson(null); return; }
+    void import('../memberDirect').then((m) => m.voiceMember(userId, voiceInstanceId, voiceChannelId))
+      .then((result) => { if (active) setPerson(result); })
+      .catch(() => { if (active) setPerson(null); });
+    return () => { active = false; };
+  }, [userId, voiceInstanceId, voiceChannelId, target.bot]);
+  return <ContextMenu pos={pos} onClose={onClose} width={300}>
+    <MenuItem icon="user" label={person?.name ?? target.name}
+      sub={person ? person.address : person === null ? 'Адрес не подтверждён' : 'Проверяем адрес…'} />
+    {!target.bot && <MenuItem icon="mail" label="Написать в ЛС" disabled={!person}
+      onClick={() => { if (person) { onClose(); void person.open().catch(toastError); } }} />}
+    <MenuItem icon={audio.muted ? 'volume' : 'volume-off'} label={audio.muted ? 'Включить звук' : 'Заглушить для себя'}
+      onClick={() => audio.toggleMuted()} />
+    <input type="range" min={0} max={MAX_VOLUME} step={0.01} value={audio.volume} aria-label="Громкость участника"
+      onChange={(e) => audio.setVolume(Number(e.target.value))} />
+    {target.participant && <MenuItem icon="activity" label="Инфо о подключении" onClick={() => setConnection(!connection)} />}
+    {connection && target.participant && <ConnectionView p={target.participant} name={target.name} avatarUrl={target.avatarUrl} />}
+  </ContextMenu>;
 }
 
 /**
@@ -383,9 +417,10 @@ function ProfileCard({
   const dmHome = useStore((s) => dmPeerHome(s.dms, target.userId));
   const lineHome = guestHome ?? dmHome; // Э4: у человека из ЛС инстанс — из записи беседы
   const seen = lastSeen ? lastSeenLabel(lastSeen, new Date(), true, status) : null;
-  // Запрет личек двусторонний (§5.8): гостю закрыта переписка и с местными, поэтому спрашиваем
-  // правило, а не одно лишь «гость ли собеседник».
-  const dmBlocked = dmBlockText(useStore((s) => s.user?.homeInstance), guestHome, useStore((s) => serverFedDm(s.serverFeatures)));
+  const domain = useStore((s) => s.currentSite?.().domain);
+  const blocked = useStore((s) => s.blockedUsers.some((u) => u.id === target.userId));
+  const route = dmBlockText(useStore((s) => s.user?.homeInstance), lineHome, useStore((s) => serverFedDm(s.serverFeatures)), true);
+  const dmBlocked = blocked ? 'Сначала разблокируйте участника.' : route;
   // Кружок обрезает картинку, а прийти в профиль могут именно ради неё. Открываем ровно то, что
   // человек тут видит: анимацию, когда она показана, иначе обычный аватар. Выключивший анимацию
   // не должен получить её через просмотрщик — выключатель бережёт трафик, а не только глаза.
@@ -423,7 +458,7 @@ function ProfileCard({
             </span>
           )}
         </div>
-        {username && <div className="pcard-handle">@{username}</div>}
+        {username && <div className="pcard-handle">{memberAddress({ username, homeInstance: lineHome }, domain)}</div>}
         {/* «В сети» / «был(а) вчера в 21:05» (С1, `lastseen1`) — полная форма, как в профиле Telegram Desktop (`OnlineTextFull`). */}
         {seen && <div className="pcard-handle pcard-seen">{seen}</div>}
         {/* Откуда человек — сразу под @ником: в карточку приходят смотреть на человека, и «он с
@@ -543,11 +578,13 @@ export function UserContextMenu({
   }, [settingsOpen]);
   const pushMutedDmUsers = useStore((s) => s.pushMutedDmUsers);
   const setPushMuted = useStore((s) => s.setPushMuted);
-  const audio = useUserAudio(target.userId);
+  const audio = useUserAudio(target.userId, target.voiceInstanceId);
   // Громкость и «Заглушить для себя» — только для того, кто сейчас в голосе (C3): в текстовой группе им делать нечего.
   const inVoicePresence = useStore((s) => Object.values(s.presence).some((l) => l.some((v) => v.userId === target.userId)));
   // Гость ли человек — из общего ростера; по этому же полю решается, предлагать ли ему личку.
-  const menuGuestHome = useGuestHome()(target.userId);
+  const domain = useStore((s) => s.currentSite?.().domain);
+  const dmHome = useStore((s) => dmPeerHome(s.dms, target.userId));
+  const menuGuestHome = useGuestHome()(target.userId) ?? dmHome;
   // Э1 (`fedm1`): человеку другого инстанса — «Написать в ЛС» через его дом (отказ скажет сервер словами).
   const menuFedDm = useStore((s) => serverFedDm(s.serverFeatures));
   // Контакты (08.10, `contacts1`): только между своими людьми инстанса — гостю и с гостем пунктов нет (сервер ответит 400/403).
@@ -724,7 +761,8 @@ export function UserContextMenu({
     !role.isEveryone && !role.isGuests && !role.managedBotId
     && role.membersCanAssign && bootstrap.member.roleIds.includes(role.id));
   const pushMuted = pushMutedDmUsers.includes(target.userId);
-  const peerBlocked = useStore((s) => fromProfile && s.blockedUsers.some((u) => u.id === target.userId));
+  const peerBlocked = useStore((s) => s.blockedUsers.some((u) => u.id === target.userId));
+  const dmReason = peerBlocked ? 'Сначала разблокируйте участника.' : dmBlockText(me?.homeInstance, menuGuestHome, menuFedDm, true);
   async function switchBlock() {
     const user = {
       id: target.userId,
@@ -1095,7 +1133,8 @@ export function UserContextMenu({
         }
         status={dot}
         name={target.name}
-        sub={username ? `@${username}` : isSelf ? 'это вы' : dot === 'away' ? AWAY_TEXT : online ? 'в сети' : 'не в сети'}
+        sub={username ? memberAddress({ username, homeInstance: menuGuestHome }, domain)
+          : isSelf ? 'это вы' : dot === 'away' ? AWAY_TEXT : online ? 'в сети' : 'не в сети'}
       />
 
       {customStatus && (
@@ -1185,12 +1224,10 @@ export function UserContextMenu({
           <MenuDivider />
           {p && <MenuItem icon="activity" label="Инфо о подключении" onClick={() => setView('connection')} />}
           {!fromProfile && <MenuItem icon="user" label="Профиль" onClick={() => setView('profile')} />}
-          {/* Гостю пункта нет: `POST /dm` с ним отвечает `federation.dm_unavailable` (§5.8), и пункт
-              меню, который всегда кончается отказом, — это обещание, которого мы не держим.
-              ⚠️ Смотрим на ОБЕ стороны: гостю закрыта личка и с местными, а раньше условие знало
-              только про собеседника, и у гостя пункт оставался на месте. */}
-          {!fromProfile && !dmBlockText(me?.homeInstance, menuGuestHome, menuFedDm) && (
-            <MenuItem icon="mail" label="Написать в ЛС" onClick={() => run(() => openDmWith(target.userId))} />
+          {/* Гостю открываем диалог через его дом. В меню оставляем причину отказа у самой кнопки. */}
+          {!fromProfile && (
+            <MenuItem icon="mail" label="Написать в ЛС" disabled={!!dmReason} sub={dmReason}
+              onClick={() => !dmReason && run(() => openDmWith(target.userId))} />
           )}
           {target.bot && renderBotListening?.(target, true)}
           {/* Контакты (`contacts1`), как меню профиля Telegram: «Добавить в контакты» или «Изменить» / «Удалить контакт». */}
@@ -1217,9 +1254,9 @@ export function UserContextMenu({
           <MenuItem
             icon="at"
             label="Упомянуть"
-            onClick={() => run(() => requestMention(username ?? target.name))}
+            onClick={() => run(() => requestMention(menuGuestHome?.domain && username ? `${username}@${menuGuestHome.domain}` : username ?? target.name))}
           />
-          {!fromProfile && (
+          {!fromProfile && !me?.homeInstance && (
             <MenuItem
               icon={pushMuted ? 'bell' : 'bell-off'}
               label={pushMuted ? 'Включить пуши от него' : 'Отключить пуши от него'}
@@ -1230,7 +1267,7 @@ export function UserContextMenu({
           )}
           {/* «Заблокировать» — в «⋮» профиля, как у Telegram (`ProfileActivity`, пункт `block_contact`); то же окно и тот же вызов,
               что у шапки беседы (`DmChatView.switchDmBlock` — отсюда не импортируется: беседа сама импортирует это меню). */}
-          {fromProfile && (
+          {fromProfile && (!me?.homeInstance || peerBlocked) && (
             <MenuItem
               icon="ban"
               label={peerBlocked ? 'Разблокировать' : 'Заблокировать'}

@@ -12,7 +12,7 @@ import { useStore, voiceIsHere } from '../store';
 import { toastError } from '../toast';
 import { Avatar } from './Avatar';
 import { BotActivityLine } from './BotActivityLine';
-import { GuestMark, useGuestHome } from './GuestMark';
+import { GuestMark, useMemberAddress } from './GuestMark';
 import { CrownMark, crownGlow, useCrownId } from './Crown';
 import { hintsFor } from '../tipHints';
 import { useAltHeld, useTip } from '../tipGesture';
@@ -74,7 +74,7 @@ export function ChannelSidebar({ onCompactChange, roster, intro }: {
   const tipHints = useStore((s) => s.tipHints);
   // Анимация аватара: одна подписка на компонент, годная внутри `map` (хук туда нельзя).
   const animatedOf = useAnimatedAvatarUrl();
-  const guestHomeOf = useGuestHome();
+  const addressOf = useMemberAddress();
   const currentChannelId = useStore((s) => s.currentChannelId);
   const mobilePane = useStore((s) => s.mobilePane);
   const setServerListOpen = useStore((s) => s.setServerListOpen);
@@ -509,7 +509,7 @@ export function ChannelSidebar({ onCompactChange, roster, intro }: {
                   {isBot && (
                     <span className="pname voice-bot-name">
                       <span className={`voice-participant-name${crownGlow(p.userId === crownId)}`}>
-                        {pname}<GuestMark home={guestHomeOf(p.userId)} size={10} />
+                        {pname}<GuestMark address={addressOf(p.userId)} line />
                         <span className="bot-tag" title="Это бот: им управляет программа его владельца">БОТ</span>
                       </span>
                       <BotActivityLine botId={p.userId} serverId={serverId} chatId={c.id} variant="voice" />
@@ -531,7 +531,7 @@ export function ChannelSidebar({ onCompactChange, roster, intro }: {
                           {pname}
                         </span>
                       ) : pname}
-                      {!isGuest && <GuestMark home={guestHomeOf(p.userId)} size={10} />}
+                      {!isGuest && <GuestMark address={addressOf(p.userId)} line />}
                     </span>
                   )}
                   {/* 🔴 Слот нулевой ширины СРАЗУ после ника: `.pname` растягивается, поэтому слот

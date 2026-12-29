@@ -1,6 +1,7 @@
-import type { PresenceStatus } from '@gusvoice/shared';
+import type { PresenceStatus, User } from '@gusvoice/shared';
 import { useState } from 'react';
-import { api } from '../api';
+import { saveAccountStatus, useAccountProfile } from '../accountProfile';
+import { noteManualStatusChange } from '../afk';
 import { activeInstanceId, instances } from '../config';
 import { adminTarget } from '../configRules';
 import { openOwnAdmin } from '../instanceSwitch';
@@ -25,9 +26,19 @@ import { UserContextMenu } from './UserContextMenu';
  * (кнопка «Изменить» ведёт в настройки). `UserContextMenu` упоминается только при открытом профиле.
  */
 export function MobileProfile() {
-  const user = useStore((s) => s.user);
+  const active = useStore((s) => s.user);
+  if (!active) return null;
+  return active.homeInstance ? <AccountProfile active={active} /> : <Profile user={active} ready />;
+}
+
+function AccountProfile({ active }: { active: User }) {
+  const { user, home, ready } = useAccountProfile();
+  const offline = { ...active, displayName: home?.displayName ?? active.displayName, avatarUrl: home?.avatarUrl ?? null };
+  return <Profile key={home?.id} user={user ?? offline} ready={ready} visiting />;
+}
+
+function Profile({ user, ready, visiting }: { user: User; ready: boolean; visiting?: boolean }) {
   const animatedOn = useAnimatedAvatarsEnabled();
-  const setAuth = useStore((s) => s.setAuth);
   const setSettingsOpen = useStore((s) => s.setSettingsOpen);
   const setMobileProfileOpen = useStore((s) => s.setMobileProfileOpen);
   const logout = useStore((s) => s.logout);
@@ -35,11 +46,10 @@ export function MobileProfile() {
   const [busy, setBusy] = useState(false);
   const [selfProfile, setSelfProfile] = useState(false);
 
-  if (!user) return null;
-
   // Та же развилка, что у кнопки в рейле (`adminTarget`, 23.09): стоя гостем у соседа, вход в админку
   // своего инстанса не пропадает, а ведёт домой.
   const admin = adminTarget(instances(), activeInstanceId(), !!user.superAdmin);
+  const openProfile = () => visiting ? setSettingsOpen(true, 'profile') : setSelfProfile(true);
   const custom = user.customStatus;
   const statusLine = custom?.text
     ? `${custom.emoji ? `${custom.emoji} ` : ''}${custom.text}`
@@ -47,10 +57,11 @@ export function MobileProfile() {
 
   async function pickStatus(status: PresenceStatus) {
     setStatusSheet(false);
-    if (user!.status === status || busy) return;
+    if (!ready || user.status === status || busy) return;
     setBusy(true);
     try {
-      setAuth(await api.setStatus({ status }));
+      noteManualStatusChange();
+      await saveAccountStatus({ status });
     } catch (e) {
       toastError(e);
     } finally {
@@ -67,18 +78,18 @@ export function MobileProfile() {
           role="button"
           tabIndex={0}
           aria-label="Мой профиль"
-          onClick={() => setSelfProfile(true)}
+          onClick={openProfile}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
-              setSelfProfile(true);
+              openProfile();
             }
           }}
         >
           <span className="prof-card-ava">
             <Avatar
               url={user.avatarUrl}
-              animatedUrl={animatedOn ? user.animatedAvatarUrl : undefined}
+              animatedUrl={animatedOn && ready ? user.animatedAvatarUrl : undefined}
               name={user.displayName}
               size={64}
             />
@@ -87,7 +98,7 @@ export function MobileProfile() {
             <div className="prof-name-row">
               <span className="prof-name">{user.displayName}</span>
             </div>
-            <div className="prof-handle">@{user.username}</div>
+            <div className="prof-handle">{ready ? '@' + user.username : 'Мой аккаунт'}</div>
           </div>
         </div>
 
@@ -95,9 +106,9 @@ export function MobileProfile() {
             (Telegram `TextCell`); группы разделяет полоса фона, как у `ShadowSectionCell`. */}
         <div className="prof-group">
           {/* Быстрый статус присутствия. */}
-          <button type="button" className="prof-row" onClick={() => setStatusSheet(true)}>
-            <StatusDot status={user.status} size={12} />
-            <span className="prof-row-label">{statusLine}</span>
+          <button type="button" className="prof-row" disabled={!ready} onClick={() => setStatusSheet(true)}>
+            <StatusDot status={ready ? user.status : 'offline'} size={12} />
+            <span className="prof-row-label">{ready ? statusLine : 'Нет связи с учёткой. Статус недоступен.'}</span>
           </button>
         </div>
 
@@ -144,7 +155,7 @@ export function MobileProfile() {
         />
       )}
 
-      {statusSheet && (
+      {statusSheet && ready && (
         <BottomSheet title="Статус" onClose={() => setStatusSheet(false)}>
           {STATUS_OPTIONS.map((s) => (
             <button

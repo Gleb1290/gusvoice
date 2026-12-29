@@ -174,12 +174,16 @@ export function serializeUser(u: UserRow, viewerId?: string): User {
 
 export function serializeServer(s: {
   id: string;
+  originInstanceId?: string | null;
   name: string;
   iconUrl: string | null;
   ownerId: string;
   createdAt: Date;
 }): Server {
-  return { id: s.id, name: s.name, iconUrl: s.iconUrl, ownerId: s.ownerId, createdAt: s.createdAt.toISOString() };
+  return {
+    id: s.id, name: s.name, iconUrl: s.iconUrl, ownerId: s.ownerId, createdAt: s.createdAt.toISOString(),
+    ...(s.originInstanceId && { originInstanceId: s.originInstanceId }),
+  };
 }
 
 export function serializeCategory(c: { id: string; serverId: string; name: string; position: number }): Category {

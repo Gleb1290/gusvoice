@@ -1,7 +1,11 @@
 import { useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useConfirmDialog } from '../confirm';
+import { currentCallHome } from '../callFed';
+import { sameCallHome } from '../callHomeRules';
+import { useCall } from '../callStore';
 import { useFocusTrap } from '../focusTrap';
+import { useStore } from '../store';
 import { CallLayer, type CallOverlayProps } from './CallLayer';
 import './voiceControls.css';
 
@@ -43,5 +47,9 @@ function CallOverlay({ phone, focus, incomingBanner, routePicker, children }: Ca
 }
 
 export function CallLayerContainer() {
+  // При смене аккаунта не выводим предыдущий звонок даже в кадре до очистки родительского компонента.
+  const home = useCall((s) => s.home);
+  useStore((s) => s.instanceEpoch);
+  if (home && !sameCallHome(home, currentCallHome())) return null;
   return <CallLayer overlay={CallOverlay} />;
 }

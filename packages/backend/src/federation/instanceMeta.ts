@@ -159,5 +159,9 @@ export async function setFederationPaused(paused: boolean): Promise<InstanceMeta
       target: instanceSettings.key,
       set: { value: meta as unknown as Record<string, unknown>, updatedAt: new Date() },
     });
+  if (paused && !current.paused) {
+    const { suspendExternalSessions } = await import('./guestRevocation.js');
+    await suspendExternalSessions();
+  }
   return meta;
 }

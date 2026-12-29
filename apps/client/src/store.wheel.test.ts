@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { create } from 'zustand';
 import type { WheelRoundDto, WheelSnapshotDto } from '@gusvoice/shared';
 import * as channel from './channelRules';
+import * as channelNavigation from './channelNavigation';
 import * as conv from './convSyncRules';
 import * as stream from './streamAudioRules';
 import * as history from './historyPage';
@@ -44,11 +45,14 @@ function fixture(raw = source): Module {
   const deps: Record<string, unknown> = {
     zustand: { create }, './api': { api: fail('api') }, './config': { activeInstanceId: () => 'home' },
     './channelRules': channel, './convSyncRules': conv, './streamAudioRules': stream, './historyPage': history,
+    './channelNavigation': channelNavigation,
+    './pendingOpen': { cancelPendingOpen() {} },
+    './unifiedClient': { unifiedClientEnabled: () => false },
     './convStore': { createConvActions: () => ({}) }, './instanceScope': { scopedGetItem: () => null },
     './channelPrefs': { markChannelSeen: noop }, './lastPlace': {}, './tabSync': {},
     './hotkeys': { isMobile: () => false }, './sounds': {},
   };
-  for (const id of ['./convCacheRules', './dmListRules', './convCache', './nativeUnifiedPush', './tipHints',
+  for (const id of ['./connectionRules', './convCacheRules', './dmListRules', './convCache', './nativeUnifiedPush', './tipHints',
     './toastRules', './profilePatch', './voiceCueRules', './voiceSession']) deps[id] = fail(id);
   class TestDate extends Date {
     constructor(value?: string | number | Date) { super(value === undefined ? NOW : value instanceof Date ? value.getTime() : value); }

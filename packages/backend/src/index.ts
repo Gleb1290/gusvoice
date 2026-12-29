@@ -39,6 +39,7 @@ import { registerGuestPushHandlers } from './federation/guestPush.js';
 import { federation, startFederationAlerts, startFederationKeyRotation } from './federation/instance.js';
 import { onFederationSwitch, startFederationSwitch } from './federation/switch.js';
 import { federationDmGate, federationGate } from './federation/gate.js';
+import { federationDeviceRoutes } from './federation/deviceRuntime.js';
 import { federationSwitchRoutes } from './routes/federationSwitch.js';
 import { registerInstanceMetaHandler } from './federation/instanceMeta.js';
 import { startOutboxWorker } from './federation/outbox.js';
@@ -107,6 +108,8 @@ import { onBlockChange } from './blocks.js';
 import { blockRoutes } from './routes/blocks.js';
 import { contactRoutes } from './routes/contacts.js';
 import { roleRoutes } from './routes/roles.js';
+import { externalPolicyRoutes } from './routes/externalPolicy.js';
+import { memberAddressRoutes } from './routes/memberAddress.js';
 import { serverRoutes } from './routes/servers.js';
 import { soundboardRoutes } from './routes/soundboard.js';
 import { soundRoutes } from './routes/sounds.js';
@@ -195,6 +198,7 @@ await app.register(
     await api.register(userRoutes);
     await api.register(steamRoutes);
     await api.register(serverRoutes);
+    await api.register(memberAddressRoutes);
     await api.register(channelRoutes);
     await api.register(messageRoutes);
     // Входящие вебхуки (#24): управление под входом + приём `POST /api/webhooks/:id/:token` без входа (`routes/webhooks.ts`).
@@ -224,6 +228,7 @@ await app.register(
     await api.register(blockRoutes);
     await api.register(contactRoutes);
     await api.register(roleRoutes);
+    await api.register(externalPolicyRoutes);
     await api.register(voiceRoutes);
     await api.register(inviteRoutes);
     await api.register(voiceGuestRoutes);
@@ -257,6 +262,7 @@ await app.register(
     await api.register(async (fed) => {
       fed.addHook('onRequest', federationGate);
       await fed.register(federationRoutes);
+      await fed.register(federationDeviceRoutes);
     });
     // Тумблеры федерации во вкладке админки (#224) — отвечают и при выключенной федерации, иначе её нечем включить.
     await api.register(federationSwitchRoutes);

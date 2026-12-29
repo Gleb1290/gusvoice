@@ -5,10 +5,9 @@ import { z } from 'zod';
 import { requireAuth } from '../auth.js';
 import { db } from '../db/index.js';
 import { memberChanged } from '../memberEvents.js';
-import { bans, invites, memberRoles, serverFederationExclusions, serverMembers, servers, users } from '../db/schema.js';
-import { inviteRefusalForGuest } from '../federation/guestRules.js';
+import { bans, federationLinks, instanceBans, invites, memberRoles, serverFederationExclusions, serverMembers, servers, users } from '../db/schema.js';
+import { banActive, inviteRefusalForGuest } from '../federation/guestRules.js';
 import { announceMembership } from '../federation/guestMembership.js';
-import { instanceBanFor } from '../federation/instanceBan.js';
 import { FED_ERRORS, FED_MEMBERSHIP_STATES, type InviteScopeView } from '@gusvoice/shared';
 import { env } from '../env.js';
 import { listLinks } from '../federation/links.js';
@@ -22,7 +21,52 @@ import { buildBootstrap } from './servers.js';
 import { inviteLockRemaining, recordInviteFailure } from '../inviteGuard.js';
 import { clientIp } from '../authGuard.js';
 import { isInviteSpent } from '../inviteRules.js';
-import { inviteLockMessage, invitePreview, lookupInviteGuarded, type InviteLookupDeps } from '../inviteLookup.js';
+import { inviteLockMessage, invitePreview, lookupInviteGuarded, usableInvite, type InviteLookupDeps } from '../inviteLookup.js';
+
+type Reader = Pick<typeof db, 'select'>;
+
+/** Сверка на самой площадке. Нужна строка членства именно этой учётки,
+ * даже если администратор может открыть сервер без вступления. */
+async function inviteActor(query: Reader, userId: string, serverId: string) {
+  const [row] = await query.select({
+    guest: { id: users.id, homeInstanceId: users.homeInstanceId, homeUserId: users.homeUserId },
+    state: serverMembers.state,
+    banned: bans.userId,
+    deletedAt: users.deletedAt,
+  }).from(users)
+    .leftJoin(serverMembers, and(eq(serverMembers.userId, users.id), eq(serverMembers.serverId, serverId)))
+    .leftJoin(bans, and(eq(bans.userId, users.id), eq(bans.serverId, serverId)))
+    .where(eq(users.id, userId)).limit(1);
+  const home = row?.guest.homeInstanceId ?? null;
+  const homeUserId = row?.guest.homeUserId;
+  const active = row?.state === FED_MEMBERSHIP_STATES.active;
+  const returning = !!home && row?.state === FED_MEMBERSHIP_STATES.removed;
+  let refusal: string | null = null;
+  if (!row || row.deletedAt) refusal = 'invalid invite';
+  else if (row.banned) refusal = 'вы забанены на этом сервере';
+  else if (row.state && !active && !returning) refusal = FED_ERRORS.serverClosed;
+  else if (home) {
+    if (!env.federation.enabled || !homeUserId) refusal = FED_ERRORS.serverClosed;
+    else {
+      const [link] = await query.select({ state: federationLinks.state }).from(federationLinks)
+        .where(eq(federationLinks.instanceId, home)).limit(1);
+      const [ban] = await query.select({ expiresAt: instanceBans.expiresAt, removedAt: instanceBans.removedAt })
+        .from(instanceBans).where(and(eq(instanceBans.homeInstanceId, home), eq(instanceBans.homeUserId, homeUserId))).limit(1);
+      if (banActive(ban ?? null, Date.now())) refusal = FED_ERRORS.banned;
+      else if (link?.state === 'paused' || (await readInstanceMeta(query)).paused) refusal = FED_ERRORS.paused;
+      else if (link?.state !== 'active') refusal = FED_ERRORS.serverClosed;
+    }
+  }
+  return { home, active, refusal, returning, guest: row?.guest };
+}
+
+async function excludedFor(query: Reader, serverId: string, instanceId: string) {
+  const [excluded] = await query.select({ id: serverFederationExclusions.instanceId })
+    .from(serverFederationExclusions)
+    .where(and(eq(serverFederationExclusions.serverId, serverId), eq(serverFederationExclusions.instanceId, instanceId)))
+    .limit(1);
+  return !!excluded;
+}
 
 /** Замок перебора и поиск кода — общие у чтения и вступления (`inviteLookup.ts`). */
 const inviteLookupDeps: InviteLookupDeps<typeof invites.$inferSelect> = {
@@ -123,25 +167,13 @@ export async function inviteRoutes(app: FastifyInstance): Promise<void> {
           const [server] = await db.select().from(servers).where(eq(servers.id, serverId)).limit(1);
           return server ?? null;
         },
-        homeOf: async (userId) => {
-          const [me] = await db.select({ home: users.homeInstanceId }).from(users).where(eq(users.id, userId)).limit(1);
-          return me?.home ?? null;
-        },
-        excludedFor: async (serverId, instanceId) => {
-          const [excluded] = await db
-            .select()
-            .from(serverFederationExclusions)
-            .where(
-              and(eq(serverFederationExclusions.serverId, serverId), eq(serverFederationExclusions.instanceId, instanceId)),
-            )
-            .limit(1);
-          return Boolean(excluded);
-        },
+        homeOf: (userId, serverId) => inviteActor(db, userId, serverId),
+        excludedFor: (serverId, instanceId) => excludedFor(db, serverId, instanceId),
         now: () => Date.now(),
       },
       { userId: req.user!.sub, ip: clientIp(req), code },
     );
-    return reply.code(res.status).send(res.body);
+    return reply.header('Cache-Control', 'no-store').code(res.status).send(res.body);
   });
 
   // Revoke an invite — the inviter, or anyone with CREATE_INVITE on its server.
@@ -168,117 +200,57 @@ export async function inviteRoutes(app: FastifyInstance): Promise<void> {
     const found = await lookupInviteGuarded(inviteLookupDeps, { userId, ip, code });
     if (found.kind === 'locked') return reply.code(429).send({ error: inviteLockMessage(found.retryS) });
     if (found.kind === 'missing') return reply.code(404).send({ error: 'invalid invite' });
-    const invite = found.invite;
-    // 🔴 Счётчик промахов обнуляется только при НАСТОЯЩЕМ вступлении (ниже), а не на любом найденном
-    // коде (ревью #195 п. 3): свой собственный код иначе сбрасывал бы блокировку перебора без конца.
-    if (isInviteSpent(invite, Date.now())) return reply.code(410).send({ error: 'invite expired' });
-
-    const [banned] = await db
-      .select()
-      .from(bans)
-      .where(and(eq(bans.serverId, invite.serverId), eq(bans.userId, userId)))
-      .limit(1);
-    if (banned) return reply.code(403).send({ error: 'вы забанены на этом сервере' });
-
-    /**
-     * Гость с другого инстанса (#139, F3, §5.5) — ему той же ссылки МАЛО.
-     *
-     * 🔴 Проверка стоит на ХОСТЕ, а не на клиенте и не на его доме: дом чужой, и верить ему решение
-     * «пускать ли на наш сервер» нельзя в принципе. Здесь же и бессрочная ссылка (требование 13), и
-     * галочка федеративного доступа, и исключение по связке — одним правилом (`inviteRefusalForGuest`),
-     * тем же, по которому отвечает предпросмотр: два правила разошлись бы, и разошлись бы молча.
-     */
-    const [me] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-    const guestHome = me?.homeInstanceId ?? null;
-    const [inviteServer] = await db.select().from(servers).where(eq(servers.id, invite.serverId)).limit(1);
-    if (guestHome) {
-      /**
-       * Запрет на инстанс (§5.11) проверяется ДО ссылки: человеку закрыт вход целиком, и годная
-       * ссылка этого не отменяет. Сессия у него могла остаться с прошлого раза — она и приведёт
-       * его сюда.
-       */
-      if (me?.homeUserId && (await instanceBanFor(guestHome, me.homeUserId))) {
-        return reply.code(403).send({ error: FED_ERRORS.banned });
+    // Защита от перебора уже пройдена. Под блокировкой заново читаем
+    // лимит и членство, чтобы две вкладки не списали одно приглашение дважды.
+    const result = await db.transaction(async (tx) => {
+      const [invite] = await tx.select().from(invites).where(eq(invites.code, code)).for('update').limit(1);
+      if (!invite || invite.serverId !== found.invite.serverId) return { status: 404, error: 'invalid invite' } as const;
+      const { serverId } = invite;
+      const actor = await inviteActor(tx, userId, serverId);
+      if (actor.refusal) return { status: 403, error: actor.refusal } as const;
+      const now = Date.now();
+      const usable = usableInvite(invite, actor, now);
+      if (!usable) return { status: 410, error: 'invite expired' } as const;
+      if (actor.home) {
+        const [server] = await tx.select({ federatedAccess: servers.federatedAccess })
+          .from(servers).where(eq(servers.id, serverId)).limit(1);
+        const refusal = inviteRefusalForGuest({
+          invite: usable, server: server ?? null,
+          excludedForLink: await excludedFor(tx, serverId, actor.home), now,
+        });
+        if (refusal) return { status: 403, error: refusal } as const;
       }
-      const [excluded] = await db
-        .select()
-        .from(serverFederationExclusions)
-        .where(
-          and(
-            eq(serverFederationExclusions.serverId, invite.serverId),
-            eq(serverFederationExclusions.instanceId, guestHome),
-          ),
-        )
-        .limit(1);
-      const refusal = inviteRefusalForGuest({
-        invite,
-        server: inviteServer ?? null,
-        excludedForLink: Boolean(excluded),
-        now: Date.now(),
-      });
-      if (refusal) return reply.code(403).send({ error: refusal });
-    }
-
-    const [existing] = await db
-      .select()
-      .from(serverMembers)
-      .where(and(eq(serverMembers.serverId, invite.serverId), eq(serverMembers.userId, userId)))
-      .limit(1);
-    if (!existing) {
-      await db
-        .insert(serverMembers)
-        .values({
-          serverId: invite.serverId,
-          userId,
-          // Как вошёл и кто позвал: по этому дом покажет скрывшему админу «виден на сервере «Кино» —
-          // вошёл по ссылке, ссылку создал N» (§5.2.1).
-          joinMethod: guestHome ? 'invite' : null,
-          invitedBy: guestHome ? invite.inviterId : null,
-        })
-        .onConflictDoNothing();
-      await db.update(invites).set({ uses: sql`${invites.uses} + 1` }).where(eq(invites.code, code));
-      // Счётчик промахов вступление НЕ обнуляет (#196 п. 3): «вступил → вышел» повторяемо, см. `inviteGuard`.
-      // Новичок получает bootstrap прямо в ответе, а вот у ОСТАЛЬНЫХ ростер без этого события
-      // обновится только при перезаходе.
-      await publishToServer(invite.serverId, { t: 'server.invalidate', serverId: invite.serverId });
-      if (guestHome && me) {
-        await announceMembership({ guest: me, serverId: invite.serverId, state: FED_MEMBERSHIP_STATES.active });
+      if (actor.active) return { status: 200, joined: false } as const;
+      const membershipKey = and(eq(serverMembers.serverId, serverId), eq(serverMembers.userId, userId));
+      if (actor.returning) {
+        // После удаления старые роли не возвращаются. Условное обновление
+        // исключает оживление уже закрытого членства и повторное списание.
+        const [changed] = await tx.update(serverMembers)
+          .set({ state: FED_MEMBERSHIP_STATES.active, joinedAt: new Date(now), closedAt: null,
+            joinMethod: 'invite', invitedBy: invite.inviterId })
+          .where(and(membershipKey, eq(serverMembers.state, FED_MEMBERSHIP_STATES.removed)))
+          .returning({ id: serverMembers.userId });
+        if (!changed) return { status: 409, error: 'membership changed' } as const;
+        await tx.delete(memberRoles).where(and(eq(memberRoles.serverId, serverId), eq(memberRoles.userId, userId)));
+      } else {
+        const [added] = await tx.insert(serverMembers).values({
+          serverId, userId, joinMethod: actor.home ? 'invite' : null,
+          invitedBy: actor.home ? invite.inviterId : null,
+        }).onConflictDoNothing().returning({ id: serverMembers.userId });
+        if (!added) return { status: 409, error: 'membership changed' } as const;
       }
-      memberChanged({ serverId: invite.serverId, userId, actorId: userId, from: 'left', to: 'member' });
-    } else if (guestHome && existing.state === FED_MEMBERSHIP_STATES.closedByHost) {
-      // Членство есть, но закрыто держателем (§5.3.1): ссылка его не оживляет — это решение хозяина
-      // сервера, а не вопрос наличия приглашения.
-      return reply.code(403).send({ error: 'federation.server_closed' });
-    } else if (guestHome && existing.state === FED_MEMBERSHIP_STATES.removed) {
-      /**
-       * 🔴 `removed` — «человека здесь больше нет», и по ссылке он входит ЗАНОВО (§5.11: «сняли
-       * запрет — можно снова войти по ссылке»).
-       *
-       * Раньше сюда попадал тот же отказ, что и у закрытого держателем сервера, и это была не
-       * мелочь, а тупик навсегда: снятый запрет (или отзыв аккаунта) оставлял строку в `removed`, и
-       * человеку на КАЖДУЮ следующую ссылку отвечали «сервер закрыт для других инстансов» — текст,
-       * который вдобавок врёт: сервер открыт, закрыт был он сам, и это уже отменили. Нашлось на
-       * стенде 19.09, сразу после снятия тестового запрета.
-       *
-       * ⚠️ Роли снимаются: «прежние членства не возвращаются» — вход новый, а старые роли пережили
-       * бы его молча. Сообщения остаются: их не отбирают ни при бане, ни при возвращении.
-       */
-      await db.delete(memberRoles).where(and(eq(memberRoles.serverId, invite.serverId), eq(memberRoles.userId, userId)));
-      await db
-        .update(serverMembers)
-        .set({
-          state: FED_MEMBERSHIP_STATES.active,
-          joinedAt: new Date(),
-          joinMethod: 'invite',
-          invitedBy: invite.inviterId,
-        })
-        .where(and(eq(serverMembers.serverId, invite.serverId), eq(serverMembers.userId, userId)));
-      await db.update(invites).set({ uses: sql`${invites.uses} + 1` }).where(eq(invites.code, code));
-      await publishToServer(invite.serverId, { t: 'server.invalidate', serverId: invite.serverId });
-      if (me) await announceMembership({ guest: me, serverId: invite.serverId, state: FED_MEMBERSHIP_STATES.active });
-      memberChanged({ serverId: invite.serverId, userId, actorId: userId, from: 'left', to: 'member' });
-    }
+      await tx.update(invites).set({ uses: sql`${invites.uses} + 1` }).where(eq(invites.code, code));
+      return { status: 200, joined: true, guest: actor.home ? actor.guest : null } as const;
+    });
 
-    return buildBootstrap(invite.serverId, userId);
+    if (result.status !== 200) return reply.code(result.status).send({ error: result.error });
+    const { serverId } = found.invite;
+    if (result.joined) {
+      // Никогда не оповещаем до коммита и не дублируем события при простом открытии.
+      await publishToServer(serverId, { t: 'server.invalidate', serverId });
+      if (result.guest) await announceMembership({ guest: result.guest, serverId, state: FED_MEMBERSHIP_STATES.active });
+      memberChanged({ serverId, userId, actorId: userId, from: 'left', to: 'member' });
+    }
+    return buildBootstrap(serverId, userId);
   });
 }

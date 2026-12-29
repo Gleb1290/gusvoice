@@ -149,9 +149,10 @@ it('R221 контрфакт проверяет alive раньше метки и 
   await latePeek(source);
   await counterfact(async () => {
     const assignment = "token = raw && typeof raw === 'object' ? String((raw as { token?: unknown }).token ?? '') : '';";
-    const from = `${assignment}\n        if (!alive) return;`;
+    const guard = 'if (!alive || !sameFeed()) return;';
+    const from = `${assignment}\n        ${guard}`;
     assert.equal(source.split(from).length - 1, 1, 'единственный порядок сохранения метки первого await');
-    await assert.rejects(latePeek(source.replace(from, `if (!alive) return;\n        ${assignment}`)), e => e instanceof assert.AssertionError
+    await assert.rejects(latePeek(source.replace(from, `${guard}\n        ${assignment}`)), e => e instanceof assert.AssertionError
       && e.message.startsWith('R221-late-peek:') && e.operator === 'strictEqual' && e.actual === 0 && e.expected === 1);
   });
 });

@@ -8,7 +8,7 @@ import { heavyReadBlock, retryMessage } from '../authGuard.js';
 import { canInspectChannelAccess } from '../channelAccessCheck.js';
 import { db } from '../db/index.js';
 import { env } from '../env.js';
-import { categories, categoryOverwrites, channelOverwrites, channels, users } from '../db/schema.js';
+import { categories, categoryOverwrites, channelOverwrites, channels, roles, users } from '../db/schema.js';
 import { getChannelAudience, getChannelPermissions, getMemberContext, inspectChannelAccess } from '../permissions.js';
 import { publishToChannel, publishToServer } from '../realtime.js';
 import { serializeCategory, serializeChannel } from '../serialize.js';
@@ -23,6 +23,14 @@ const targetParams = z.object({
   targetType: z.enum(['role', 'member']),
   targetId: z.string(),
 });
+
+// Удалённая роль (в том числе перешедшее в архив правило) не должна выглядеть для
+// открытого на старом клиенте редактора как успешно отредактированная.
+async function currentRole(serverId: string, roleId: string) {
+  const [role] = await db.select({ id: roles.id }).from(roles)
+    .where(and(eq(roles.serverId, serverId), eq(roles.id, roleId))).limit(1);
+  return !!role;
+}
 
 export async function channelRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('preHandler', requireAuth);
@@ -247,7 +255,7 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
     await publishToChannel(perms.serverId, channel.id, { t: 'channel.update', channel });
     // Re-parenting or (un)syncing to a category can change which members may see the channel.
     if (body.syncedToCategory !== undefined || body.categoryId !== undefined) {
-      await publishToServer(perms.serverId, { t: 'server.invalidate', serverId: perms.serverId });
+      await publishToServer(perms.serverId, { t: 'server.invalidate', serverId: perms.serverId }, { permissionsChanged: true });
     }
     await writeAudit(perms.serverId, req.user!.sub, 'channel.update', {
       targetType: 'channel',
@@ -306,7 +314,7 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
 
     // server.invalidate makes every client (incl. the actor) refetch bootstrap and
     // re-render the tree in the new order with correct visibility.
-    await publishToServer(serverId, { t: 'server.invalidate', serverId });
+    await publishToServer(serverId, { t: 'server.invalidate', serverId }, { permissionsChanged: reparented });
     await writeAudit(serverId, req.user!.sub, 'channel.reorder', {
       targetType: 'server',
       targetId: serverId,
@@ -418,6 +426,9 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
     if (!perms) return reply.code(404).send({ error: 'not found' });
     if (!has(perms.permissions, Permission.MANAGE_ROLES)) return reply.code(403).send({ error: 'forbidden' });
 
+    if (targetType === 'role' && !(await currentRole(perms.serverId, targetId))) {
+      return reply.code(409).send({ error: 'Роль больше недоступна на сервере. Обновите список ролей.' });
+    }
     const allow = permsFromString(body.allow) & perms.permissions;
     const deny = (permsFromString(body.deny) & perms.permissions) & ~allow;
     if (allow === 0n && deny === 0n) {
@@ -433,7 +444,7 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
           set: { targetType, allow: permsToString(allow), deny: permsToString(deny) },
         });
     }
-    await publishToServer(perms.serverId, { t: 'server.invalidate', serverId: perms.serverId });
+    await publishToServer(perms.serverId, { t: 'server.invalidate', serverId: perms.serverId }, { permissionsChanged: true });
     await writeAudit(perms.serverId, req.user!.sub, 'channel.overwrite.update', {
       targetType: 'channel',
       targetId: channelId,
@@ -450,7 +461,7 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
     await db
       .delete(channelOverwrites)
       .where(and(eq(channelOverwrites.channelId, channelId), eq(channelOverwrites.targetId, targetId)));
-    await publishToServer(perms.serverId, { t: 'server.invalidate', serverId: perms.serverId });
+    await publishToServer(perms.serverId, { t: 'server.invalidate', serverId: perms.serverId }, { permissionsChanged: true });
     await writeAudit(perms.serverId, req.user!.sub, 'channel.overwrite.delete', {
       targetType: 'channel',
       targetId: channelId,
@@ -483,6 +494,9 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
     const c = await categoryCtx(categoryId, req.user!.sub);
     if (!c) return reply.code(403).send({ error: 'forbidden' });
 
+    if (targetType === 'role' && !(await currentRole(c.cat.serverId, targetId))) {
+      return reply.code(409).send({ error: 'Роль больше недоступна на сервере. Обновите список ролей.' });
+    }
     const allow = permsFromString(body.allow) & c.ctx.serverPermissions;
     const deny = (permsFromString(body.deny) & c.ctx.serverPermissions) & ~allow;
     if (allow === 0n && deny === 0n) {
@@ -499,7 +513,7 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
         });
     }
     // Synced channels inherit this — tell clients to re-evaluate visibility now.
-    await publishToServer(c.cat.serverId, { t: 'server.invalidate', serverId: c.cat.serverId });
+    await publishToServer(c.cat.serverId, { t: 'server.invalidate', serverId: c.cat.serverId }, { permissionsChanged: true });
     await writeAudit(c.cat.serverId, req.user!.sub, 'category.overwrite.update', {
       targetType: 'category',
       targetId: categoryId,
@@ -515,7 +529,7 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
     await db
       .delete(categoryOverwrites)
       .where(and(eq(categoryOverwrites.categoryId, categoryId), eq(categoryOverwrites.targetId, targetId)));
-    await publishToServer(c.cat.serverId, { t: 'server.invalidate', serverId: c.cat.serverId });
+    await publishToServer(c.cat.serverId, { t: 'server.invalidate', serverId: c.cat.serverId }, { permissionsChanged: true });
     await writeAudit(c.cat.serverId, req.user!.sub, 'category.overwrite.delete', {
       targetType: 'category',
       targetId: categoryId,
@@ -535,7 +549,7 @@ export async function channelRoutes(app: FastifyInstance): Promise<void> {
     if (!has(ctx.serverPermissions, Permission.MANAGE_CHANNELS)) return reply.code(403).send({ error: 'forbidden' });
 
     await db.delete(categories).where(eq(categories.id, categoryId));
-    await publishToServer(cat.serverId, { t: 'server.invalidate', serverId: cat.serverId });
+    await publishToServer(cat.serverId, { t: 'server.invalidate', serverId: cat.serverId }, { permissionsChanged: true });
     await writeAudit(cat.serverId, req.user!.sub, 'category.delete', {
       targetType: 'category',
       targetId: categoryId,

@@ -1,5 +1,6 @@
 import {
   CAP_CONV1,
+  FED_CLOSE_REASONS,
   FEATURE_GROUPS1,
   FEATURE_PRESENCE4,
   FEATURE_PRESENCE5,
@@ -53,7 +54,7 @@ function currencyNow(): string {
   const s = useStore.getState();
   return (s.bootstrap ? s.economy[s.bootstrap.server.id]?.currencyName : null) ?? 'монет';
 }
-import { activeInstanceId, config, gatewayWsUrl } from './config';
+import { activeInstance, activeInstanceId, config, gatewayWsUrl } from './config';
 import { resetGatewayLive, setGatewayLive } from './connState';
 import { flashWindow } from './flashWindow';
 import { shouldNotifyCoin } from './coinNotifyRules';
@@ -72,7 +73,22 @@ import {
 } from './notifications';
 import { serverPush2 } from './convSyncRules';
 import { presentNow, watchPresence } from './presenceVisibility';
-import { deliverOwnerBotListening, setBgPresent } from './bgGateways';
+import {
+  activeGatewayRefused,
+  deliverOwnerBotListening,
+  foregroundGateway,
+  foregroundPresence,
+  gatewayActivities,
+  gatewayScope,
+  gatewayStatus,
+  parkGateway,
+  parkPresence,
+  presenceScope,
+  reconnectDelay,
+  setBgPresent,
+  type BgUnread,
+} from './bgGateways';
+import type { GatewayTransport, PresenceTransport } from './gatewayTransport';
 import { passesThrottle, shouldOsNotify } from './notifyRules';
 import { CONNECT_TIMEOUT_MS, PING_MS, socketStale } from './socketHealth';
 import { playClip, playSound } from './sounds';
@@ -169,7 +185,13 @@ let presence: WebSocket | null = null;
  * Гейтвей держит подписки МНОЖЕСТВОМ (`conn.servers`) с самого начала — ограничение было чисто
  * клиентским. Подписываемся на все свои серверы сразу после коннекта.
  */
-const subs = newSubsState();
+let foregroundSubs = newSubsState();
+let foregroundWire: GatewayTransport | undefined;
+let voiceLists: PresenceTransport | undefined;
+let activeEpoch = 0;
+let activitiesLoaded = false;
+let gatewayFailures = 0;
+let presenceFailures = 0;
 
 // Keepalive pings so the gateway and presence sockets aren't dropped while idle; the server replies
 // with pong. Пороги и правило «протух» — в `socketHealth.ts` (чистые, проверяются тестом).
@@ -223,7 +245,9 @@ function resumeMobileLists(): void {
     presence = null;
     if (presencePing) clearInterval(presencePing);
     presencePing = null;
-    previous.close();
+    if (voiceLists) voiceLists.close(true);
+    else previous.close();
+    voiceLists = undefined;
     connectPresence();
   }
   const state = useStore.getState();
@@ -235,6 +259,7 @@ function resumeMobileLists(): void {
   resumeProbe = setTimeout(() => {
     if (gateway !== socket || !getToken()) return;
     // A stranded CLOSING socket may not deliver onclose for minutes.
+    foregroundWire?.close(true);
     gatewayLost();
     socket.close();
     connectGateway();
@@ -332,6 +357,16 @@ const predictionToastSeen = new Set<string>();
 export function connectGateway(): void {
   const token = getToken();
   if (!token) return;
+  const inst = config.apiUrl ? activeInstance() : null;
+  const scope = inst && gatewayScope(inst);
+  if (scope && gateway && foregroundWire?.usable(scope)) return;
+  if (scope && foregroundWire?.scope === scope) {
+    foregroundWire.close(true);
+    gatewayLost();
+  } else if (gateway && (foregroundWire || scope)) {
+    disconnectSockets();
+  }
+  const epoch = ++activeEpoch;
   clearTimeout(gatewayRetry);
   installResumeWatchers();
   watchNotifyPrefs();
@@ -348,7 +383,17 @@ export function connectGateway(): void {
    * новый — `Still in CONNECTING state`, — а запоздалый `onclose` обнулял ссылку на живой новый и
    * заводил лишнее переподключение. Сверка `gateway !== socket` = «это событие уже неактуально».
    */
-  const socket = new WebSocket(gatewayWsUrl());
+  const wire = inst && scope ? foregroundGateway(inst) : undefined;
+  foregroundWire = wire;
+  const socket = wire?.socket ?? new WebSocket(gatewayWsUrl());
+  const subs = wire?.subs ?? foregroundSubs;
+  const pending = [...foregroundSubs.want];
+  foregroundSubs = subs;
+  function sendSubscribe(id: string): void {
+    // Таймер повтора принадлежит физической сессии даже после передачи её в фон.
+    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: 'subscribe', serverId: id }));
+  }
+  for (const id of pending) for (const wanted of wantSub(subs, id)) sendSubscribe(wanted);
   let identifiedUserId: string | null = null;
   let receivedCreationUpdate = false;
   function applyServerCreation(userId: string, canCreateServers: boolean) {
@@ -361,13 +406,13 @@ export function connectGateway(): void {
   const mutedNoticeRevisions = new Map<string, number>();
   gateway = socket;
   idleOwner = null;
-  const gatewayHandshake = guardHandshake(socket);
+  const gatewayHandshake = wire ? undefined : guardHandshake(socket);
   // ⚠️ Сердцебиение СВОЁ у каждого сокета: модульная переменная одна, и сокет, которого уже сменили,
   // не должен ни гасить чужой таймер, ни оставлять свой тикать вечно.
   let ping: ReturnType<typeof setInterval> | null = null;
 
-  socket.onopen = () => {
-    gatewayHandshake();
+  const openLegacy = () => {
+    gatewayHandshake?.();
     // Нас успели сменить, пока шло рукопожатие: этот сокет — сирота, закрываем и молчим.
     if (gateway !== socket) {
       socket.close();
@@ -395,6 +440,13 @@ export function connectGateway(): void {
       // `hidden` (D4, 08.10): сокет открылся, когда приложение уже в фоне (переподключение свёрнутого Android) — «в сети» не считать.
       JSON.stringify({ t: 'identify', token, ...(caps ? { caps: [...caps, FEATURE_GROUPS1, FEATURE_PRESENCE4, FEATURE_BIGREACT1] } : {}), ...(presentNow() ? {} : { hidden: true }) }),
     );
+    ping = heartbeat(socket, () => gatewayLastRecv);
+    gatewayPing = ping;
+    opened();
+  };
+
+  function opened(): void {
+    gatewayLastRecv = wire?.lastRecv ?? Date.now();
     /**
      * 🔴 **Подписки уходят на `ready`, а НЕ здесь** (#126). Раньше `subscribe` летел вплотную за
      * `identify`, в том же кадре, — а сервер разбирает `identify` асинхронно и такой `subscribe`
@@ -407,18 +459,25 @@ export function connectGateway(): void {
      */
     // Подписка на ВСЕ свои серверы, а не только на открытый: иначе про чужой сервер не приходит
     // ничего. Список тянем на каждый (ре)коннект — за время обрыва нас могли куда-то позвать.
-    void api
+    // Живой шлюз уже знает подписки, новые серверы поступают из стора при ready.
+    // Повторный GET нужен только новому соединению, включая восстановление после разрыва.
+    if (!wire?.ready) void api
       .listServers()
       .then((servers) => {
-        if (gateway === socket) subscribeToServers(servers.map((s) => s.id));
+        if (gateway === socket && epoch === activeEpoch) subscribeToServers(servers.map((s) => s.id));
       })
       .catch(() => {
         /* список догонит при следующем коннекте — не роняем сокет из-за него */
       });
-    ping = heartbeat(socket, () => gatewayLastRecv);
-    gatewayPing = ping;
     // Seed everyone's current game activity (#40) on (re)connect — live deltas arrive via user.activity.
-    void api.getActivities().then((r) => useStore.getState().setActivities(r.activities)).catch(() => {});
+    const games = wire && gatewayActivities(wire);
+    activitiesLoaded = !!games;
+    if (games) useStore.getState().setActivities({ ...games });
+    else void api.getActivities().then((r) => {
+      if (gateway !== socket || epoch !== activeEpoch) return;
+      activitiesLoaded = true;
+      useStore.getState().setActivities(r.activities);
+    }).catch(() => {});
     // On a RE-connect (not the first) we were likely half-open and missed message.create events while
     // asleep — refetch the open channel/DM + unread state so nothing stays silently missing.
     if (gatewayHadConnected) void useStore.getState().resyncAfterReconnect();
@@ -427,16 +486,15 @@ export function connectGateway(): void {
     // VoiceConnection к этому моменту уже размонтирован вместе с комнатой LiveKit.
     if (gatewayHadConnected) void useStore.getState().rejoinVoiceAfterOutage();
     gatewayHadConnected = true;
-  };
+  }
 
-  socket.onmessage = (ev) => {
-    if (gateway !== socket) return;
+  const message = (msg: GatewayServerMessage | { t: 'bot.activity'; botId?: unknown }) => {
+    if (gateway !== socket || epoch !== activeEpoch) return;
     if (resumeProbe !== undefined) {
       clearTimeout(resumeProbe);
       resumeProbe = undefined;
     }
     gatewayLastRecv = Date.now();
-    const msg = JSON.parse(ev.data) as GatewayServerMessage | { t: 'bot.activity'; botId?: unknown };
     const store = useStore.getState();
     if (msg.t === 'typing' && msg.botAction) {
       if (msg.userId && msg.userId !== store.user?.id) {
@@ -451,6 +509,8 @@ export function connectGateway(): void {
        * и восстановление после обрыва, ради которого `want` переживает переподключение.
        */
       case 'ready': {
+        gatewayFailures = 0;
+        if (wire) gatewayStatus(wire, 'ready');
         identifiedUserId = msg.userId;
         idleOwner = msg.userId;
         idleProbe?.();
@@ -464,13 +524,19 @@ export function connectGateway(): void {
         if (windowFocused()) noteGatewayActive(true);
         // App loaded this list before opening the socket. The extra HTTP refresh
         // may fail, especially on startup after Android restores a session.
-        for (const server of store.servers ?? []) wantSub(subs, server.id);
-        for (const id of subsReady(subs)) sendSubscribe(id);
+        for (const server of store.servers ?? []) {
+          for (const id of wantSub(subs, server.id)) sendSubscribe(id);
+        }
+        // На переданном из фона сокете ready уже обработан, повторные subscribe не нужны.
+        if (!subs.ready) for (const id of subsReady(subs)) sendSubscribe(id);
         botActivityGateway?.onGatewayReady();
         // Беседы: догнать всё, что было без нас, по номеру журнала (и на первом подключении — загрузить список).
         if (store.convActive) void store.convOnReady();
         // Звонки (С5, `calls1`): устройство подключилось посреди звонка — узнать, не звонят ли мне сейчас.
-        if (serverCalls(store.serverFeatures)) void useCall.getState().resync();
+        if (serverCalls(store.serverFeatures) && (!wire || (!inst?.guestOf && !wire.callsChecked))) {
+          if (wire) wire.callsChecked = true;
+          void useCall.getState().resync();
+        }
         // Экономика: пока сокета не было, мог выйти гусь — его пуш единственный, и без перечитки снимка
         // гусь висел на сервере невидимым до перезапуска приложения (17.10). Вместе с ним догоняется баланс.
         {
@@ -495,6 +561,7 @@ export function connectGateway(): void {
        * («not a member») — только на следующем `ready`. Правило — в `gatewaySubs.ts`, здесь таймер.
        */
       case 'error': {
+        if (wire && msg.message === 'invalid token') return wire.close();
         if (!msg.serverId) return;
         const serverId = msg.serverId;
         const retry = onSubRejected(subs, serverId, msg.message);
@@ -573,7 +640,7 @@ export function connectGateway(): void {
               {
                 group: channelNoticeGroup(msg.channelId),
                 canDeliver: () =>
-                  gateway === socket && mutedNoticeRevisions.get(msg.channelId) === revision &&
+                  gateway === socket && epoch === activeEpoch && mutedNoticeRevisions.get(msg.channelId) === revision &&
                   !useStore.getState().bootstrap?.channels.some((c) => c !== channel && c.id === msg.channelId && channelForceMuted(c)),
                 // Своё окно ПК (G38, ND-07): заголовок — канал, строка — «Автор: текст», аватар автора.
                 popup: { title: where, author: authorName(msg.message), avatar: msg.message.author.avatarUrl, preview: popupPreview(msg.message) },
@@ -628,6 +695,14 @@ export function connectGateway(): void {
         channelPolicies.delete(msg.channelId);
         return store.deleteChannel(msg.serverId, msg.channelId);
       case 'server.invalidate': {
+        if (wire && !msg.serverId) {
+          void activeGatewayRefused(wire).then((reason) => {
+            if (!reason || gateway !== socket || epoch !== activeEpoch) return;
+            disconnectSockets();
+            gatewayStatus(wire, reason);
+          });
+          return;
+        }
         botActivityGateway?.onServerAccessChanged(msg.serverId);
         // Список серверов (рейл: имя + иконка) живёт ОТДЕЛЬНО от bootstrap, поэтому обновляем его
         // ВСЕГДА — даже когда событие про сервер, который сейчас не открыт. Иначе переименование
@@ -697,12 +772,18 @@ export function connectGateway(): void {
           else s.setView('dm');
         }
         store.noteAccessClosed({ serverId: msg.serverId, serverName: name, reason: msg.reason, contacts: msg.contacts });
+        if (wire && (msg.reason === FED_CLOSE_REASONS.bannedByInstance || msg.reason === FED_CLOSE_REASONS.linkGone)) {
+          disconnectSockets();
+          gatewayStatus(wire, 'denied');
+          return;
+        }
         // Рейл перечитываем: сервер остаётся в списке (членство не снято), но с этого момента он
         // под замком, и список должен приехать в том виде, в каком его теперь отдаёт хост.
         void store.loadServers();
         return;
       }
       case 'server.access_restored': {
+        if (wire) subscribeToServer(msg.serverId);
         botActivityGateway?.onServerAccessChanged(msg.serverId);
         /**
          * Держатель вернул федеративный доступ (§5.3.1). Снимаем замок и перечитываем список —
@@ -1090,7 +1171,8 @@ export function connectGateway(): void {
 
       case 'call.state': {
         // Звонок 1:1 сменил фазу (08.10, С5, `calls1`): входящий, ответили (здесь или на другом устройстве), конец.
-        if (msg.call && typeof msg.call.id === 'string') useCall.getState().apply(msg.call);
+        if (msg.call && typeof msg.call.id === 'string' && (!wire || !inst?.guestOf))
+          useCall.getState().apply(msg.call, wire?.instanceId);
         return;
       }
 
@@ -1209,25 +1291,52 @@ export function connectGateway(): void {
     }
   };
 
-  socket.onclose = () => {
-    gatewayHandshake();
+  const closed = () => {
+    gatewayHandshake?.();
     // Свой таймер гасим ВСЕГДА, даже если сокет уже не активен: иначе он тикал бы до конца сессии.
     if (ping) clearInterval(ping);
     if (gatewayPing === ping) gatewayPing = null;
     ping = null;
     // Закрылся не наш сокет (сменили инстанс, переподключились) — ни обнулять ссылку, ни заводить
     // переподключение нельзя: и то и другое ударило бы по ЖИВОМУ соединению.
-    if (gateway !== socket) return;
+    if (gateway !== socket || epoch !== activeEpoch) return;
     gatewayLost();
-    if (getToken()) gatewayRetry = setTimeout(connectGateway, 2000);
+    if (!getToken()) return;
+    if (!wire) {
+      gatewayRetry = setTimeout(connectGateway, 2000);
+      return;
+    }
+    const current = () => epoch === activeEpoch && scope === gatewayScope(activeInstance());
+    const retry = () => {
+      if (!current()) return;
+      if (++gatewayFailures >= 2) gatewayStatus(wire, 'offline');
+      gatewayRetry = setTimeout(() => {
+        if (current()) connectGateway();
+      }, reconnectDelay(gatewayFailures));
+    };
+    if (wire.ready) return retry();
+    void activeGatewayRefused(wire).then((reason) => {
+      if (!current()) return;
+      if (!reason) return retry();
+      disconnectSockets();
+      gatewayStatus(wire, reason);
+    });
   };
+
+  if (wire) wire.bind({ opened, message, closed }, true);
+  else {
+    socket.onopen = openLegacy;
+    socket.onmessage = (ev) => message(JSON.parse(ev.data));
+    socket.onclose = closed;
+  }
 }
 
 function gatewayLost(): void {
   clearTimeout(resumeProbe);
   if (gatewayPing) clearInterval(gatewayPing);
   gatewayPing = null;
-  subsDisconnect(subs);
+  subsDisconnect(foregroundSubs);
+  foregroundWire = undefined;
   gateway = null;
   setGatewayLive(false);
   botActivityGateway?.onGatewayLost();
@@ -1245,11 +1354,11 @@ let idleOwner: string | null = null;
 let idleProbe: (() => void) | undefined;
 export function provideIdleProbe(probe: () => void): void {
   idleProbe = probe;
-  if (idleOwner && gateway?.readyState === WebSocket.OPEN) probe();
+  if (idleOwner && gateway && gateway.readyState === WebSocket.OPEN) probe();
 }
 
 export function reportIdle(ms: number): void {
-  if (!idleOwner || useStore.getState().user?.id !== idleOwner || gateway?.readyState !== WebSocket.OPEN) return;
+  if (!idleOwner || useStore.getState().user?.id !== idleOwner || !gateway || gateway.readyState !== WebSocket.OPEN) return;
   const msg: GatewayClientMessage = { t: 'idle', ms };
   gateway.send(JSON.stringify(msg));
 }
@@ -1257,7 +1366,7 @@ export function reportIdle(ms: number): void {
 let activeOn = false;
 let activeSentAt = 0;
 export function noteGatewayActive(on: boolean): void {
-  if (gateway?.readyState !== WebSocket.OPEN || !serverPush2(useStore.getState().serverFeatures)) return;
+  if (!gateway || gateway.readyState !== WebSocket.OPEN || !serverPush2(useStore.getState().serverFeatures)) return;
   const now = Date.now();
   if (on) {
     if (activeOn && now - activeSentAt < ACTIVE_SEND_MS) return;
@@ -1276,7 +1385,7 @@ export function noteGatewayActive(on: boolean): void {
  * старый шлюз неизвестный кадр молча пропускает (`switch` без ветки). Сокет закрыт — состояние уедет в `identify.hidden`.
  */
 function sendGatewayVisible(on: boolean): void {
-  if (gateway?.readyState !== WebSocket.OPEN) return;
+  if (!gateway || gateway.readyState !== WebSocket.OPEN) return;
   if (!on) activeOn = false;
   const msg: GatewayClientMessage = { t: 'visible', on };
   gateway.send(JSON.stringify(msg));
@@ -1309,7 +1418,7 @@ export function sendTyping(
   target: { serverId?: string; channelId?: string; dmId?: string; recipientId?: string },
   wanted: TypingAction = 'typing',
 ): void {
-  if (gateway?.readyState !== WebSocket.OPEN) return;
+  if (!gateway || gateway.readyState !== WebSocket.OPEN) return;
   // «Печатает» в кадр не пишем (G21): старый сервер и так не знает поля, а кадр остаётся как был.
   // Старому серверу передаём ближайший известный вид записи или загрузки кружка.
   const action = typingActionToServer(wanted, useStore.getState().serverFeatures);
@@ -1319,13 +1428,8 @@ export function sendTyping(
 
 export function subscribeToServer(serverId: string): void {
   // Решение «слать или рано» — в `gatewaySubs.ts`, под тестами. Здесь только отправка.
-  for (const id of wantSub(subs, serverId)) sendSubscribe(id);
-}
-
-/** Отправить подписку. Отдельной функцией: зовётся и по желанию, и пачкой на `ready`. */
-function sendSubscribe(serverId: string): void {
-  if (gateway?.readyState === WebSocket.OPEN) {
-    gateway.send(JSON.stringify({ t: 'subscribe', serverId }));
+  for (const id of wantSub(foregroundSubs, serverId)) {
+    if (gateway && gateway.readyState === WebSocket.OPEN) gateway.send(JSON.stringify({ t: 'subscribe', serverId: id }));
   }
 }
 
@@ -1336,15 +1440,21 @@ export function subscribeToServers(serverIds: string[]): void {
 export function connectPresence(): void {
   const token = getToken();
   if (!token) return;
+  const inst = config.apiUrl ? activeInstance() : null;
+  const scope = inst && gatewayScope(inst);
+  if (scope && inst && voiceLists?.usable(presenceScope(inst))) return;
+  if (voiceLists) voiceLists.close(true);
+  else presence?.close();
   clearTimeout(presenceRetry);
-  // Та же сверка «это мой сокет», что и у гейтвея выше — причина там же.
-  const socket = new WebSocket(config.presenceWs);
+  const wire = inst && scope ? foregroundPresence(inst) : undefined;
+  voiceLists = wire;
+  const socket = wire?.socket ?? new WebSocket(config.presenceWs);
   presence = socket;
-  const presenceHandshake = guardHandshake(socket);
+  const presenceHandshake = wire ? undefined : guardHandshake(socket);
   let ping: ReturnType<typeof setInterval> | null = null;
 
-  socket.onopen = () => {
-    presenceHandshake();
+  const openLegacy = () => {
+    presenceHandshake?.();
     if (presence !== socket) {
       socket.close();
       return;
@@ -1355,10 +1465,10 @@ export function connectPresence(): void {
     presencePing = ping;
   };
 
-  socket.onmessage = (ev) => {
+  const message = (msg: PresenceServerMessage) => {
     if (presence !== socket) return;
     presenceLastRecv = Date.now();
-    const msg = JSON.parse(ev.data) as PresenceServerMessage;
+    presenceFailures = 0;
     const store = useStore.getState();
     if (msg.t === 'presence.snapshot') store.setPresenceSnapshot(msg.channels, msg.occupied);
     else if (msg.t === 'presence.channel') {
@@ -1367,22 +1477,82 @@ export function connectPresence(): void {
     }
   };
 
-  socket.onclose = () => {
-    presenceHandshake();
+  const closed = () => {
+    presenceHandshake?.();
     if (ping) clearInterval(ping);
     if (presencePing === ping) presencePing = null;
     ping = null;
     if (presence !== socket) return;
     presence = null;
-    if (getToken()) presenceRetry = setTimeout(connectPresence, 2000);
+    voiceLists = undefined;
+    if (getToken()) {
+      presenceRetry = setTimeout(() => {
+        if (!scope || scope === gatewayScope(activeInstance())) connectPresence();
+      }, wire ? reconnectDelay(++presenceFailures) : 2000);
+    }
   };
+
+  if (wire) wire.bind({ opened() { presenceLastRecv = wire.lastRecv; }, message, closed }, true);
+  else {
+    socket.onopen = openLegacy;
+    socket.onmessage = (ev) => message(JSON.parse(ev.data));
+    socket.onclose = closed;
+  }
 }
 
-export function disconnectSockets(): void {
+/** Внутри учётки передаём соединения фоновому владельцу до смены адреса API. */
+export function disconnectSockets(keepCurrent = false): void {
+  ++activeEpoch;
   clearTimeout(gatewayRetry);
   clearTimeout(presenceRetry);
   clearTimeout(resumeProbe);
-  resetSubs(subs); // выход из аккаунта: следующий вход подпишется на серверы СВОЕГО пользователя
+  const inst = keepCurrent ? activeInstance() : null;
+  const same = inst && foregroundWire && gatewayScope(inst) === foregroundWire.scope;
+  const store = same ? useStore.getState() : null;
+  const user = store?.user;
+  for (const timer of readTimers.values()) clearTimeout(timer);
+  if (same) for (const mark of readLatest.values()) mark();
+  readTimers.clear();
+  readLatest.clear();
+  if (inst && same && store && user && foregroundWire) {
+    noteGatewayActive(false);
+    const servers: BgUnread['servers'] = {};
+    for (const id of new Set([...Object.keys(store.unreadServers), ...Object.keys(store.mentionServers)])) {
+      servers[id] = { unread: store.unreadServers[id] ?? 0, mentions: store.mentionServers[id] ?? 0 };
+    }
+    // У открытого сервера маркер рейла погашен. Его непрочитанные видны только по каналам.
+    const sid = store.currentServerId;
+    if (sid && store.bootstrap?.server.id === sid) {
+      let unread = 0;
+      let mentions = 0;
+      for (const channel of store.bootstrap.channels) {
+        if (channel.type !== 'text' || channelForceMuted(channel)) continue;
+        unread += store.unreadCounts[channel.id] ?? 0;
+        mentions += store.mentionCounts[channel.id] ?? 0;
+      }
+      if (unread || mentions) servers[sid] = { unread, mentions };
+      else delete servers[sid];
+    }
+    const archived = new Set(store.dms.filter((dm) => dm.archived).map((dm) => dm.id));
+    const unreadDialogs = new Set(store.unreadDms.filter((id) => !archived.has(id)));
+    parkGateway(inst, foregroundWire, user, { servers, dms: unreadDialogs.size },
+      activitiesLoaded ? store.userActivities : undefined, unreadDialogs);
+    if (voiceLists) parkPresence(inst, voiceLists);
+  } else {
+    resetSubs(foregroundSubs);
+    if (foregroundWire) foregroundWire.close(true);
+    else gateway?.close();
+    if (voiceLists) voiceLists.close(true);
+    else presence?.close();
+  }
+  foregroundWire = undefined;
+  voiceLists = undefined;
+  foregroundSubs = newSubsState();
+  idleOwner = null;
+  activeOn = false;
+  activitiesLoaded = false;
+  gatewayFailures = 0;
+  presenceFailures = 0;
   gatewayHadConnected = false; // next connect is a fresh login → initial load handles history, no backfill
   resetGatewayLive(); // соединения нового входа ещё не было — «Подключение…» в шапке не к чему
   botActivityGateway?.onSessionEnded();
@@ -1390,8 +1560,6 @@ export function disconnectSockets(): void {
   if (presencePing) clearInterval(presencePing);
   gatewayPing = null;
   presencePing = null;
-  gateway?.close();
-  presence?.close();
   gateway = null;
   presence = null;
 }

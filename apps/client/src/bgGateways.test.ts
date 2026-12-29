@@ -7,6 +7,10 @@ import ts from 'typescript';
 import * as shared from '@gusvoice/shared';
 import * as health from './socketHealth';
 import * as channelRules from './channelRules';
+import * as configRules from './configRules';
+import * as connectionRules from './connectionRules';
+import * as gatewaySubs from './gatewaySubs';
+import * as gatewayTransport from './gatewayTransport';
 import type { Instance } from './config';
 
 const source = readFileSync(new URL('./bgGateways.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
@@ -35,6 +39,9 @@ function fixture(outcomes: Outcome[], raw = source, failurePath = '/unread', sum
   }
   const deps: Record<string, unknown> = {
     '@gusvoice/shared': shared, './socketHealth': health, './channelRules': channelRules,
+    './configRules': configRules, './connectionRules': connectionRules,
+    './gatewayTransport': gatewayTransport, './gatewaySubs': gatewaySubs,
+    './unifiedClient': { unifiedClientEnabled: () => false, acceptProfile() {}, reportConnection() {} },
     './config': { instances: () => registry, rememberInstanceServers: () => {} },
   };
   const module = { exports: {} as typeof import('./bgGateways') };

@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { create } from 'zustand';
 import { emptyConvState } from './convSyncRules';
+import * as channelNavigation from './channelNavigation';
 import * as streamAudioRules from './streamAudioRules';
 
 // Для деклараций/сбросов — AST; действия исполняются только в составе целого store.ts с настоящим Zustand.
@@ -19,6 +20,9 @@ function loadStore(raw: string): Store {
     zustand: { create },
     './api': { api: {} },
     './convSyncRules': { emptyConvState },
+    './channelNavigation': channelNavigation,
+    './pendingOpen': { cancelPendingOpen() {} },
+    './unifiedClient': { unifiedClientEnabled: () => false },
     './streamAudioRules': streamAudioRules,
     './instanceScope': { scopedGetItem: () => null },
     // Беседы не участвуют в действиях PiP: отделяем их инициализацию, не подменяя set/subscribe.
@@ -26,7 +30,7 @@ function loadStore(raw: string): Store {
     './hotkeys': { isMobile: unexpected('isMobile') },
     './channelPrefs': { markChannelSeen: unexpected('markChannelSeen') },
   };
-  for (const id of ['./config', './convCacheRules', './channelRules', './dmListRules', './convCache', './historyPage',
+  for (const id of ['./config', './connectionRules', './convCacheRules', './channelRules', './dmListRules', './convCache', './historyPage',
     './lastPlace', './tabSync', './nativeUnifiedPush', './sounds', './tipHints', './toastRules', './profilePatch', './voiceCueRules', './voiceSession']) {
     dependencies[id] = new Proxy({}, { get: (_target, key) => assert.fail(`Неожиданное обращение ${id}.${String(key)}`) });
   }
@@ -213,8 +217,8 @@ it('R256 выход из голоса и смена инстанса безус�
 
 it('R256 потеря очистки PiP при выходе из голоса обнаруживается после проверки оригинала', () => {
   // Соседняя исправная очистка switchedInstance не должна скрыть забытый leaveVoice.
-  rejects("set({ voice: null, liveVoice: {}, voiceState: 'disconnected', pipStreams: [] });",
-    "set({ voice: null, liveVoice: {}, voiceState: 'disconnected' });",
+  rejects("set({ voice: null, liveVoice: {}, voiceState: 'disconnected', pipStreams: [], ...selfVoiceState() });",
+    "set({ voice: null, liveVoice: {}, voiceState: 'disconnected', ...selfVoiceState() });",
     raw => resetGuard(raw, 'leaveVoice'), 'R256 leaveVoice очищает показы PiP');
 });
 

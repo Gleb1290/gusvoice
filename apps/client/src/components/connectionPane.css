@@ -1,0 +1,24 @@
+.connection-pane {
+  align-self: stretch;
+  grid-column: 2 / -1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+.connection-pane strong { font-size: 18px; }
+.connection-pane button { display: inline-flex; gap: 8px; align-items: center; }
+.connection-skeleton { width: min(250px, 85%); display: grid; gap: 10px; }
+.connection-skeleton span { height: 9px; border-radius: 6px; background: currentColor; opacity: .08; }
+.connection-skeleton span:nth-child(2) { width: 76%; }
+.connection-skeleton span:nth-child(3) { width: 48%; }
+.app.m-list > .connection-phone { flex: 1; min-height: 0; min-width: 0; width: 100%; display: flex; flex-direction: column; }
+.connection-phone > .connection-pane { flex: 0 0 auto; padding: 12px; gap: 6px; }
+.connection-phone > .connection-pane[aria-busy="true"] { display: none; }
+.app.m-list .connection-phone > .srv-list-screen { flex: 1; width: 100%; min-width: 0; min-height: 0; }
+.connection-phone > .connection-pane { background: var(--bg-2); }
+.connection-phone > .connection-pane strong { font-size: 15px; }
+.connection-phone .connection-pane .muted { font-size: 13px; }

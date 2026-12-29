@@ -548,7 +548,7 @@ async function memberRole(ctx: BotChannelCtx, p: Params, add: boolean) {
     targetId: q.user_id,
     data: { roleId: role.id, roleName: role.name },
   }).catch(() => {});
-  await publishToServer(server.id, { t: 'server.invalidate', serverId: server.id });
+  await publishToServer(server.id, { t: 'server.invalidate', serverId: server.id }, { permissionsChanged: true });
   return true;
 }
 

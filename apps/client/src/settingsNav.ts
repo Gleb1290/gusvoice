@@ -326,6 +326,12 @@ export interface SettingsHit extends SettingsEntry {
   path: string;
 }
 
+// Режим совместимости продолжает использовать прежние названия и те же id якорей.
+const accessLabels: Record<string, string> = {
+  'set-g-guest': 'Серверы и доступ',
+  'set-g-instances': 'Аккаунты на устройстве',
+};
+
 export function searchSettings(query: string, sections: SettingsSection[] = SECTIONS): SettingsHit[] {
   const q = norm(query);
   if (q.length < SEARCH_MIN) return [];
@@ -334,9 +340,20 @@ export function searchSettings(query: string, sections: SettingsSection[] = SECT
   // запись поиска, указывающая на такую группу, вела бы в пустоту.
   const knownGroups = new Set(SECTIONS.flatMap((s) => s.groups.map((g) => g.id)));
   const liveGroups = new Set(sections.flatMap((s) => s.groups.map((g) => g.id)));
+  const access = sections.find((s) => s.key === 'federation');
   return SETTINGS_INDEX.filter((e) => live.has(e.section) && (!knownGroups.has(e.id) || liveGroups.has(e.id)))
+    .map((e) => {
+      if (e.section !== 'federation' || access?.label !== 'Серверы и доступ') return e;
+      const title = accessLabels[e.id] ?? e.title;
+      const keywords = e.keywords + (e.id === 'set-g-guest' ? ' площадка подключение вход сеанс уведомления забыть покинуть устройство' : '');
+      return { ...e, group: title, title, keywords };
+    })
     .filter((e) => norm(e.title).includes(q) || (e.keywords != null && norm(e.keywords).includes(q)))
-    .map((e) => ({ ...e, path: `${sectionOf(e.section).label} › ${e.group}` }));
+    .map((e) => {
+      const label = sections.find((s) => s.key === e.section)!.label;
+      return { ...e, path: label === e.group && e.section === 'federation' && label === 'Серверы и доступ'
+        ? label : `${label} › ${e.group}` };
+    });
 }
 
 /**
@@ -366,6 +383,16 @@ export function visibleSections(opts: {
       ),
     }))
     .filter((s) => s.groups.length > 0);
+}
+
+export function withAccessSettings(sections: SettingsSection[]): SettingsSection[] {
+  return sections.map((s) => s.key !== 'federation' ? s : {
+    ...s,
+    label: 'Серверы и доступ',
+    sub: s.groups.some((g) => g.id === 'set-g-guest')
+      ? 'Устройства, уведомления и доступ к серверам' : 'Аккаунты на этом устройстве',
+    groups: s.groups.map((g) => ({ ...g, label: accessLabels[g.id] ?? g.label })).reverse(),
+  });
 }
 
 /**

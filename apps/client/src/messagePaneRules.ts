@@ -38,6 +38,9 @@ export function acTokenAt(value: string, caret: number | null, serverScoped: boo
   const head = value.slice(0, caret);
   const em = /(^|\s):([\p{L}\p{N}_+-]{2,})$/u.exec(head);
   if (em) return { trigger: ':', query: em[2], start: caret - em[2].length - 1 };
+  // В подсказках гостя ищут и по части адреса. При выборе заменяем целиком от первой собаки.
+  const guest = serverScoped ? /(?:^|\s)@([A-Za-z0-9_.-]+@(?:[A-Za-z0-9.-]+(?::[0-9]{0,5})?)?)$/.exec(head) : null;
+  if (guest) return { trigger: '@', query: guest[1], start: caret - guest[1].length - 1 };
   // `hashtags` (G36): в беседах `#` — недавние хэштеги (`hashtagRules.ts`), `@` там по-прежнему только с серверным/групповым контекстом.
   const m = serverScoped || hashtags ? /(^|\s)([@#])([\p{L}\p{N}_.-]*)$/u.exec(head) : null;
   if (m && (serverScoped || m[2] === '#')) return { trigger: m[2] as '@' | '#', query: m[3], start: caret - m[3].length - 1 };

@@ -34,6 +34,8 @@ federationDmAccept
 federationDmOpen
 federationDmDelivery
 federationGuests
+federationDevice
+guestPushDirect
 federationReplayRoutes
 
 # Права и видимость: утечка чужих сообщений, блокировок, настроек инстанса; гостю — не больше прав, чем положено.
@@ -54,3 +56,8 @@ botsServerGuards
 # Покер: приватность, резерв, восстановление и возврат.
 pokerMoney
 pokerApi
+
+# Разделение адреса, личности и прав при обновлении федерации.
+serverOrigin
+externalPolicy
+inviteReopen

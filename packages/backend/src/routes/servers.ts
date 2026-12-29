@@ -24,7 +24,6 @@ import { announceMembership } from '../federation/guestMembership.js';
 import { instanceLabel } from '../federation/instanceLabels.js';
 import { REPORT_EVIDENCE_MAX, sendReport } from '../federation/instanceBan.js';
 import { getLink } from '../federation/links.js';
-import { GUESTS_ROLE_NAME } from '../federation/guestRules.js';
 import { isSuperAdmin, requireAuth } from '../auth.js';
 import { asUserId } from '../superAdminRules.js';
 import { heavyReadBlock, retryMessage } from '../authGuard.js';
@@ -258,21 +257,8 @@ export async function serverRoutes(app: FastifyInstance): Promise<void> {
         position: 0,
         isEveryone: true,
       });
-      /**
-       * Системная роль «Гости» (§5.9) заводится СРАЗУ, вместе с сервером.
-       *
-       * Иначе она появлялась бы только у серверов, переживших миграцию 0067, и владелец нового
-       * сервера, открыв его для федерации, не смог бы ограничить гостей вовсе. Права — копия
-       * `@everyone`: по умолчанию гость равен своему.
-       */
-      await tx.insert(roles).values({
-        id: id(),
-        serverId,
-        name: GUESTS_ROLE_NAME,
-        permissions: permsToString(DEFAULT_EVERYONE_PERMISSIONS),
-        position: 0,
-        isGuests: true,
-      });
+      // Общая база — сама @everyone. Отдельная строка isGuests появляется только по выбору
+      // владельца. Старый клиент также видит одну роль и не может править устаревшую копию.
       await tx.insert(serverMembers).values({ serverId, userId });
       await tx.insert(categories).values({ id: categoryId, serverId, name: 'General', position: 0 });
       await tx.insert(channels).values([
@@ -541,7 +527,7 @@ export async function serverRoutes(app: FastifyInstance): Promise<void> {
       data: { username: target?.username, displayName: target?.displayName },
     });
     // Both the old and new owner re-evaluate their server permissions/owner status.
-    await publishToServer(serverId, { t: 'server.invalidate', serverId });
+    await publishToServer(serverId, { t: 'server.invalidate', serverId }, { permissionsChanged: true });
     return reply.code(204).send();
   });
 

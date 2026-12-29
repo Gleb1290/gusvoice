@@ -18,6 +18,15 @@
  */
 
 const KEY = 'gv_last_place';
+const PREFIX = KEY + ':2:';
+const savedKey = (instance: string, user: string) => PREFIX + JSON.stringify([instance, user]);
+let ownerOf: (instance: string) => string | undefined = () => undefined;
+
+/** После миграции реестра место всегда относится к пользователю записи, включая
+ * переходы из пуша до того, как успел смонтироваться экран с профилем. */
+export function bindPlaceOwner(resolve: typeof ownerOf) {
+  ownerOf = resolve;
+}
 
 export interface LastPlace {
   /** Инстанс, к которому относится запись: у каждого своё место. */
@@ -28,19 +37,24 @@ export interface LastPlace {
   dmId?: string;
 }
 
-export function rememberPlace(place: LastPlace): void {
+export function rememberPlace(place: LastPlace, userId = ownerOf(place.instanceId)): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(place));
+    if (userId) {
+      const key = savedKey(place.instanceId, userId);
+      localStorage.setItem(key, JSON.stringify(place));
+      if (place.serverId && place.channelId) localStorage.setItem(key + ':' + place.serverId, place.channelId);
+    }
   } catch {
     /* приватный режим — место просто не переживёт перезагрузку, приложение от этого не ломается */
   }
 }
 
 /** Последнее место ЭТОГО инстанса. Чужая запись не подходит и считается отсутствующей. */
-export function lastPlace(instanceId: string | null): LastPlace | null {
+export function lastPlace(instanceId: string | null, userId = instanceId ? ownerOf(instanceId) : undefined): LastPlace | null {
   if (!instanceId) return null;
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) || 'null') as Partial<LastPlace> | null;
+    const raw = JSON.parse(localStorage.getItem(userId ? savedKey(instanceId, userId) : KEY) || 'null') as Partial<LastPlace> | null;
     if (!raw || raw.instanceId !== instanceId) return null;
     return {
       instanceId,
@@ -51,6 +65,22 @@ export function lastPlace(instanceId: string | null): LastPlace | null {
   } catch {
     return null;
   }
+}
+
+export function rememberedChannel(instance: string, user: string, server: string): string | undefined {
+  try { return localStorage.getItem(savedKey(instance, user) + ':' + server) || undefined; }
+  catch { return undefined; }
+}
+
+export function forgetUserPlaces(instance: string, user: string) {
+  try {
+    const key = savedKey(instance, user);
+    for (let i = localStorage.length - 1; i >= 0; --i) {
+      const name = localStorage.key(i);
+      if (name === key || name?.startsWith(key + ':')) localStorage.removeItem(name);
+    }
+    if (JSON.parse(localStorage.getItem(KEY) || 'null')?.instanceId === instance) forgetPlace();
+  } catch { /* хранилище недоступно */ }
 }
 
 /** Забыть место — например, когда сервер закрыли и возвращаться уже некуда. */

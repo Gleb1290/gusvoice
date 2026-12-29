@@ -1,5 +1,5 @@
 import type { Channel, ServerBootstrap } from '@gusvoice/shared';
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { isMobile } from '../hotkeys';
 import { useStore, voiceIsHere } from '../store';
 import { withoutArchived } from '../dmArchiveRules';
@@ -38,7 +38,8 @@ import { Icon } from './Icon';
 import { ImageViewerHost } from './ImageViewerHost';
 import { MobileNav } from './MobileNav';
 import { ServerMembersPanel } from './ServerMembersPanel';
-import { ServerRail } from './ServerRail';
+import { AddServerButton, ServerRail, ServerList } from './ServerRail';
+import { unifiedClientEnabled } from '../unifiedClient';
 import { SidebarResizer } from './SidebarResizer';
 import { PokeModal } from './PokeModal';
 import { ServerClosedModal } from './ServerClosedModal';
@@ -79,7 +80,7 @@ export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?:
   // Сервер без бесед (`conv1`+`conv2`) — ЛС там нет: вместо гуся «Бесед пока нет» заглушка про обновление (09.10).
   const dmOff = useStore((s) => dmNeedsServerUpdate(s.serverFeatures));
   const currentDmId = useStore((s) => s.currentDmId);
-  const mobilePane = useStore((s) => s.mobilePane);
+  const mobilePane = useStore((s) => recovering ? 'list' : s.mobilePane);
   const serverListOpen = useStore((s) => s.serverListOpen);
   const currentServerId = useStore((s) => s.currentServerId);
   const setMobilePane = useStore((s) => s.setMobilePane);
@@ -235,14 +236,14 @@ export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?:
       : null;
   const channel = bootstrap?.channels.find((c) => c.id === currentChannelId) ?? temporaryChannel;
   const dm = dms.find((d) => d.id === currentDmId) ?? null;
-  const isDm = view === 'dm';
+  const isDm = !recovering && view === 'dm';
   // Число непрочитанного в ДРУГИХ беседах на «Назад» открытой беседы (телефон, G06): тот же источник, что у строк списка.
   const unreadDms = useStore((s) => s.unreadDms);
   const backBadge = isDm && dm ? dmBackBadgeCount(withoutArchived(dms), unreadDms, dm.id) : 0;
   /* Экран вкладки «Профиль» (design-step8 D3) — в телефонной раскладке, а не только в приложении (05.10): в мобильном
      браузере вкладка раньше лишь подсвечивалась. Нативного в нём нет — статус, настройки, админка, выход идут через
      `api` и стор. Шире 760 px его нет: стили экрана живут только в мобильном блоке CSS. */
-  const profileShown = phone && mobileProfileOpen;
+  const profileShown = phone && mobileProfileOpen && !recovering;
 
   /* Отделы ОДНОГО инстанса пересоздаются на каждом переходе (`instanceEpoch`, 01.10): главный экран больше не
      снимается целиком, и окна прежнего инстанса (настройки сервера, приглашение) иначе пережили бы его. Рейл и
@@ -251,13 +252,32 @@ export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?:
      (`serverListOpen`); иначе каналы открытого сервера. Раньше вместо списка была лента квадратов сверху и пустое «Выбери сервер». */
   const serverListShown = phone && !isDm && (serverListOpen || !currentServerId);
   const [rosterDrawer, setRosterDrawer] = useState(false);
-  const showMembers = !isDm && !!bootstrap;
+  const showMembers = !recovering && !isDm && !!bootstrap;
   const compact = showMembers && !phone && rosterDrawer;
+  const shell = useRef<HTMLDivElement>(null);
+  const arrived = !recovering && !switching && !isDm && !serverListShown ? bootstrap?.server.id : undefined;
+  useLayoutEffect(() => {
+    const root = shell.current;
+    if (!root || !arrived || !unifiedClientEnabled() || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    // Уводим только содержимое на несколько пикселей. Каркас, поле ввода и голос не двигаются.
+    // Не делаем снимков закрытого канала, не дожидаемся конца анимации для следующего клика.
+    const animations: Animation[] = [];
+    for (const pane of root.querySelectorAll<HTMLElement>(':scope > .channels > .channel-list, :scope > .content .messages')) {
+      if (!pane.animate) continue;
+      animations.push(pane.animate(
+        [{ opacity: 0.62, translate: '0 4px' }, { opacity: 1, translate: '0 0' }],
+        { duration: 145, easing: 'cubic-bezier(.2,.8,.2,1)' },
+      ));
+    }
+    return () => {
+      for (const animation of animations) if (animation.playState === 'running') animation.finish();
+    };
+  }, [arrived, instanceEpoch]);
 
   const sidebar = isDm ? (
     <DmSidebar key={`dm${instanceEpoch}`} />
   ) : serverListShown ? (
-    <PhoneServerList key={`sl${instanceEpoch}`} />
+    <PhoneServerList List={ServerList} addAction={unifiedClientEnabled() ? <AddServerButton phone /> : undefined} key={`sl${instanceEpoch}`} />
   ) : (
     <ChannelSidebar key={`ch${instanceEpoch}`} onCompactChange={setRosterDrawer}
       intro={offerIntro && !welcomeRequested ? (
@@ -318,7 +338,7 @@ export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?:
   useSwipeBack(!recovering && phone && mobilePane === 'content' && (isDm ? !!dm : channel?.type === 'text'), goBack);
 
   const appClass = ['app', `m-${mobilePane}`];
-  if (showMembers && !compact) appClass.push('has-members');
+  if ((showMembers && !compact) || (recovering && switching && !phone && !rosterDrawer)) appClass.push('has-members');
   if (voice) appClass.push('in-voice');
   if (showMembers && mobileMembersOpen) appClass.push('m-members-open');
   // Mobile: viewing the voice channel you're connected to = a full-screen call (design-step8 B1). The
@@ -366,7 +386,7 @@ export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?:
 
   // Сосед продолжает обслуживать голос, пока мы проверяем другой инстанс.
   // Одинаковые родитель и ключ сохраняют комнату при показе экрана подключения и возврате к каналам.
-  if (recovering) {
+  if (recovering && !unifiedClientEnabled()) {
     if (!voice) return <>{connectionScreen}</>;
     return (
       <div>
@@ -375,24 +395,23 @@ export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?:
     );
   }
 
+  const offline = phone ? (
+    <div className="connection-phone">{connectionScreen}<PhoneServerList List={ServerList} addAction={<AddServerButton phone />} /></div>
+  ) : connectionScreen;
+  const visiblePanes = recovering ? offline : <>{sidebar}<SidebarResizer />{content}</>;
+
   return (
-    <div className={appClass.join(' ')}>
+    <div ref={shell} className={appClass.join(' ')}>
       {phone && <CallBar top />}
       <ServerRail />
       {/* The voice connection persists across channel/DM navigation and provides the LiveKit
           RoomContext to BOTH the sidebar (its VoicePanel) and the content (the voice stage). */}
       {voice ? (
         <VoiceConnection key="channel-voice">
-          {sidebar}
-          <SidebarResizer />
-          {content}
+          {visiblePanes}
         </VoiceConnection>
       ) : (
-        <>
-          {sidebar}
-          <SidebarResizer />
-          {content}
-        </>
+        visiblePanes
       )}
       {showMembers && !compact && <ServerMembersPanel key={`m${instanceEpoch}`} />}
 
@@ -432,7 +451,7 @@ export function MainLayout({ connectionScreen, callLayer }: { connectionScreen?:
           оставалось ничего о звонке. `isMobile()` остаётся: приложение показывает её, как раньше, при любой ширине. */}
       {(isMobile() || phone) && voice && mobilePane === 'list' && !mobileProfileOpen && <MobileCallChip />}
       {profileShown && <MobileProfile />}
-      <MobileNav />
+      <MobileNav openProfile={recovering ? () => setSettingsOpen(true, 'profile') : undefined} />
       {settingsOpen && <UserSettingsModal onClose={() => setSettingsOpen(false)} onOpenCheatSheet={openCheatSheet} />}
       {adminOpen && <AdminPanel onClose={() => setAdminOpen(false)} />}
       {cheatOpen && <HotkeyCheatSheet onClose={closeCheatSheet} />}

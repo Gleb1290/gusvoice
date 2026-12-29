@@ -33,10 +33,12 @@ function fixture(edit?: Edit) {
   const noop = () => {};
   const jsx = (type: unknown, props: Props): Element => ({ type, props });
   const deps: Record<string, unknown> = {
-    react: { lazy: () => scene, Suspense: 'suspense', useEffect: noop, useState(initial: unknown) {
+    react: { lazy: () => scene, Suspense: 'suspense', useEffect: noop,
+      useRef: () => ({ current: null }), useLayoutEffect: noop, useState(initial: unknown) {
       const i = cursor++; if (!(i in states)) states[i] = typeof initial === 'function' ? (initial as () => unknown)() : initial;
       return [states[i], (next: unknown) => { states[i] = typeof next === 'function' ? (next as (old: unknown) => unknown)(states[i]) : next; }];
     } }, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' }, '../store': { useStore },
+    '../unifiedClient': { unifiedClientEnabled: () => false },
     '../hotkeys': { isMobile: () => false }, '../dmArchiveRules': { withoutArchived: () => [] },
     '../cheatSheet': { useCheatSheetOpen: () => cheat, openCheatSheet: noop, closeCheatSheet: noop, toggleCheatSheet: noop },
     '../dmCompose': { openDmCompose: noop }, '../dmRules': { dmNeedsServerUpdate: () => false, dmEmptyHint: () => '', DM_SERVER_UPDATE_TEXT: '' },

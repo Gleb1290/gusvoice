@@ -1,26 +1,12 @@
-import type { User } from '@gusvoice/shared';
+import type { ServerMemberInfo, User } from '@gusvoice/shared';
 import { useMemo } from 'react';
 import { useStore } from '../store';
-import { guestHomeResolver } from '../rosterResolvers';
+import { guestHomeResolver, memberDisambiguator } from '../rosterResolvers';
 import { Icon } from './Icon';
 
 type Home = NonNullable<User['homeInstance']>;
 
-/**
- * Значок «человек с другого инстанса» (#139, F4, план §5.7).
- *
- * 🔴 Гость обязан быть отличим ВЕЗДЕ, где виден человек. Отличие не косметическое: его профиль, ник
- * и аватар живут на другом инстансе, личка с ним пока не работает (§5.8), и однажды он может
- * исчезнуть вместе со связкой. Человек, который этого не знает, пишет «чего не отвечаешь в личку» в
- * пустоту.
- *
- * 🔴 Источник ОДИН — общий ростер участников (`store.members`), как и у анимированного аватара.
- * Развесь мы поле по местам, где собираются данные для меню и плиток, где-нибудь его забыли бы
- * передать — и один и тот же человек был бы гостем в списке участников и «своим» в чате.
- *
- * ⚠️ Подпись — название инстанса от держателя, иначе домен, иначе просто значок: инстанс, чью
- * связку только что завели (или уже удалили), названия не имеет, а гостем человек быть не перестал.
- */
+/** Происхождение для профиля, жалоб и модерации. В обычной ленте различаем только тёзок. */
 export function useGuestHome(): (userId: string | undefined) => Home | null {
   const members = useStore((s) => s.members);
   // Стабильная функция и поиск по словарю — ради `memo`-строк ленты (фаза 0.4 ЛС, 30.09), как `useAnimatedAvatarUrl`.
@@ -33,17 +19,32 @@ export function guestHomeLabel(home: Home): string {
   return home.name?.trim() || home.domain || 'другой инстанс';
 }
 
-/**
- * Значок рядом с ником.
- *
- * ⚠️ `size` подбирается под соседний текст, а не задаётся «на глаз»: значок стоит в строке с ником,
- * и слишком крупный превращает список людей в список значков.
- */
-export function GuestMark({ home, size = 12 }: { home: Home | null | undefined; size?: number }) {
+export function useMemberAddress() {
+  const members = useStore((s) => s.members);
+  return useMemo(() => (userId: string) => memberDisambiguator(members, userId), [members]);
+}
+
+type Props = { home: Home | null | undefined; size?: number }
+  | { address: string | null; line?: boolean }
+  | { members: readonly ServerMemberInfo[]; userId: string; line: true };
+
+export function GuestMark(props: Props) {
+  if (!('home' in props)) {
+    const address = 'address' in props ? props.address : memberDisambiguator(props.members, props.userId);
+    if (!address) return null;
+    return (
+      <bdi dir="ltr" className="muted" title={address} style={{
+        display: props.line ? 'block' : 'inline', fontSize: 12, fontWeight: 500,
+        whiteSpace: 'normal', overflowWrap: 'anywhere', marginInlineStart: props.line ? 0 : 4,
+      }}>{address}</bdi>
+    );
+  }
+  const { home, size = 12 } = props;
   if (!home) return null;
+  const label = home.domain || 'Адрес не подтверждён';
   return (
-    <span className="guest-mark" title={`С инстанса «${guestHomeLabel(home)}»`} aria-label={`гость с «${guestHomeLabel(home)}»`}>
-      <Icon name="globe" size={size} />
+    <span className="muted" style={{ fontSize: size }} title={guestHomeLabel(home)}>
+      {' '}<bdi dir="ltr">{label}</bdi>
     </span>
   );
 }
@@ -55,6 +56,7 @@ export function GuestLine({ home }: { home: Home | null | undefined }) {
     <div className="guest-line">
       <Icon name="globe" size={12} /> с инстанса «{guestHomeLabel(home)}»
       {home.domain && home.domain !== guestHomeLabel(home) && <span className="muted"> · {home.domain}</span>}
+      {!home.domain && <strong> · Адрес не подтверждён</strong>}
     </div>
   );
 }

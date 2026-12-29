@@ -38,6 +38,7 @@ zod:ZodError
 ./federation/instance.js:federation,startFederationAlerts,startFederationKeyRotation
 ./federation/switch.js:onFederationSwitch,startFederationSwitch
 ./federation/gate.js:federationDmGate,federationGate
+./federation/deviceRuntime.js:federationDeviceRoutes
 ./routes/federationSwitch.js:federationSwitchRoutes
 ./federation/instanceMeta.js:registerInstanceMetaHandler
 ./federation/outbox.js:startOutboxWorker
@@ -106,6 +107,8 @@ zod:ZodError
 ./routes/blocks.js:blockRoutes
 ./routes/contacts.js:contactRoutes
 ./routes/roles.js:roleRoutes
+./routes/externalPolicy.js:externalPolicyRoutes
+./routes/memberAddress.js:memberAddressRoutes
 ./routes/servers.js:serverRoutes
 ./routes/soundboard.js:soundboardRoutes
 ./routes/sounds.js:soundRoutes

@@ -3,7 +3,7 @@ import { counterfact } from '../../../packages/shared/test/counterfacts.js';
 import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { createContext, Script } from 'node:vm';
-import { BROADCAST_MENTIONS, MENTION_LEFT_GUARD, MENTION_NAME_SRC, roleMentionPatternSrc, type Message } from '@gusvoice/shared';
+import { BROADCAST_MENTIONS, MENTION_LEFT_GUARD, MENTION_HANDLE_SRC, roleMentionPatternSrc, type Message } from '@gusvoice/shared';
 import { createElement, Fragment } from 'react';
 import * as ReactRuntime from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
@@ -129,7 +129,7 @@ function loadMessageRenderer(source: string): MessageRenderer {
   const dependencies: Record<string, unknown> = {
     react: ReactRuntime,
     'react/jsx-runtime': jsxRuntime,
-    '@gusvoice/shared': { BROADCAST_MENTIONS, MENTION_LEFT_GUARD, MENTION_NAME_SRC, roleMentionPatternSrc },
+    '@gusvoice/shared': { BROADCAST_MENTIONS, MENTION_LEFT_GUARD, MENTION_HANDLE_SRC, roleMentionPatternSrc },
   };
   const module = { exports: {} as Record<string, unknown> };
   const context = createContext({ module, exports: module.exports, require: (id: string) => {

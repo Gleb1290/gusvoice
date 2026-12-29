@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { create } from 'zustand';
 import ts from 'typescript';
 import { callViewFor } from './callView';
+import * as callHomeRules from './callHomeRules';
 import type { DmCall } from '@gusvoice/shared';
 import type { useCall as UseCall } from './callStore';
 
@@ -21,6 +22,8 @@ function load(raw: string, callStart: () => Promise<unknown>) {
       zustand: { create },
       './api': { api: { callStart } },
       './callView': { callViewFor },
+      './callFed': { currentCallHome: () => undefined },
+      './callHomeRules': callHomeRules,
       './store': { useStore: { getState: () => ({ user: { id: 'me' }, dms: [] }) } },
     }),
   });

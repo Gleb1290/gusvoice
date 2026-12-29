@@ -55,6 +55,43 @@ export function domainFromInput(raw: string): string | null {
   }
 }
 
+/** В URL приглашения нет данных для входа. Не отправляем оператору
+ * встроенный логин, пароль и параметры, добавленные при пересылке. */
+export function safeInvite(raw: string) {
+  const parsed = parseInviteInput(raw);
+  if (!parsed) return null;
+  if (parsed.origin) {
+    const url = new URL(raw);
+    if (url.username || url.password) return null;
+  }
+  return { ...parsed, value: parsed.origin ? parsed.origin + '/i/' + parsed.code : parsed.code };
+}
+
+/** Неполная карточка, другой код и переход с внешнего приглашения на
+ * локальный POST не дают основания передать данные аккаунта. */
+export function validInviteReply(view: InvitePreviewView, code: string, external: boolean): boolean {
+  if (view.code !== code) return false;
+  if (view.problem) return true;
+  if (view.scope === 'local') return !external;
+  return view.scope === 'peer' && !!view.instance?.instanceId && !!view.instance.domain?.trim()
+    && !!view.server?.serverId && !!view.server.name?.trim();
+}
+
+/** Дом для входа приходит из списка доверенных площадок, не из параметров приглашения. */
+export function inviteHomes(peers: ReadonlyArray<{ name: string; clientOrigin: string }>, here: string) {
+  const seen = new Set([here]);
+  const homes: { name: string; clientOrigin: string; host: string }[] = [];
+  for (const peer of peers) {
+    try {
+      const url = new URL(peer.clientOrigin);
+      if (url.protocol !== 'https:' || url.username || url.password || seen.has(url.origin)) continue;
+      seen.add(url.origin);
+      homes.push({ name: peer.name?.trim() || '', clientOrigin: url.origin, host: url.host });
+    } catch { /* Незнакомый адрес не становится кнопкой входа. */ }
+  }
+  return homes;
+}
+
 /**
  * Как назвать чужой инстанс в тексте: название от держателя → домен связки → домен из ссылки.
  *
@@ -117,6 +154,7 @@ export function inviteCheck(view: InvitePreviewView, fallbackDomain?: string | n
 const INVITE_ERROR_TEXT: Record<string, string> = {
   'invalid invite': 'Такого приглашения нет — проверьте ссылку или код.',
   'invite expired': 'Приглашение больше не действует: истёк срок или кончились входы. Попросите новое.',
+  'membership changed': 'Участие в сервере изменилось. Откройте приглашение заново.',
 };
 
 /**
@@ -146,11 +184,11 @@ export function refusalText(problem: string, who: string | null): string {
     case 'guest-access-unverified':
       return 'Хост не подтвердил доступ к этому серверу.';
     case 'guest-not-saved':
-      return 'Не удалось сохранить гостевой доступ на этом устройстве.';
+      return 'Не удалось сохранить вход на этом устройстве.';
     case 'invalid token':
-      return 'Хост отклонил гостевую сессию. Она могла истечь или быть отозвана.';
+      return 'Площадка отклонила сеанс. Он мог истечь или быть отозван.';
     case 'guest-session-expired':
-      return 'Срок гостевой сессии уже истёк. Проверьте время на устройстве и попробуйте снова.';
+      return 'Срок сеанса уже истёк. Проверьте время на устройстве и попробуйте снова.';
     case 'not found or not a member':
       return 'Хост не подтвердил членство на этом сервере.';
     case 'no-home':

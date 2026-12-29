@@ -26,7 +26,10 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
     const ctx = await getMemberContext(serverId, req.user!.sub);
     if (!ctx) return reply.code(404).send({ error: 'not a member' });
     const rows = await db.select().from(roles).where(eq(roles.serverId, serverId));
-    return rows.map(serializeRole).sort((a, b) => a.position - b.position);
+    return rows.map((row) => ({
+      ...serializeRole(row),
+      ...(row.isEveryone && ctx.isOwner ? { canSetExternalPolicy: true } : {}),
+    })).sort((a, b) => a.position - b.position);
   });
 
   app.post('/servers/:id/roles', async (req, reply) => {
@@ -145,6 +148,9 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const patch: Partial<typeof role> = {};
+      if ((role.isEveryone || role.isGuests) && body.membersCanAssign) {
+        return roleWriteError(400, 'Системные правила нельзя выдавать вручную.');
+      }
       if (body.name !== undefined) patch.name = body.name;
       if (body.color !== undefined) patch.color = body.color;
       if (body.hoist !== undefined) patch.hoist = body.hoist;
@@ -187,7 +193,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
     });
     // Permissions/visibility may have changed for many members — clients re-fetch bootstrap
     // (and, if in voice, refresh their LiveKit token so new publish grants take effect).
-    await publishToServer(serverId, { t: 'server.invalidate', serverId });
+    await publishToServer(serverId, { t: 'server.invalidate', serverId }, { permissionsChanged: changed.includes('permissions') });
     return serializeRole(row);
   });
 
@@ -202,7 +208,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       if (!role) return roleWriteError(404, 'not found');
       if (role.isEveryone) return roleWriteError(400, 'cannot delete @everyone');
       // Удаление системной роли оставило бы гостей без их базовых ограничений.
-      if (role.isGuests) return roleWriteError(400, 'роль «Гости» удалить нельзя');
+      if (role.isGuests) return roleWriteError(400, 'Отключить правило для других площадок можно только после сравнения прав.');
       if (role.managedBotId) return roleWriteError(400, 'Роль бота удаляется вместе с ботом');
       const ctx = await getMemberContext(role.serverId, req.user!.sub, tx);
       if (!ctx) return roleWriteError(404, 'not a member');
@@ -219,7 +225,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       targetId: roleId,
       data: { name: role.name },
     });
-    await publishToServer(role.serverId, { t: 'server.invalidate', serverId: role.serverId });
+    await publishToServer(role.serverId, { t: 'server.invalidate', serverId: role.serverId }, { permissionsChanged: true });
     return reply.code(204).send();
   });
 
@@ -235,13 +241,8 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       if (!ctx) return roleWriteError(404, 'not a member');
       const [role] = await tx.select().from(roles).where(and(eq(roles.id, roleId), eq(roles.serverId, serverId))).limit(1).for('update');
       if (!role) return roleWriteError(404, 'role not found');
-      /**
-       * 🔴 «Гости» руками не выдаётся (§5.9): она действует ПО ПРИЗНАКУ гостя (`baseRoleFor`), а не по
-       * строке в `member_roles`. Выданная местному, она не ограничила бы его, а наоборот добавила бы
-       * прав поверх `@everyone` — владелец сервера, сужая гостям права, расширил бы их своим.
-       * Гостю же эта строка не даёт ничего: роль у него и так базовая.
-       */
-      if (role.isGuests) return roleWriteError(400, 'роль «Гости» выдаётся гостям сама');
+      // Дополнительное назначение любой базы обошло бы ограничение второй группы.
+      if (role.isEveryone || role.isGuests) return roleWriteError(400, 'Системное правило применяется автоматически.');
       // Роль бота (#231) — только у него, выдаётся при добавлении бота.
       if (role.managedBotId) return roleWriteError(400, 'Роль бота выдаётся только ему');
 
@@ -278,7 +279,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       targetId: userId,
       data: { roleId, roleName: role.name },
     });
-    await publishToServer(serverId, { t: 'server.invalidate', serverId });
+    await publishToServer(serverId, { t: 'server.invalidate', serverId }, { permissionsChanged: true });
     return reply.code(204).send();
   });
 
@@ -295,7 +296,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
 
       const [role] = await tx.select().from(roles).where(and(eq(roles.id, roleId), eq(roles.serverId, serverId))).limit(1);
       // «Гости» применяются автоматически, у их держателей нет назначения, которое можно снять.
-      if (role?.isGuests) return roleWriteError(400, 'роль «Гости» снять нельзя');
+      if (role?.isEveryone || role?.isGuests) return roleWriteError(400, 'Системное правило нельзя снять у отдельного участника.');
       if (role?.managedBotId) return roleWriteError(400, 'Роль бота выдаётся только ему');
       if (role && role.position >= highestPosition(ctx)) {
         return roleWriteError(403, 'нельзя снять роль своего уровня или выше');
@@ -312,7 +313,7 @@ export async function roleRoutes(app: FastifyInstance): Promise<void> {
       targetId: userId,
       data: { roleId, roleName: role?.name },
     });
-    await publishToServer(serverId, { t: 'server.invalidate', serverId });
+    await publishToServer(serverId, { t: 'server.invalidate', serverId }, { permissionsChanged: true });
     return reply.code(204).send();
   });
 }

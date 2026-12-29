@@ -1,5 +1,6 @@
 import { useStore } from '../store';
 import { unreadOutsideArchive } from '../dmArchiveRules';
+import { useHomeBadge } from '../homeBadge';
 import { Icon, type IconName } from './Icon';
 
 /**
@@ -11,7 +12,7 @@ import { Icon, type IconName } from './Icon';
  * #218: «Серверы» открывает ПОСЛЕДНИЙ открытый сервер (его каналы), список серверов — «Назад» в шапке каналов или повторное нажатие
  * на открытую вкладку; логика — `openServersTab` в сторе (тест оболочки подставляет только стор, поэтому здесь новых импортов нет).
  */
-export function MobileNav() {
+export function MobileNav({ openProfile }: { openProfile?: () => void } = {}) {
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
   const setMobilePane = useStore((s) => s.setMobilePane);
@@ -19,7 +20,7 @@ export function MobileNav() {
   const setMobileProfileOpen = useStore((s) => s.setMobileProfileOpen);
   const loadDms = useStore((s) => s.loadDms);
   // Беседы архива в общий счётчик не входят (07.10, G41).
-  const unreadDmsN = useStore((s) => unreadOutsideArchive(s.dms, s.unreadDms).length);
+  const unreadDmsN = useHomeBadge(useStore((s) => unreadOutsideArchive(s.dms, s.unreadDms).length));
   const settingsOpen = useStore((s) => s.settingsOpen);
   const mobileProfileOpen = useStore((s) => s.mobileProfileOpen);
   const off = !settingsOpen && !mobileProfileOpen;
@@ -59,7 +60,7 @@ export function MobileNav() {
           },
           unreadDmsN,
         )}
-        {tab('profile', 'user', 'Профиль', mobileProfileOpen, () => setMobileProfileOpen(true))}
+        {tab('profile', 'user', 'Профиль', mobileProfileOpen, openProfile ?? (() => setMobileProfileOpen(true)))}
       </div>
     </nav>
   );

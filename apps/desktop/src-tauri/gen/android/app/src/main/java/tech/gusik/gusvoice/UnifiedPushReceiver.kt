@@ -32,7 +32,7 @@ class UnifiedPushReceiver : MessagingReceiver() {
   }
 
   override fun onMessage(context: Context, message: ByteArray, instance: String) {
-    PushNotifier.show(context, message)
+    PushNotifier.show(context, message, prefs(context).getString(KEY_ENDPOINT, "").orEmpty())
   }
 
   private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -46,6 +46,7 @@ class UnifiedPushReceiver : MessagingReceiver() {
     const val EXTRA_SERVER = "gv_server"
     /** Инстанс, где случилось событие (#139, F5): пуш гостю приезжает через его дом, а ведёт к хосту. */
     const val EXTRA_INSTANCE = "gv_instance"
+    const val EXTRA_GUEST_DEVICE = "gv_guest_device"
     private const val TAG = "GusVoicePush"
   }
 }

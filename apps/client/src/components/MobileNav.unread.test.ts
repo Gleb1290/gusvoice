@@ -21,7 +21,7 @@ function render(unreadDms: string[], archived: string[] = [], text = source) {
   } }).outputText, { module, exports: module.exports, require: testVmImports(new URL('./MobileNav.tsx', import.meta.url), {
     'react/jsx-runtime': jsx,
     '../store': { useStore: (select: (s: typeof state) => unknown) => select(state) },
-    '../dmArchiveRules': archive, './Icon': { Icon: () => null },
+    '../homeBadge': { useHomeBadge: (n: number) => n }, '../dmArchiveRules': archive, './Icon': { Icon: () => null },
   }) });
   const tree = (module.exports as typeof import('./MobileNav')).MobileNav();
   const nodes: Node[] = [];

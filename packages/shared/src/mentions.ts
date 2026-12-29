@@ -72,19 +72,18 @@ export const BROADCAST_MENTIONS = ['everyone', 'here'] as const;
  * оказаться ДВА Васи — свой и с соседнего инстанса. Обратиться ко второму без домена нельзя в
  * принципе: любое правило «кого из них» было бы угадыванием, а упоминание обязано попадать точно.
  *
- * ⚠️ Домен пишется теми же символами, что и имя (`MENTION_NAME_SRC` допускает точки внутри), —
- * отдельного выражения для него не нужно, и одно место остаётся одним.
- *
- * 🔴 **Хвостом-доменом считается только то, что содержит ТОЧКУ.** Иначе `@super@petya` — «Супер,
- * позови Петю», два обращения подряд — превратилось бы в обращение к несуществующему инстансу
- * `petya`, то есть ни к кому: оба человека перестали бы получать упоминание. Этот случай поймал
- * тест (`@super@petya` обязан оставаться обращением к `super`), и решение по нему такое: адреса
- * инстансов — доменные имена, в них точка есть всегда, а ники пишут без точек.
- *
- * ⚠️ Цена: на стенде с адресом без точки (`localhost`) обратиться к гостю по домену нельзя. Для
- * боевых инстансов это не случай, а стенд обходится обычным `@ник`, пока тёзок нет.
+ * Визитка хранит URL.host, включая нестандартный порт (`fedDomain`). Адрес узнаём по точке
+ * внутри хоста или явному порту (`@super@petya` по-прежнему зовёт super).
+ * Если начался адрес, отступать до местного тёзки или хоста без порта нельзя даже при опечатке.
  */
-const MENTION_RE = new RegExp(`${MENTION_LEFT_GUARD}@(${MENTION_NAME_SRC})(?:@(${MENTION_NAME_SRC}))?`, 'g');
+const GUEST_AT = '@(?=[A-Za-z0-9_-]+(?:\\.+[A-Za-z0-9_-]|:[0-9]))';
+const NAME_END = '(?![A-Za-z0-9_]|[.-]+[A-Za-z0-9_])';
+const ADDRESS_END = `${NAME_END}(?!:[0-9]|[/@])`;
+const GUEST_ADDRESS = `${GUEST_AT}${MENTION_NAME_SRC}(?::[0-9]{1,5})?${ADDRESS_END}`;
+
+/** Целое обращение без групп захвата, общее для поиска и подсветки сообщения. */
+export const MENTION_HANDLE_SRC = `@${MENTION_NAME_SRC}${NAME_END}(?:${GUEST_ADDRESS}|(?!${GUEST_AT}))`;
+const MENTION_RE = new RegExp(`${MENTION_LEFT_GUARD}${MENTION_HANDLE_SRC}`, 'g');
 
 /** Обращение: имя и, для гостя, домен его инстанса. */
 export interface MentionHandle {
@@ -103,13 +102,10 @@ export function mentionedHandles(content: string): MentionHandle[] {
   const seen = new Set<string>();
   const out: MentionHandle[] = [];
   for (const m of content.matchAll(MENTION_RE)) {
-    const name = m[1].toLowerCase();
-    // Точка — признак адреса инстанса (см. шапку `MENTION_RE`); без неё это просто вторая собака.
-    const tail = m[2] && m[2].includes('.') ? m[2].toLowerCase() : null;
-    const domain = tail;
-    const key = domain ? `${name}@${domain}` : name;
+    const key = m[0].slice(1).toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
+    const [name, domain = null] = key.split('@');
     out.push({ name, domain });
   }
   return out;
@@ -179,12 +175,11 @@ export function mentionSqlPattern(
   broadcast = true,
 ): string {
   const names = [...(broadcast ? BROADCAST_MENTIONS : []), ...(username ? [escapeName(username)] : [])];
-  const tail = '(?![A-Za-z0-9_]|[.-]+[A-Za-z0-9_])';
-  const plain = names.length ? `@(${names.join('|')})${tail}` : '';
+  const plain = names.length ? `@(${names.join('|')})${NAME_END}(?!${GUEST_AT})` : '';
   // 🔴 Гостю нужен ВТОРОЙ вариант: к нему обращаются `@ник@домен`, а его собственный `username` в
   // базе — служебная строка `id@instance`, по которой в тексте никто не пишет (§5.5).
   const guest =
-    home?.username && home.domain ? `@${escapeName(home.username)}@${escapeName(home.domain)}${tail}` : '';
+    home?.username && home.domain ? `@${escapeName(home.username)}${GUEST_AT}${escapeName(home.domain)}${ADDRESS_END}` : '';
   const alts = [plain, guest].filter(Boolean);
   // Нечего искать (нет ни имени, ни гостевого обращения) — шаблон, который не совпадает ни с чем.
   if (alts.length === 0) return '(?!)';
@@ -230,8 +225,8 @@ export interface MentionableRole {
   name: string;
 }
 
-/** Не часть названия: после `@Роль` не должна идти буква/цифра/подчёркивание (`@Мод` не зовёт `@Модераторы`). */
-const ROLE_RIGHT_GUARD = '(?![\\p{L}\\p{N}_])';
+/** `@Роль` не должна быть началом длинного названия или адреса гостя (`@pilot.dev@host:80`). */
+const ROLE_RIGHT_GUARD = `(?![\\p{L}\\p{N}_])(?![A-Za-z0-9_.-]*${GUEST_AT})`;
 
 function escapeRoleName(name: string): string {
   return name.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');

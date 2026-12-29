@@ -21,7 +21,7 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { layerAbove, pushBackHandler } from '../androidBack';
 import { useAnimatedAvatarUrl } from '../avatarAnimation';
-import { dmBlockText, dmPeerHome, serverFedDm } from '../dmRules';
+import { dmBlockText, dmPeerHome, memberAddress, serverFedDm } from '../dmRules';
 import { MAX_VOLUME, useUserAudio } from '../localUserAudio';
 import { showUserAudio } from '../userAudioRules';
 import { isPhoneUiNow } from '../phoneLayout';
@@ -61,7 +61,7 @@ function PhoneProfile(p: PhoneProfileProps) {
   const dmHome = useStore((s) => dmPeerHome(s.dms, target.userId));
   const lineHome = guestHome ?? dmHome; // Э4: у человека из ЛС инстанс — из записи беседы
   // Личная громкость — строкой, как в бывшем листе участника; только у того, кто сейчас в голосе (C3, `userAudioRules.ts`).
-  const audio = useUserAudio(target.userId);
+  const audio = useUserAudio(target.userId, target.voiceInstanceId);
   const inVoicePresence = useStore((s) => Object.values(s.presence).some((l) => l.some((v) => v.userId === target.userId)));
   const showVolume = showUserAudio({
     isSelf,
@@ -73,7 +73,11 @@ function PhoneProfile(p: PhoneProfileProps) {
   const volFill = audio.muted ? 0 : (audio.volume / MAX_VOLUME) * 100;
   // Фон шапки из аватара: только статичный кадр (анимация — `animatedUrl` — сюда не идёт).
   const bgUrl = target.avatarUrl ?? null;
-  const dmBlocked = dmBlockText(useStore((s) => s.user?.homeInstance), guestHome, useStore((s) => serverFedDm(s.serverFeatures)));
+  const domain = useStore((s) => s.currentSite?.().domain);
+  const blocked = useStore((s) => s.blockedUsers.some((u) => u.id === target.userId));
+  const visiting = useStore((s) => s.user?.homeInstance);
+  const route = dmBlockText(visiting, lineHome, useStore((s) => serverFedDm(s.serverFeatures)), true);
+  const dmBlocked = blocked ? 'Сначала разблокируйте участника.' : route;
   const game = useStore((s) => s.userActivities[target.userId]);
   // Беседа 1:1 для общих медиа: из шапки беседы она передана, из ленты группы или сервера — найденная в списке бесед.
   const mediaConv = useStore((s) =>
@@ -176,7 +180,7 @@ function PhoneProfile(p: PhoneProfileProps) {
     actions.push({ key: 'edit', icon: 'edit', label: 'Изменить', run: p.onEdit });
   } else {
     if (!fromThisChat && !dmBlocked) actions.push({ key: 'msg', icon: 'mail', label: 'Сообщение', run: p.onDm });
-    actions.push({
+    if (!visiting) actions.push({
       key: 'mute',
       icon: p.pushMuted ? 'bell' : 'bell-off',
       label: p.pushMuted ? 'Вкл. звук' : 'Выкл. звук',
@@ -268,7 +272,7 @@ function PhoneProfile(p: PhoneProfileProps) {
         <section className="tgp-info">
           {p.username && (
             <div className="tgp-row">
-              <div className="tgp-row-value">@{p.username}</div>
+              <div className="tgp-row-value">{memberAddress({ username: p.username, homeInstance: lineHome }, domain)}</div>
               <div className="tgp-row-label">Имя пользователя</div>
             </div>
           )}

@@ -23,6 +23,8 @@ before(async () => {
     SELECT u, u, u, 'fixture' FROM unnest(array['me','owl','fox','silent','bot','guest','gone','closed','virtual','hidden']) u;
     UPDATE users SET bot = true WHERE id = 'bot';
     UPDATE users SET deleted_at = now() WHERE id = 'gone';
+    INSERT INTO federation_links (instance_id, domain, api_base, client_origin, root_key, state)
+      VALUES ('elsewhere', 'elsewhere.example', 'https://elsewhere.example/api', 'https://elsewhere.example', 'fixture', 'active');
     UPDATE users SET home_instance_id = 'elsewhere', home_user_id = 'other' WHERE id = 'guest';
   `);
 });

@@ -16,6 +16,7 @@ import { toast, toastError } from '../toast';
 import { confirmAction } from '../confirm';
 import { useDialogChrome } from '../dialogChrome';
 import { CategoryPermissionsEditor } from './CategoryPermissionsEditor';
+import { channelOrigin } from '../config';
 import { ChannelSettingsModal } from './ChannelSettingsModal';
 import { ContextMenu, MenuDivider, MenuItem, MenuSection, type MenuPos } from './ContextMenu';
 import { CreateChannelModal } from './CreateChannelModal';
@@ -118,7 +119,6 @@ export function useChannelContextMenu(): {
     }
   }
 
-  const linkBase = typeof location !== 'undefined' ? location.origin : '';
 
   // Capture the narrowed target into a local const so the discriminated-union narrowing flows
   // into the onClick closures below (it would not flow through `target?.kind === ...` alone).
@@ -207,7 +207,7 @@ export function useChannelContextMenu(): {
         icon="link"
         label="Копировать ссылку"
         onClick={() => {
-          copyLink(`${linkBase}/channels/${c.serverId}/${c.id}`);
+          copyLink(`${channelOrigin()}/channels/${c.serverId}/${c.id}`);
           close();
         }}
       />

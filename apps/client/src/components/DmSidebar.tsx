@@ -26,12 +26,13 @@ import {
   dmEmptyHint,
   dmNeedsServerUpdate,
   dmSearchHits,
-  dmRemoteQuery,
+  directoryLookup,
+  directoryRecipients,
+  memberAddress,
   remoteHandle,
   serverFedDm,
   serverSearchesUsers,
   USER_SEARCH_DELAY_MS,
-  userSearchQuery,
   type DmCandidate,
   type DmSearchState,
 } from '../dmRules';
@@ -107,6 +108,7 @@ import { loadVoiceDraftKeys, useVoiceDraftKeys } from '../voiceDrafts';
 
 interface DmRowProps {
   dm: DmChannel;
+  address?: string;
   /** Сводка беседы (режим бесед): превью, ✓ / ✓✓. Нет её (ещё не пришла) — строка без превью и отметок. */
   summary: ConvSummary | undefined;
   meId: string | undefined;
@@ -196,6 +198,7 @@ const ROW_HOLD_SLOP = DM_ROW_HOLD_SLOP;
 
 export const DmRow = memo(function DmRow({
   dm,
+  address,
   summary,
   meId,
   online,
@@ -328,8 +331,8 @@ export const DmRow = memo(function DmRow({
       aria-current={active ? 'true' : undefined}
       role={selecting ? 'checkbox' : undefined}
       aria-checked={selecting ? picked : undefined}
-      aria-label={label}
-      title={narrow ? name : undefined}
+      aria-label={address ? label + ' · ' + address : label}
+      title={address ? name + ' · ' + address : narrow ? name : undefined}
       tabIndex={tabIndex}
       onFocus={onFocusRow ? () => onFocusRow(dm.id) : undefined}
       onDragEnter={
@@ -481,6 +484,7 @@ export const DmRow = memo(function DmRow({
             name
           )}
         </span>
+        {address && <span className="dm-sub">{address}</span>}
         {muted && (
           <span className="dm-flag">
             <Icon name="bell-off" size={12} stroke={1.75} title="Уведомления выключены" />
@@ -651,7 +655,9 @@ function NewDmSheet({ initialQuery, pick }: { initialQuery: string; pick?: Conta
   const [query, setQuery] = useState(initialQuery);
   const [hits, setHits] = useState<UserSearchHit[]>([]);
   // Э1 (`fedm1`): люди связанных инстансов из кеша каталога (`UserSearchResponse.remote`).
-  const [remote, setRemote] = useState<RemoteUserHit[]>([]);
+  const [results, setRemote] = useState<RemoteUserHit[]>([]);
+  const domain = useStore((s) => s.currentSite?.().domain);
+  const epoch = useStore((s) => s.instanceEpoch);
   const [search, setSearch] = useState<DmSearchState | null>(null);
   // Номер запроса поиска (как у `JoinServerModal`): ответ на прошлый ввод, догнавший нас после следующего, показал бы не
   // тех людей — человек в этот момент уже набрал другое имя.
@@ -673,23 +679,27 @@ function NewDmSheet({ initialQuery, pick }: { initialQuery: string; pick?: Conta
   const candidateIds = useMemo(() => [...candidates.map((u) => u.id), ...contactIds], [candidates, contactIds]);
   const onlineSet = useVisibleOnline(candidateIds);
   const contactRows = useMemo(
-    () => sortContacts((contacts ?? []).filter((c) => contactMatches(c, query)), onlineSet),
-    [contacts, query, onlineSet],
+    () => sortContacts((contacts ?? []).filter((c) => query.trim().replace(/^@/, '').includes('@')
+      ? memberAddress(c, domain).toLowerCase().slice(1) === query.trim().replace(/^@/, '').toLowerCase()
+      : contactMatches(c, query)), onlineSet),
+    [contacts, query, onlineSet, domain],
   );
   // Телефон (#218, `ContactsActivity`): под именем «в сети» / «был(а) …», а не @ник; клавиатура сама не открывается.
   const seenText = useContactSeen(candidateIds, onlineSet, phone);
+  const origins = useMemo(() => new Map(candidates.map((u) => [u.id, u.homeInstance])), [candidates]);
   const subOf = (id: string, username: string) => {
+    const homeInstance = origins.get(id);
+    const address = homeInstance || domain ? memberAddress({ username, homeInstance }, domain) : null;
     const t = seenText.get(id);
-    return t ? (
-      <span className={`dm-sub seen${onlineSet.has(id) ? ' on' : ''}`}>{t}</span>
-    ) : (
-      <span className="dm-sub"> @{username}</span>
-    );
+    return <>
+      {t && <span className={`dm-sub seen${onlineSet.has(id) ? ' on' : ''}`}>{t}</span>}
+      {address ? <span className="dm-sub" title={address}> {address}</span>
+        : !t && <span className="dm-sub"> @{username}</span>}
+    </>;
   };
   const fedDm = useStore((s) => serverFedDm(s.serverFeatures));
-  // Э1 (`fedm1`): `@имя@домен` — человек связанного инстанса; уходит на сервер как есть (`userSearchQuery` его не пропустит).
-  const remoteQuery = searchOn ? dmRemoteQuery(query, fedDm) : null;
-  const searchQuery = searchOn ? userSearchQuery(query) : null;
+  const { username: searchQuery, remote: remoteQuery, exact } = directoryLookup(searchOn ? query : '', domain, fedDm);
+  const remote = searchOn && fedDm ? directoryRecipients(results, query, domain) : [];
 
   useEffect(() => {
     const ask = remoteQuery ?? searchQuery;
@@ -718,12 +728,13 @@ function NewDmSheet({ initialQuery, pick }: { initialQuery: string; pick?: Conta
           setSearch({ state: 'error', error: e.message });
         });
     }, USER_SEARCH_DELAY_MS);
-    return () => window.clearTimeout(t);
-  }, [searchQuery, remoteQuery]);
+    return () => { ++round.current; window.clearTimeout(t); };
+  }, [searchQuery, remoteQuery, epoch]);
 
   const found = useMemo(
-    () => dmSearchHits({ hits, candidates, meId: me?.id, query: searchQuery }).filter((u) => !contactIds.has(u.id)),
-    [hits, candidates, me?.id, searchQuery, contactIds],
+    () => dmSearchHits({ hits, candidates, meId: me?.id, query: searchQuery })
+      .filter((u) => !contactIds.has(u.id) && (!exact || u.username.toLowerCase() === searchQuery)),
+    [hits, candidates, me?.id, searchQuery, contactIds, exact],
   );
   const hint = dmComposeHint({ searchOn, shown: contactRows.length + candidates.length + found.length + remote.length, query, search });
 
@@ -802,8 +813,7 @@ function NewDmSheet({ initialQuery, pick }: { initialQuery: string; pick?: Conta
               onClick={() => {
                 close();
                 if (pick) return pick.onPick(u.id, { name: nameOf(u.id, u.displayName), username: u.username ?? '', avatarUrl: u.avatarUrl ?? null });
-                // Гость и гостю — нельзя (§5.8): отвечаем словами, не сходив за отказом на сервер.
-                const blocked = dmBlockText(me?.homeInstance, u.homeInstance);
+                const blocked = dmBlockText(me?.homeInstance, u.homeInstance, fedDm, !!domain);
                 if (blocked) {
                   toast('info', blocked);
                   return;
@@ -854,7 +864,7 @@ function NewDmSheet({ initialQuery, pick }: { initialQuery: string; pick?: Conta
                     БОТ
                   </span>
                 )}
-                <span className="dm-sub"> @{u.username}</span>
+                <span className="dm-sub"> {memberAddress(u, domain)}</span>
               </span>
             </button>
           ))}
@@ -949,7 +959,9 @@ function DmGlobalPeople({ q, dms, onOpened }: { q: string; dms: readonly DmChann
   const searchOn = useStore((s) => serverSearchesUsers(s.serverFeatures)) && !me?.homeInstance;
   const nameOf = usePeerName();
   const [hits, setHits] = useState<UserSearchHit[]>([]);
-  const [remote, setRemote] = useState<RemoteUserHit[]>([]);
+  const [results, setRemote] = useState<RemoteUserHit[]>([]);
+  const domain = useStore((s) => s.currentSite?.().domain);
+  const epoch = useStore((s) => s.instanceEpoch);
   // Номер запроса: ответ на прошлый ввод, догнавший следующий, показал бы не тех людей.
   const round = useRef(0);
 
@@ -960,9 +972,8 @@ function DmGlobalPeople({ q, dms, onOpened }: { q: string; dms: readonly DmChann
     [members, dms, me?.id, q, nameOf, peers],
   );
   const fedDm = useStore((s) => serverFedDm(s.serverFeatures));
-  // Э1 (`fedm1`): `@имя@домен` — человек связанного инстанса; уходит на сервер как есть (`userSearchQuery` его не пропустит).
-  const remoteQuery = searchOn ? dmRemoteQuery(q, fedDm) : null;
-  const searchQuery = searchOn ? userSearchQuery(q) : null;
+  const { username: searchQuery, remote: remoteQuery, exact } = directoryLookup(searchOn ? q : '', domain, fedDm);
+  const remote = searchOn && fedDm ? directoryRecipients(results, q, domain) : [];
   useEffect(() => {
     const mine = ++round.current;
     const ask = remoteQuery ?? searchQuery;
@@ -988,10 +999,11 @@ function DmGlobalPeople({ q, dms, onOpened }: { q: string; dms: readonly DmChann
           }
         });
     }, USER_SEARCH_DELAY_MS);
-    return () => window.clearTimeout(t);
-  }, [searchQuery, remoteQuery]);
+    return () => { ++round.current; window.clearTimeout(t); };
+  }, [searchQuery, remoteQuery, epoch]);
   const taken = useMemo(() => [...local, ...[...peers].map((id) => ({ id }))], [local, peers]);
-  const found = useMemo(() => dmSearchHits({ hits, candidates: taken, meId: me?.id, query: searchQuery }), [hits, taken, me?.id, searchQuery]);
+  const found = useMemo(() => dmSearchHits({ hits, candidates: taken, meId: me?.id, query: searchQuery })
+    .filter((u) => !exact || u.username.toLowerCase() === searchQuery), [hits, taken, me?.id, searchQuery, exact]);
 
   if (local.length === 0 && found.length === 0 && remote.length === 0) return null;
   // Э1 (`fedm1`): человек связанного инстанса — `@имя@домен` под именем, тап открывает переписку через его дом.
@@ -1016,8 +1028,7 @@ function DmGlobalPeople({ q, dms, onOpened }: { q: string; dms: readonly DmChann
     </button>
   );
   const open = (u: DmCandidate | UserSearchHit) => {
-    // Гость и гостю — нельзя (§5.8): отвечаем словами, не сходив за отказом на сервер.
-    const blocked = 'homeInstance' in u ? dmBlockText(me?.homeInstance, u.homeInstance) : null;
+    const blocked = 'homeInstance' in u ? dmBlockText(me?.homeInstance, u.homeInstance, fedDm, !!domain) : null;
     if (blocked) {
       toast('info', blocked);
       return;
@@ -1041,7 +1052,7 @@ function DmGlobalPeople({ q, dms, onOpened }: { q: string; dms: readonly DmChann
           )}
         </span>
         <span className="dm-when" />
-        <span className="dm-preview">@{u.username}</span>
+        <span className="dm-preview">{memberAddress(u, domain)}</span>
       </button>
     );
   };
@@ -1052,7 +1063,7 @@ function DmGlobalPeople({ q, dms, onOpened }: { q: string; dms: readonly DmChann
           {local.map(row)}
         </section>
       )}
-      {found.length > 0 && (
+      {(found.length > 0 || remote.length > 0) && (
         <section className="dms-hits" aria-label="Глобальный поиск" data-testid="dm-global-people">
           <div className="dms-head">
             <span>Глобальный поиск</span>
@@ -1078,6 +1089,7 @@ let searchReturn: {
 } | undefined;
 
 export function DmSidebar() {
+  const domain = useStore((s) => s.currentSite)?.()?.domain;
   const dms = useStore((s) => s.dms);
   const nameOf = usePeerName(); // подпись контакта в поиске по списку (`peerName.ts`)
   const currentDmId = useStore((s) => s.currentDmId);
@@ -1441,10 +1453,28 @@ export function DmSidebar() {
     return keyed.some(([d, k]) => d !== k) ? [...keyed].sort((a, b) => byRecent(a[1], b[1])).map(([d]) => d) : pool;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pool, drafts, summaries, voiceDrafts, shownDmId, openDraftAt]);
+  const addresses = useMemo(() => {
+    const names = new Map<string, number>();
+    const result = new Map<string, string>();
+    const key = (d: DmChannel) => dmPeerLabel(d, nameOf).normalize('NFKC').replace(/\p{Cf}/gu, '').trim().toLowerCase();
+    for (const dm of dms) {
+      const label = key(dm);
+      names.set(label, (names.get(label) ?? 0) + 1);
+    }
+    for (const dm of dms) {
+      if (dm.group || dm.saved || !dm.otherUser.username) continue;
+      if (q || !dm.lastMessageAt || summaries[dm.id]?.stranger || names.get(key(dm))! > 1) {
+        result.set(dm.id, memberAddress(dm.otherUser, domain));
+      }
+    }
+    return result;
+  }, [dms, domain, nameOf, q, summaries]);
   const shown = useMemo(
     () =>
       q
-        ? ordered.filter((d) => matchDmName(dmPeerLabel(d, nameOf), q) || matchDmName(d.otherUser.displayName, q) || matchDmUsername(d.otherUser.username, q))
+        ? ordered.filter((d) => q.trim().replace(/^@/, '').includes('@')
+          ? addresses.get(d.id)?.toLowerCase().slice(1) === q.trim().replace(/^@/, '').toLowerCase()
+          : matchDmName(dmPeerLabel(d, nameOf), q) || matchDmName(d.otherUser.displayName, q) || matchDmUsername(d.otherUser.username, q))
         : folderUi.on && !inArchive
           ? // Свой порядок закреплённых в своей папке (09.10, `pinorder2`, `DmFolder.pinned`; Telegram — `pinned_peers` фильтра);
             // со своим набором (`pinset1`) — закреплённые только папки, общий закреп здесь не действует (`folderOwnPinRows`).
@@ -1452,7 +1482,7 @@ export function DmSidebar() {
             ? folderOwnPinRows(ordered.filter(folderUi.keep), folderUi.ownPins)
             : folderPinnedRows(ordered.filter(folderUi.keep), folderUi.pinFolder?.pinned)
           : ordered,
-    [ordered, q, folderUi.on, folderUi.keep, inArchive, nameOf, folderUi.pinFolder?.pinned, folderUi.ownPins],
+    [ordered, q, folderUi.on, folderUi.keep, inArchive, nameOf, folderUi.pinFolder?.pinned, folderUi.ownPins, addresses],
   );
   const tabId = shown.some((d) => d.id === focusId)
     ? focusId
@@ -1808,6 +1838,7 @@ export function DmSidebar() {
             <DmRow
               key={d.id}
               dm={d}
+              address={addresses.get(d.id)}
               summary={summaries[d.id]}
               meId={meId}
               online={onlineSet.has(d.otherUser.id)}
@@ -1859,7 +1890,7 @@ export function DmSidebar() {
             }}
           />
         )}
-        {phone && q && !chipsOn && sv.dm && !kindHits && dms.length > 0 && <DmGlobalPeople q={q} dms={dms} onOpened={blurFind} />}
+        {phone && q && !chipsOn && sv.dm && !kindHits && <DmGlobalPeople key={searchContext} q={q} dms={dms} onOpened={blurFind} />}
         {!phone && q && !chipsOn && sv.dm && dms.length > 0 && shown.length === 0 && (
           <div className="dm-empty dm-nores">
             <span>По запросу «{q}» бесед нет</span>
@@ -1913,7 +1944,7 @@ export function DmSidebar() {
       </div>
 
       {!searchOpen && mobileCompose}
-      {compose.open && <NewDmSheet key={compose.seq} initialQuery={compose.query} />}
+      {compose.open && <NewDmSheet key={searchContext + ':' + compose.seq} initialQuery={compose.query} />}
       <GroupDialogHost />
       <SharedMediaHost />
       {rowMenu}

@@ -32,6 +32,8 @@ before(async () => {
   // Нужна реальная запись события в исходящую очередь для проверки payload жалобы.
   process.env.FEDERATION_ENABLED = 'true';
   t = await createTestDb();
+  // Отзыв активных подключений теперь уведомляет шлюз и при блокировке.
+  (await import('../src/realtime.js')).redisPub.options.enableOfflineQueue = false;
   preview = await import('../src/federation/invitePreview.js');
   quota = await import('../src/federation/guestQuota.js');
   revocation = await import('../src/federation/guestRevocation.js');
@@ -300,7 +302,7 @@ test('две исходящие жалобы на человека склеив�
     '../auth.js': await import('../src/auth.js'), '../livekit.js': await import('../src/livekit.js'),
     '../realtime.js': await import('../src/realtime.js'), './guestRules.js': await import('../src/federation/guestRules.js'),
     './guestMembership.js': await import('../src/federation/guestMembership.js'), './eventStream.js': await import('../src/federation/eventStream.js'),
-    './guestAccess.js': await import('../src/federation/guestAccess.js'),
+    './guestAccess.js': await import('../src/federation/guestAccess.js'), './guestRevocation.js': revocation,
     // Отправка жалобы не снимает членство: запрещаем новый побочный эффект, а не молча гасим его.
     '../memberEvents.js': { memberChanged: () => assert.fail('sendReport не должен менять членство') },
   };

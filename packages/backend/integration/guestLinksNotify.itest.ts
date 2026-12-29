@@ -34,6 +34,9 @@ async function fixture(raw = source, failGuestPublish = false) {
     './auditLog.js': { fedAudit: unused('fedAudit') }, './outbox.js': { queueDepth: unused('queueDepth') },
     './directoryCache.js': { async forgetPeerCache(id: string) { cache.push(`cache:${id}`); } },
     './peerAuth.js': { forgetPeerDocument(id: string) { cache.push(`document:${id}`); } },
+    './guestRevocation.js': { async suspendExternalSessions(id: string) {
+      if (id !== 'peer-a' && id !== 'peer-b') unused('suspendExternalSessions')();
+    } },
     './guestAccess.js': { async freezeGuestsOf(id: string) { cache.push(`freeze:${id}`); }, async thawGuestsOf(id: string) { cache.push(`thaw:${id}`); } },
     '../env.js': { env: { clientOrigin: 'https://home.example', federation: { apiBase: 'https://home.example/api' } } },
     '../auth.js': { superAdminId: () => 'admin' },

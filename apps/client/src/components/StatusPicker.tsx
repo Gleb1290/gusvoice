@@ -1,9 +1,8 @@
-import type { PresenceStatus } from '@gusvoice/shared';
+import type { PresenceStatus, User } from '@gusvoice/shared';
 import { noteManualStatusChange } from '../afk';
 import { useEffect, useRef, useState } from 'react';
-import { api } from '../api';
+import { saveAccountStatus } from '../accountProfile';
 import { STATUS_LABEL, STATUS_OPTIONS, STATUS_SUBTITLE } from '../status';
-import { useStore } from '../store';
 import { toast, toastError } from '../toast';
 import { EmojiPicker } from './EmojiPicker';
 import { Icon } from './Icon';
@@ -23,9 +22,7 @@ const CLEAR_OPTIONS: { label: string; minutes: number | null }[] = [
  * Each change PATCHes /users/me/status; the response updates the live user (setAuth), which the
  * gateway also broadcasts so peers see the new dot/status.
  */
-export function StatusPicker({ onClose }: { onClose: () => void }) {
-  const user = useStore((s) => s.user)!;
-  const setAuth = useStore((s) => s.setAuth);
+export function StatusPicker({ user, onClose }: { user: User; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [emoji, setEmoji] = useState(user.customStatus?.emoji ?? '');
   const [text, setText] = useState(user.customStatus?.text ?? '');
@@ -55,7 +52,7 @@ export function StatusPicker({ onClose }: { onClose: () => void }) {
     try {
       // Picking a status by hand takes it out of auto-away's hands (#16).
       noteManualStatusChange();
-      setAuth(await api.setStatus({ status }));
+      await saveAccountStatus({ status });
     } catch (e) {
       toastError(e);
     } finally {
@@ -66,9 +63,7 @@ export function StatusPicker({ onClose }: { onClose: () => void }) {
   async function saveCustom() {
     setBusy(true);
     try {
-      setAuth(
-        await api.setStatus({ customStatus: { emoji: emoji.trim() || null, text: text.trim() || null, clearAfterMinutes: clearAfter } }),
-      );
+      await saveAccountStatus({ customStatus: { emoji: emoji.trim() || null, text: text.trim() || null, clearAfterMinutes: clearAfter } });
       toast('success', 'Статус обновлён');
       onClose();
     } catch (e) {
@@ -84,7 +79,7 @@ export function StatusPicker({ onClose }: { onClose: () => void }) {
     setClearAfter(null);
     setBusy(true);
     try {
-      setAuth(await api.setStatus({ customStatus: null }));
+      await saveAccountStatus({ customStatus: null });
     } catch (e) {
       toastError(e);
     } finally {

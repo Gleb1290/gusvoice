@@ -37,6 +37,7 @@ function runtime() {
   const effects: Array<() => void | (() => void)> = [];
   return { react: {
     lazy: () => () => null, Suspense: 'suspense',
+    useRef: () => ({ current: null }), useLayoutEffect: () => {},
     useState(initial: unknown) {
       const i = cursor++;
       if (!(i in states)) states[i] = typeof initial === 'function' ? (initial as () => unknown)() : initial;
@@ -81,6 +82,7 @@ function layout(raw = layoutSource) {
     '../gameBoardRules': { readRecapSeen: () => null, recapAutoQueue: () => [] },
     react: hooks.react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     '../store': { useStore }, '../hotkeys': { isMobile: () => false },
+    '../unifiedClient': { unifiedClientEnabled: () => false },
     '../dmArchiveRules': { withoutArchived: () => [] },
     '../cheatSheet': { useCheatSheetOpen: () => cheat, openCheatSheet() {}, closeCheatSheet() {}, toggleCheatSheet() {} },
     '../dmCompose': { openDmCompose() {} },

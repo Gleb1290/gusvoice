@@ -96,8 +96,14 @@ type ChannelScopedMessage = Extract<
  * нельзя — можно только не вызвать публикацию вовсе (это ловится глазами при ревью роута, а
  * пропущенный фильтр не ловился ничем). Так уже обжигались: кик и бан вообще ничего не публиковали.
  */
-export async function publishToServer(serverId: string, msg: ServerWideMessage): Promise<void> {
-  await redisPub.publish(serverChannel(serverId), JSON.stringify({ m: msg } satisfies ServerEnvelope));
+export async function publishToServer(
+  serverId: string, msg: ServerWideMessage, opts?: { permissionsChanged: boolean },
+): Promise<void> {
+  // Отказ Redis не должен препятствовать отзыву доступа на SFU.
+  await Promise.all([
+    redisPub.publish(serverChannel(serverId), JSON.stringify({ m: msg } satisfies ServerEnvelope)),
+    opts?.permissionsChanged ? import('./voiceAccess.js').then((m) => m.refreshVoiceAccess(serverId)) : undefined,
+  ]);
 }
 
 /**

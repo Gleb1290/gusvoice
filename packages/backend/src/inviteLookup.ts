@@ -8,7 +8,7 @@
  */
 
 import { inviteRefusalForGuest } from './federation/guestRules.js';
-import { isInviteSpent } from './inviteRules.js';
+import { isInviteSpent, type InviteState } from './inviteRules.js';
 
 /** Текст отказа при блокировке за перебор. */
 export function inviteLockMessage(seconds: number): string {
@@ -49,17 +49,31 @@ export async function lookupInviteGuarded<I>(
 export type PreviewInvite = { serverId: string; expiresAt: Date | null; maxUses: number | null; uses: number };
 export type PreviewServer = { id: string; name: string; iconUrl: string | null; federatedAccess: boolean };
 
+export interface InviteAccess {
+  home: string | null;
+  active: boolean;
+  refusal: string | null;
+}
+
+/** У действующего участника открываем сервер без вступления. Только предел
+ * использований относится к вступлению. Срок, отзыв и отказы действуют всегда. */
+export function usableInvite(invite: InviteState, access: InviteAccess, now: number): InviteState | null {
+  if (access.refusal) return null;
+  const scoped = access.active && invite.maxUses !== null ? { ...invite, maxUses: null } : invite;
+  return isInviteSpent(scoped, now) ? null : scoped;
+}
+
 export interface InvitePreviewDeps<I extends PreviewInvite> extends InviteLookupDeps<I> {
   findServer: (serverId: string) => Promise<PreviewServer | null>;
-  /** Дом человека: `null` — местный, иначе `instance_id` его инстанса (гость). */
-  homeOf: (userId: string) => Promise<string | null>;
+  /** Без подтверждённого членства (`instance_id` либо null) лимит обязателен. */
+  homeOf: (userId: string, serverId: string) => Promise<InviteAccess | string | null>;
   /** Сервер закрыт для этой связки (`server_federation_exclusions`). */
   excludedFor: (serverId: string, instanceId: string) => Promise<boolean>;
   now: () => number;
 }
 
 export type InvitePreviewResult =
-  | { status: 200; body: { code: string; server: { id: string; name: string; iconUrl: string | null } } }
+  | { status: 200; body: { code: string; alreadyMember: boolean; server: { id: string; name: string; iconUrl: string | null } } }
   | { status: 404 | 410 | 429; body: { error: string } };
 
 /** `GET /invites/:code` — какой сервер за кодом. */
@@ -71,7 +85,11 @@ export async function invitePreview<I extends PreviewInvite>(
   if (found.kind === 'locked') return { status: 429, body: { error: inviteLockMessage(found.retryS) } };
   if (found.kind === 'missing') return { status: 404, body: { error: 'invalid invite' } };
   const invite = found.invite;
-  if (isInviteSpent(invite, deps.now())) return { status: 410, body: { error: 'invite expired' } };
+  const actor = await deps.homeOf(input.userId, invite.serverId);
+  const access = actor && typeof actor === 'object' ? actor : { home: actor, active: false, refusal: null };
+  if (access.refusal) return { status: 404, body: { error: 'invalid invite' } };
+  const usable = usableInvite(invite, access, deps.now());
+  if (!usable) return { status: 410, body: { error: 'invite expired' } };
   const server = await deps.findServer(invite.serverId);
 
   /**
@@ -79,10 +97,10 @@ export async function invitePreview<I extends PreviewInvite>(
    * на неизвестный код (F-18): имя и значок сервера, закрытого для федерации или для его связки,
    * ему знать не положено — предпросмотр соседу на такой код отвечает одним кодом отказа.
    */
-  const home = await deps.homeOf(input.userId);
+  const home = access.home;
   if (home) {
     const refusal = inviteRefusalForGuest({
-      invite,
+      invite: usable,
       server,
       excludedForLink: await deps.excludedFor(invite.serverId, home),
       now: deps.now(),
@@ -91,5 +109,6 @@ export async function invitePreview<I extends PreviewInvite>(
   }
   // Приглашения без сервера не бывает (внешний ключ), но и падать на нём незачем — как неизвестный код.
   if (!server) return { status: 404, body: { error: 'invalid invite' } };
-  return { status: 200, body: { code: input.code, server: { id: server.id, name: server.name, iconUrl: server.iconUrl } } };
+  return { status: 200, body: { code: input.code, alreadyMember: access.active,
+    server: { id: server.id, name: server.name, iconUrl: server.iconUrl } } };
 }

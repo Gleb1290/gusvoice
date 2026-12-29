@@ -20,12 +20,18 @@ export function KeyboardContentIncoming() {
     const w = window as unknown as { __gvKeyboardContent?: () => void };
     let alive = true;
     const take = async () => {
+      const original = useStore.getState();
+      const sameFeed = () => {
+        const now = useStore.getState();
+        return now.instanceEpoch === original.instanceEpoch && now.user?.id === original.user?.id &&
+          now.view === original.view && now.currentChannelId === original.currentChannelId && now.currentDmId === original.currentDmId;
+      };
       let token = '';
       try {
         const raw = await sharedPeekNative();
         // Метку берём ДО проверки `alive`: сняли компонент, пока ждали ответа, — файл всё равно стираем в `finally`.
         token = raw && typeof raw === 'object' ? String((raw as { token?: unknown }).token ?? '') : '';
-        if (!alive) return;
+        if (!alive || !sameFeed()) return;
         const parsed = parseIncomingShare(raw);
         if (!parsed) return;
         const st = useStore.getState();
@@ -40,7 +46,7 @@ export function KeyboardContentIncoming() {
         const got = files.some((f) => !f.skip)
           ? await sharedFilesNative(parsed.token)
           : { files: [] as File[], skipped: files.map((f) => ({ name: f.name, reason: f.skip ?? ('unreadable' as const) })), dropped: parsed.dropped };
-        if (!alive) return;
+        if (!alive || !sameFeed()) return;
         const fit = got.files.filter((f) => f.size <= max);
         const skipped = [...got.skipped, ...got.files.filter((f) => f.size > max).map((f) => ({ name: f.name, reason: 'too-big' as const }))];
         if (fit.length > 0) useStore.getState().setSharedIn({ convId: feed, files: fit, text: '' });
